@@ -95,6 +95,7 @@ pub fn render_vst2_instrument_offline(
     notes: &[MidiNoteSpec],
     sample_rate: u32,
     tail_seconds: f64,
+    program: Option<u8>,
 ) -> Result<Vec<f32>, OfflineRenderError> {
     if notes.is_empty() {
         return Err(OfflineRenderError::InvalidAudio(
@@ -148,6 +149,13 @@ pub fn render_vst2_instrument_offline(
     while block_start < frames {
         let block_frames = (frames - block_start).min(block_size);
         let mut events = Vec::new();
+        if block_start == 0
+            && let Some(program) = program
+        {
+            events.push(MidiEvent::new(0, 0xB0, 0, 0));
+            events.push(MidiEvent::new(0, 0xB0, 32, 0));
+            events.push(MidiEvent::new(0, 0xC0, program.min(127), 0));
+        }
         for &(start, end, pitch, velocity) in &note_frames {
             if start >= block_start && start < block_start + block_frames {
                 events.push(MidiEvent::new(
@@ -454,6 +462,7 @@ mod tests {
             }],
             48_000,
             0.5,
+            None,
         )
         .expect("render ZynAddSubFX");
         assert!(!output.is_empty());

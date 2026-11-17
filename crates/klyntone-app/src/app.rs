@@ -349,6 +349,8 @@ pub struct KlyntoneApp {
     plugin_render_in_flight: bool,
     vsti_render_rx: Option<Receiver<VstiRenderOutcome>>,
     vsti_render_in_flight: bool,
+    vsti_program: u8,
+    vsti_send_program: bool,
     sample_editor: SampleEditor,
     piano_roll: PianoRoll,
     project_path: Option<PathBuf>,
@@ -409,6 +411,8 @@ impl KlyntoneApp {
             plugin_render_in_flight: false,
             vsti_render_rx: None,
             vsti_render_in_flight: false,
+            vsti_program: 0,
+            vsti_send_program: true,
             sample_editor: SampleEditor::default(),
             piano_roll: PianoRoll::default(),
             project_path: None,
@@ -1374,6 +1378,7 @@ impl KlyntoneApp {
         self.video_texture = None;
         self.monitor.last_frame_time = 0.0;
         self.project_path = None;
+        self.recovery_available = None;
         self.timeline = TimelineState::default();
         self.timeline.pixels_per_second = self.settings.timeline_zoom;
         self.start_audio();
@@ -1472,6 +1477,10 @@ impl KlyntoneApp {
         let original = self.project_path.clone();
         self.open_project_path(autosave);
         self.project_path = original;
+        if let Some(path) = self.project_path.clone() {
+            self.settings.push_recent(path);
+            self.settings.save();
+        }
         self.history.mark_dirty();
         self.set_status("Autosave recuperado; guardá el proyecto");
     }
@@ -2336,6 +2345,15 @@ impl KlyntoneApp {
                         delete_midi = true;
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.vsti_send_program, "Program change");
+                    ui.add(
+                        egui::DragValue::new(&mut self.vsti_program)
+                            .speed(1.0)
+                            .range(0..=127)
+                            .prefix("Programa "),
+                    );
+                });
                 let plugin = self.selected_or_default_vst2();
                 if ui
                     .add_enabled(
@@ -2988,6 +3006,7 @@ impl KlyntoneApp {
         let start_sample = clip.start;
         let path = plugin.path.clone();
         let plugin_name = plugin.name.clone();
+        let program = self.vsti_send_program.then_some(self.vsti_program);
         let (tx, rx) = mpsc::channel();
         self.vsti_render_rx = Some(rx);
         self.vsti_render_in_flight = true;
@@ -2995,8 +3014,9 @@ impl KlyntoneApp {
         std::thread::Builder::new()
             .name("klyntone-vsti-render".to_string())
             .spawn(move || {
-                let result = render_vst2_instrument_offline(&path, &notes, sample_rate, 2.0)
-                    .map_err(|error| error.to_string());
+                let result =
+                    render_vst2_instrument_offline(&path, &notes, sample_rate, 2.0, program)
+                        .map_err(|error| error.to_string());
                 let _ = tx.send(VstiRenderOutcome {
                     track_id,
                     midi_clip_id,
@@ -3509,6 +3529,16 @@ impl eframe::App for KlyntoneApp {
     fn on_exit(&mut self) {
         if self.recording {
             self.stop_recording();
+        }
+        if self.history.is_dirty() {
+            let base = self
+                .project_path
+                .clone()
+                .unwrap_or_else(|| Settings::config_dir().join("untitled.klyntone"));
+            let path = self.autosave_path_for(&base);
+            if let Err(error) = self.history.project().save(&path) {
+                tracing::warn!(%error, path = %path.display(), "final autosave failed");
+            }
         }
         self.settings.timeline_zoom = self.timeline.pixels_per_second;
         self.settings.save();

@@ -93,9 +93,9 @@ F2:
   - selección por frames y zoom,
   - “Aplicar” crea una nueva versión WAV y actualiza el clip.
   - Verificado: `sample-*.wav` de 1.92 MB, 48 kHz, 2 canales.
-- 58 tests del motor de audio (incluye input/monitoreo/grabación).
-- 5 tests del sample editor.
-- 5 tests de UI/DSP adicionales.
+- 60 tests del motor de audio (incluye input/monitoreo/grabación y master processor).
+- 6 tests del sample editor (incluye time-stretch).
+- 19 tests de DSP y 2 tests de piano roll.
 
 ### Evidencia
 

@@ -33,4 +33,6 @@ package() {
   install -Dm644 packaging/klyntone.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/klyntone.svg"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD_PARTY_LICENSES.md \
+    "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES.md"
 }
