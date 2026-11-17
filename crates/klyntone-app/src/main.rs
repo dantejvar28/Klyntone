@@ -1,0 +1,136 @@
+mod app;
+mod settings;
+
+use std::path::PathBuf;
+
+use app::KlyntoneApp;
+use tracing_subscriber::EnvFilter;
+
+fn main() -> eframe::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("klyntone=info,warn")),
+        )
+        .with_target(false)
+        .compact()
+        .init();
+
+    let mut initial_project = None;
+    let mut autoplay = false;
+    let mut sample_editor = false;
+    let mut record_seconds: Option<f32> = None;
+    let mut normalize_sample = false;
+    let mut export_audio: Option<PathBuf> = None;
+    let mut export_video: Option<PathBuf> = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--project" | "-p" => {
+                initial_project = args.next().map(PathBuf::from);
+            }
+            "--play" => {
+                autoplay = true;
+            }
+            "--sample-editor" => {
+                sample_editor = true;
+            }
+            "--record-seconds" => {
+                record_seconds = args.next().and_then(|value| value.parse().ok());
+            }
+            "--normalize-sample" => {
+                normalize_sample = true;
+            }
+            "--export-audio" => {
+                export_audio = args.next().map(PathBuf::from);
+            }
+            "--export-video" => {
+                export_video = args.next().map(PathBuf::from);
+            }
+            "--help" | "-h" => {
+                println!("Klyntone {}", env!("CARGO_PKG_VERSION"));
+                println!();
+                println!("Uso:");
+                println!("  klyntone [proyecto.klyntone]");
+                println!("  klyntone --project <proyecto.klyntone>");
+                println!("  klyntone --play [proyecto.klyntone]");
+                println!("  klyntone --project <proyecto> --export-audio <salida.wav>");
+                println!("  klyntone --project <proyecto> --export-video <salida.mp4>");
+                println!();
+                println!("Variables:");
+                println!("  RUST_LOG   Nivel de log (por ejemplo klyntone=debug)");
+                return Ok(());
+            }
+            "--version" | "-V" => {
+                println!("Klyntone {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
+            other if !other.starts_with('-') => {
+                initial_project = Some(PathBuf::from(other));
+            }
+            other => {
+                eprintln!("Argumento desconocido: {other}");
+            }
+        }
+    }
+
+    if let Err(error) = klyntone_media::init() {
+        tracing::error!(%error, "no se pudo inicializar FFmpeg");
+    }
+
+    if export_audio.is_some() || export_video.is_some() {
+        let Some(project) = initial_project.as_ref() else {
+            eprintln!("Falta el proyecto: usá --project <proyecto.klyntone>");
+            std::process::exit(2);
+        };
+        let result = if let Some(output) = &export_audio {
+            app::export_audio_project(project, output)
+        } else if let Some(output) = &export_video {
+            app::export_video_project(project, output)
+        } else {
+            unreachable!()
+        };
+        match result {
+            Ok(()) => {
+                println!(
+                    "Exportado: {}",
+                    export_audio.or(export_video).unwrap().display()
+                );
+                return Ok(());
+            }
+            Err(error) => {
+                eprintln!("Error de exportación: {error}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Klyntone")
+            .with_inner_size(egui::vec2(1440.0, 900.0))
+            .with_min_inner_size(egui::vec2(960.0, 600.0)),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Klyntone",
+        options,
+        Box::new(move |cc| {
+            let mut app = KlyntoneApp::new(cc, initial_project);
+            if sample_editor {
+                app.open_first_clip_editor();
+            }
+            if normalize_sample {
+                app.auto_normalize_sample();
+            }
+            if let Some(seconds) = record_seconds {
+                app.schedule_auto_record(seconds);
+            } else if autoplay {
+                app.start_playback();
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}

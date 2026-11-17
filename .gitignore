@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+.idea/
+.vscode/
+*.klyntone.tmp
+*.klyntone.cache/
+*.autosave
+.DS_Store

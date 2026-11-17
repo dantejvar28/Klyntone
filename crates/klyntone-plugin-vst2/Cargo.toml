@@ -1,0 +1,19 @@
+[package]
+name = "klyntone-plugin-vst2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+klyntone-core = { path = "../klyntone-core" }
+vst2-sys = { workspace = true }
+libloading = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+tempfile = "3"

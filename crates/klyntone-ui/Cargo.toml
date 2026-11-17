@@ -1,0 +1,12 @@
+[package]
+name = "klyntone-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+klyntone-core = { path = "../klyntone-core" }
+klyntone-media = { path = "../klyntone-media" }
+klyntone-dsp = { path = "../klyntone-dsp" }
+egui = { workspace = true }
+serde = { workspace = true }

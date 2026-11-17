@@ -1,0 +1,46 @@
+//! Media import, decode and export helpers for Klyntone.
+//!
+//! The crate wraps the subset of FFmpeg needed by the application:
+//!
+//! * [`probe`] reports container duration and stream properties.
+//! * [`decode_audio`] decodes any supported audio stream to interleaved `f32`
+//!   at a requested sample rate using libswresample.
+//! * [`extract_frame`] / [`extract_frame_scaled`] decode a video frame at a
+//!   timestamp and convert it to RGBA8 using libswscale.
+//! * [`compute_peaks`] builds multi-resolution waveform data.
+//! * [`write_wav_f32`] / [`write_wav_pcm16`] export WAV files.
+//! * [`mux_video_with_audio`] attaches audio to a video using the `ffmpeg`
+//!   CLI.
+//!
+//! Decoding uses software codecs only; no hardware acceleration is requested.
+
+mod audio;
+mod error;
+mod frame;
+mod mux;
+mod peaks;
+mod probe;
+
+use std::sync::OnceLock;
+
+pub use audio::{DecodedAudio, decode_audio, write_wav_f32, write_wav_pcm16};
+pub use error::MediaError;
+pub use frame::{RgbaFrame, extract_frame, extract_frame_scaled};
+pub use mux::mux_video_with_audio;
+pub use peaks::{PEAK_BUCKET_SIZES, PeakLevel, PeakPyramid, compute_peaks};
+pub use probe::{AudioStreamInfo, MediaProbe, VideoStreamInfo, probe};
+
+/// Initialises FFmpeg once per process.
+///
+/// Subsequent calls are cheap and always return the result of the first
+/// initialisation. FFmpeg (and `ffmpeg-next` 9) make this effectively
+/// infallible, but the `Result` is kept so callers can propagate failures if
+/// that ever changes.
+pub fn init() -> Result<(), MediaError> {
+    static INIT: OnceLock<Result<(), ffmpeg_next::Error>> = OnceLock::new();
+
+    match INIT.get_or_init(ffmpeg_next::init) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(MediaError::Ffmpeg(*error)),
+    }
+}

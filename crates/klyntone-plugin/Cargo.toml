@@ -1,0 +1,42 @@
+[package]
+name = "klyntone-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+klyntone-core = { path = "../klyntone-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+walkdir = { workspace = true }
+directories = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+# VST3 hosting.  The default `cpal-backend` feature is disabled: Klyntone owns
+# its audio device and only needs offline `Plugin::process_audio` calls here.
+# `process-isolation` is kept so `Vst3Host::probe_plugin` and the isolated
+# `Plugin::recover` path are available; it pulls in no extra dependencies.
+vst3-host = { workspace = true, default-features = false, features = ["process-isolation"] }
+
+# CLAP hosting is opt-in so the scanner and the VST3 probe stay lean.
+# Enable with `--features clap-host`.
+clack-host = { workspace = true, optional = true }
+clack-extensions = { workspace = true, optional = true, features = [
+    "clack-host",
+    "audio-ports",
+    "params",
+    "state",
+] }
+
+[features]
+default = []
+clap-host = ["dep:clack-host", "dep:clack-extensions"]
+
+[[bin]]
+name = "klyntone-clap-probe"
+path = "src/bin/klyntone-clap-probe.rs"
+required-features = ["clap-host"]
+
+[dev-dependencies]
+tempfile = "3"

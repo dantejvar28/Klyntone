@@ -1,0 +1,95 @@
+use std::path::PathBuf;
+
+use klyntone_ui::VideoPanelPosition;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub sample_rate: u32,
+    pub buffer_size: u32,
+    pub output_device: Option<String>,
+    pub input_device: Option<String>,
+    pub input_channels: u16,
+    pub input_monitoring: bool,
+    pub input_latency_ms: f32,
+    pub video_panel: VideoPanelPosition,
+    pub video_panel_size: f32,
+    pub timeline_zoom: f32,
+    pub last_project: Option<PathBuf>,
+    pub test_tone: bool,
+    pub recent_projects: Vec<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            sample_rate: 48_000,
+            buffer_size: 256,
+            output_device: None,
+            input_device: None,
+            input_channels: 2,
+            input_monitoring: false,
+            input_latency_ms: 0.0,
+            video_panel: VideoPanelPosition::Bottom,
+            video_panel_size: 320.0,
+            timeline_zoom: 80.0,
+            last_project: None,
+            test_tone: false,
+            recent_projects: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    pub fn config_dir() -> PathBuf {
+        directories::ProjectDirs::from("org", "klyntone", "Klyntone")
+            .map(|dirs| dirs.config_dir().to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(".klyntone"))
+    }
+
+    pub fn path() -> PathBuf {
+        Self::config_dir().join("settings.json")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::path();
+        match std::fs::read_to_string(&path) {
+            Ok(json) => serde_json::from_str(&json).unwrap_or_else(|error| {
+                tracing::warn!(%error, path = %path.display(), "invalid settings, using defaults");
+                Self::default()
+            }),
+            Err(_) => Self::default(),
+        }
+    }
+
+    pub fn save(&self) {
+        let path = Self::path();
+        if let Some(parent) = path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            tracing::warn!(%error, path = %parent.display(), "could not create config dir");
+            return;
+        }
+        let tmp = path.with_extension("json.tmp");
+        match serde_json::to_string_pretty(self) {
+            Ok(json) => {
+                if let Err(error) = std::fs::write(&tmp, json) {
+                    tracing::warn!(%error, path = %tmp.display(), "could not write settings");
+                    return;
+                }
+                if let Err(error) = std::fs::rename(&tmp, &path) {
+                    tracing::warn!(%error, path = %path.display(), "could not commit settings");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "could not serialize settings"),
+        }
+    }
+
+    pub fn push_recent(&mut self, path: PathBuf) {
+        self.last_project = Some(path.clone());
+        self.recent_projects.retain(|p| p != &path);
+        self.recent_projects.insert(0, path);
+        self.recent_projects.truncate(10);
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "klyntone-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "klyntone"
+path = "src/main.rs"
+
+[dependencies]
+klyntone-core = { path = "../klyntone-core" }
+klyntone-audio = { path = "../klyntone-audio" }
+klyntone-media = { path = "../klyntone-media" }
+klyntone-plugin = { path = "../klyntone-plugin" }
+klyntone-ui = { path = "../klyntone-ui" }
+eframe = { workspace = true }
+egui = { workspace = true }
+rfd = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+directories = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
