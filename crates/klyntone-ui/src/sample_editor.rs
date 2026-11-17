@@ -5,7 +5,7 @@ use egui::{
     vec2,
 };
 use klyntone_core::{ClipId, TrackId};
-use klyntone_dsp::{Compressor, EqBand, Gate, ParametricEq, process};
+use klyntone_dsp::{Compressor, EqBand, Gate, NoiseReducer, ParametricEq, process};
 
 use crate::theme::{ACCENT, ACCENT_WARM, BG_DARKEST, GRID, TEXT, TEXT_DIM};
 
@@ -36,10 +36,21 @@ pub struct SampleEditor {
     comp_threshold_db: f32,
     comp_ratio: f32,
     gate_threshold_db: f32,
+    stretch_ratio: f64,
+    pitch_semitones: f64,
+    noise_strength: f32,
+    hum_frequency: f32,
+    loudness_target: f32,
+    declick_threshold: f32,
     scope: EditScope,
     show_eq: bool,
     show_comp: bool,
     show_gate: bool,
+    show_stretch: bool,
+    show_noise: bool,
+    show_hum: bool,
+    show_loudness: bool,
+    show_declick: bool,
     drag_start: Option<usize>,
 }
 
@@ -85,10 +96,21 @@ impl SampleEditor {
         self.comp_threshold_db = -18.0;
         self.comp_ratio = 4.0;
         self.gate_threshold_db = -50.0;
+        self.stretch_ratio = 1.0;
+        self.pitch_semitones = 0.0;
+        self.noise_strength = 2.0;
+        self.hum_frequency = 50.0;
+        self.loudness_target = -16.0;
+        self.declick_threshold = 0.5;
         self.scope = EditScope::SelectionOrAll;
         self.show_eq = false;
         self.show_comp = false;
         self.show_gate = false;
+        self.show_stretch = false;
+        self.show_noise = false;
+        self.show_hum = false;
+        self.show_loudness = false;
+        self.show_declick = false;
         self.drag_start = None;
     }
 
@@ -324,6 +346,173 @@ impl SampleEditor {
         });
     }
 
+    fn apply_declick(&mut self) {
+        let threshold = self.declick_threshold;
+        let channels = self.channels as usize;
+        self.process_selection("De-click", |samples| {
+            process::declick(samples, channels, threshold);
+        });
+    }
+
+    fn apply_loudness(&mut self) {
+        let (start, end) = self.selection_or_all();
+        if end <= start {
+            self.status = "No hay selección".to_string();
+            return;
+        }
+        let range = self.sample_range((start, end));
+        let segment = self.samples[range.clone()].to_vec();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("klyntone-loudness-{}-{stamp}", std::process::id()));
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.status = format!("No se pudo crear el temporal: {error}");
+            return;
+        }
+        let input = dir.join("in.wav");
+        let output = dir.join("out.wav");
+        let result = (|| -> Result<Vec<f32>, String> {
+            klyntone_media::write_wav_f32(&input, self.sample_rate, self.channels, &segment)
+                .map_err(|error| error.to_string())?;
+            klyntone_media::ffmpeg_loudnorm(
+                &input,
+                &output,
+                self.sample_rate,
+                self.channels,
+                self.loudness_target as f64,
+            )
+            .map_err(|error| error.to_string())?;
+            let decoded = klyntone_media::decode_audio(&output, self.sample_rate)
+                .map_err(|error| error.to_string())?;
+            Ok(decoded.samples)
+        })();
+        let _ = std::fs::remove_dir_all(&dir);
+        match result {
+            Ok(samples) => {
+                let frames = samples.len() / self.channels.max(1) as usize;
+                self.push_undo();
+                let range = self.sample_range((start, end));
+                self.samples.splice(range, samples);
+                self.selection = Some((start, start + frames));
+                self.status = format!("Loudness normalizada a {:.1} LUFS", self.loudness_target);
+            }
+            Err(error) => self.status = format!("Loudness falló: {error}"),
+        }
+    }
+
+    fn apply_dehum(&mut self) {
+        let (start, end) = self.selection_or_all();
+        if end <= start {
+            self.status = "No hay selección".to_string();
+            return;
+        }
+        let rate = self.sample_rate as f32;
+        let frequency = self.hum_frequency;
+        let channels = self.channels as usize;
+        self.process_selection("De-hum", |samples| {
+            process::dehum(samples, channels, rate, frequency);
+        });
+    }
+
+    fn apply_noise_reduction(&mut self) {
+        let (start, end) = self.selection_or_all();
+        if end <= start {
+            self.status = "No hay selección".to_string();
+            return;
+        }
+        let range = self.sample_range((start, end));
+        let mut segment = self.samples[range.clone()].to_vec();
+        let reducer = NoiseReducer::new(
+            self.sample_rate,
+            self.channels as usize,
+            self.noise_strength,
+        );
+        reducer.process(&mut segment, self.channels as usize);
+        self.push_undo();
+        self.samples.splice(range, segment);
+        self.selection = Some((start, end));
+        self.status = format!(
+            "Reducción de ruido aplicada ({:.1}×, perfil: inicio de la selección)",
+            self.noise_strength
+        );
+    }
+
+    fn apply_stretch(&mut self) {
+        if (self.stretch_ratio - 1.0).abs() < 1e-9 && self.pitch_semitones.abs() < 1e-9 {
+            self.status = "Cambiá la duración o el tono".to_string();
+            return;
+        }
+        let (start, end) = self.selection_or_all();
+        if end <= start {
+            self.status = "No hay selección".to_string();
+            return;
+        }
+        let range = self.sample_range((start, end));
+        let segment = self.samples[range].to_vec();
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("klyntone-stretch-{}-{stamp}", std::process::id()));
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.status = format!("No se pudo crear el temporal: {error}");
+            return;
+        }
+        let input = dir.join("in.wav");
+        let output = dir.join("out.wav");
+        let result = (|| -> Result<Vec<f32>, String> {
+            klyntone_media::write_wav_f32(&input, self.sample_rate, self.channels, &segment)
+                .map_err(|error| error.to_string())?;
+            klyntone_media::rubberband_stretch(
+                &input,
+                &output,
+                self.stretch_ratio,
+                self.pitch_semitones,
+            )
+            .map_err(|error| error.to_string())?;
+            let decoded = klyntone_media::decode_audio(&output, self.sample_rate)
+                .map_err(|error| error.to_string())?;
+            let channels = decoded.channels.max(1) as usize;
+            let target = self.channels.max(1) as usize;
+            if channels == target {
+                Ok(decoded.samples)
+            } else if channels == 1 && target == 2 {
+                Ok(decoded
+                    .samples
+                    .iter()
+                    .flat_map(|sample| [*sample, *sample])
+                    .collect())
+            } else if channels == 2 && target == 1 {
+                Ok(decoded
+                    .samples
+                    .chunks_exact(2)
+                    .map(|frame| (frame[0] + frame[1]) * 0.5)
+                    .collect())
+            } else {
+                Err("Rubber Band devolvió un número de canales inesperado".to_string())
+            }
+        })();
+        let _ = std::fs::remove_dir_all(&dir);
+        match result {
+            Ok(samples) => {
+                let frames = samples.len() / self.channels.max(1) as usize;
+                self.push_undo();
+                let range = self.sample_range((start, end));
+                self.samples.splice(range, samples);
+                self.selection = Some((start, start + frames));
+                self.status = format!(
+                    "Time/pitch: {frames} frames ({:.2}×, {:+.1} st)",
+                    self.stretch_ratio, self.pitch_semitones
+                );
+            }
+            Err(error) => self.status = format!("Time/pitch falló: {error}"),
+        }
+    }
+
     fn apply_gate(&mut self) {
         let sr = self.sample_rate as f32;
         let channels = self.channels as usize;
@@ -457,6 +646,21 @@ impl SampleEditor {
             if ui.button("Gate").clicked() {
                 self.show_gate = !self.show_gate;
             }
+            if ui.button("Time/Pitch").clicked() {
+                self.show_stretch = !self.show_stretch;
+            }
+            if ui.button("Reducir ruido").clicked() {
+                self.show_noise = !self.show_noise;
+            }
+            if ui.button("De-hum").clicked() {
+                self.show_hum = !self.show_hum;
+            }
+            if ui.button("Loudness").clicked() {
+                self.show_loudness = !self.show_loudness;
+            }
+            if ui.button("De-click").clicked() {
+                self.show_declick = !self.show_declick;
+            }
         });
         if self.show_eq {
             ui.horizontal(|ui| {
@@ -515,6 +719,84 @@ impl SampleEditor {
                 );
                 if ui.button("Aplicar gate").clicked() {
                     self.apply_gate();
+                }
+            });
+        }
+        if self.show_stretch {
+            ui.horizontal(|ui| {
+                ui.label("Time-stretch");
+                ui.add(
+                    egui::DragValue::new(&mut self.stretch_ratio)
+                        .speed(0.01)
+                        .range(0.25..=4.0)
+                        .prefix("Duración ×"),
+                );
+                ui.label("Pitch");
+                ui.add(
+                    egui::DragValue::new(&mut self.pitch_semitones)
+                        .speed(0.1)
+                        .range(-24.0..=24.0)
+                        .suffix(" st"),
+                );
+                if ui.button("Aplicar time/pitch").clicked() {
+                    self.apply_stretch();
+                }
+            });
+        }
+        if self.show_noise {
+            ui.horizontal(|ui| {
+                ui.label("Reducción de ruido");
+                ui.add(
+                    egui::DragValue::new(&mut self.noise_strength)
+                        .speed(0.1)
+                        .range(0.5..=6.0)
+                        .prefix("Fuerza ×"),
+                );
+                if ui.button("Aplicar reducción").clicked() {
+                    self.apply_noise_reduction();
+                }
+                ui.label(
+                    RichText::new("Perfil: primeros 0.5 s de la selección")
+                        .small()
+                        .color(TEXT_DIM),
+                );
+            });
+        }
+        if self.show_hum {
+            ui.horizontal(|ui| {
+                ui.label("De-hum");
+                ui.selectable_value(&mut self.hum_frequency, 50.0, "50 Hz");
+                ui.selectable_value(&mut self.hum_frequency, 60.0, "60 Hz");
+                if ui.button("Aplicar de-hum").clicked() {
+                    self.apply_dehum();
+                }
+            });
+        }
+        if self.show_loudness {
+            ui.horizontal(|ui| {
+                ui.label("Loudness");
+                ui.add(
+                    egui::DragValue::new(&mut self.loudness_target)
+                        .speed(0.1)
+                        .range(-30.0..=-9.0)
+                        .suffix(" LUFS"),
+                );
+                if ui.button("Aplicar loudness").clicked() {
+                    self.apply_loudness();
+                }
+            });
+        }
+        if self.show_declick {
+            ui.horizontal(|ui| {
+                ui.label("De-click");
+                ui.add(
+                    egui::DragValue::new(&mut self.declick_threshold)
+                        .speed(0.01)
+                        .range(0.05..=1.5)
+                        .prefix("Umbral "),
+                );
+                if ui.button("Aplicar de-click").clicked() {
+                    self.apply_declick();
                 }
             });
         }
@@ -770,6 +1052,27 @@ mod tests {
             .iter()
             .fold(0.0f32, |acc, sample| acc.max(sample.abs()));
         assert!((peak - 0.891).abs() < 0.01);
+    }
+
+    #[test]
+    fn time_stretch_changes_length() {
+        if std::process::Command::new("rubberband")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("rubberband not installed; skipping");
+            return;
+        }
+        let mut editor = editor();
+        editor.selection = Some((0, 100));
+        editor.stretch_ratio = 2.0;
+        editor.apply_stretch();
+        assert!(
+            editor.frame_count() > 150,
+            "frames={}",
+            editor.frame_count()
+        );
     }
 
     #[test]

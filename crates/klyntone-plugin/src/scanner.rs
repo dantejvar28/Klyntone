@@ -82,7 +82,7 @@ pub fn scan_one(path: &Path) -> Option<PluginInfo> {
         "vst3" if is_dir(path) => vst3_info(path),
         "clap" if is_file(path) => Some(clap_info(path)),
         "so" if is_file(path) => Some(vst2_info(path)),
-        "lv2" if is_dir(path) => Some(lv2_info(path)),
+        "lv2" if is_dir(path) && is_lv2_bundle(path) => Some(lv2_info(path)),
         _ => None,
     }
 }
@@ -116,10 +116,22 @@ fn collect_clap(directory: &Path, out: &mut Vec<PluginInfo>) {
 
 fn collect_lv2(directory: &Path, out: &mut Vec<PluginInfo>) {
     visit_plugin_dir(directory, |path| {
-        if has_extension(path, "lv2") && is_dir(path) {
+        if has_extension(path, "lv2") && is_dir(path) && is_lv2_bundle(path) {
             out.push(lv2_info(path));
         }
     });
+}
+
+/// LV2 specification bundles (atom, midi, options, ...) are directories with a
+/// manifest but no plugin binary. Only bundles that contain a shared object are
+/// actual plugins.
+fn is_lv2_bundle(path: &Path) -> bool {
+    WalkDir::new(path)
+        .max_depth(2)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_type().is_file() && has_extension(entry.path(), "so"))
 }
 
 fn vst2_info(path: &Path) -> PluginInfo {

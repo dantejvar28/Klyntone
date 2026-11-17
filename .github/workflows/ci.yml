@@ -15,7 +15,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             base-devel git rust ffmpeg pkgconf clang \
-            alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader
+            alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader rubberband
 
       - uses: actions/checkout@v4
 

@@ -1,4 +1,5 @@
 mod app;
+mod master_fx;
 mod settings;
 
 use std::path::PathBuf;
@@ -19,8 +20,14 @@ fn main() -> eframe::Result<()> {
     let mut initial_project = None;
     let mut autoplay = false;
     let mut sample_editor = false;
+    let mut midi_demo = false;
+    let mut piano_roll = false;
+    let mut render_vsti: Option<String> = None;
     let mut record_seconds: Option<f32> = None;
+    let mut recover_autosave = false;
     let mut normalize_sample = false;
+    let mut apply_plugin: Option<String> = None;
+    let mut master_plugin: Option<String> = None;
     let mut export_audio: Option<PathBuf> = None;
     let mut export_video: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
@@ -35,11 +42,29 @@ fn main() -> eframe::Result<()> {
             "--sample-editor" => {
                 sample_editor = true;
             }
+            "--midi-demo" => {
+                midi_demo = true;
+            }
+            "--piano-roll" => {
+                piano_roll = true;
+            }
+            "--render-vsti" => {
+                render_vsti = args.next();
+            }
             "--record-seconds" => {
                 record_seconds = args.next().and_then(|value| value.parse().ok());
             }
             "--normalize-sample" => {
                 normalize_sample = true;
+            }
+            "--recover-autosave" => {
+                recover_autosave = true;
+            }
+            "--apply-plugin" => {
+                apply_plugin = args.next();
+            }
+            "--master-plugin" => {
+                master_plugin = args.next();
             }
             "--export-audio" => {
                 export_audio = args.next().map(PathBuf::from);
@@ -122,8 +147,26 @@ fn main() -> eframe::Result<()> {
             if sample_editor {
                 app.open_first_clip_editor();
             }
+            if midi_demo {
+                app.create_midi_demo();
+            }
+            if piano_roll {
+                app.open_first_midi_clip();
+            }
+            if let Some(name) = render_vsti {
+                app.auto_render_vsti(&name);
+            }
             if normalize_sample {
                 app.auto_normalize_sample();
+            }
+            if recover_autosave {
+                app.recover_autosave();
+            }
+            if let Some(name) = apply_plugin {
+                app.auto_apply_plugin(&name);
+            }
+            if let Some(name) = master_plugin {
+                app.auto_add_master_plugin(&name);
             }
             if let Some(seconds) = record_seconds {
                 app.schedule_auto_record(seconds);

@@ -17,18 +17,22 @@
 mod audio;
 mod error;
 mod frame;
+mod loudness;
 mod mux;
 mod peaks;
 mod probe;
+mod stretch;
 
 use std::sync::OnceLock;
 
 pub use audio::{DecodedAudio, decode_audio, write_wav_f32, write_wav_pcm16};
 pub use error::MediaError;
 pub use frame::{RgbaFrame, extract_frame, extract_frame_scaled};
+pub use loudness::ffmpeg_loudnorm;
 pub use mux::mux_video_with_audio;
 pub use peaks::{PEAK_BUCKET_SIZES, PeakLevel, PeakPyramid, compute_peaks};
 pub use probe::{AudioStreamInfo, MediaProbe, VideoStreamInfo, probe};
+pub use stretch::rubberband_stretch;
 
 /// Initialises FFmpeg once per process.
 ///

@@ -111,6 +111,65 @@ pub fn reverse_frames(samples: &mut [f32], channels: usize) {
     }
 }
 
+/// Replaces isolated click-like samples with the average of their neighbours.
+///
+/// `threshold` is an absolute deviation (0..1.5). A value around `0.5` catches
+/// digital clicks without touching normal transients.
+pub fn declick(samples: &mut [f32], channels: usize, threshold: f32) {
+    let channels = channels.max(1);
+    if samples.len() < channels * 3 {
+        return;
+    }
+    let threshold = threshold.clamp(0.01, 1.5);
+    for channel in 0..channels {
+        let mut previous = samples[channel];
+        for frame in 1..(samples.len() / channels).saturating_sub(1) {
+            let index = frame * channels + channel;
+            let next = samples[index + channels];
+            let expected = (previous + next) * 0.5;
+            let value = samples[index];
+            if (value - expected).abs() > threshold {
+                samples[index] = expected;
+            }
+            previous = samples[index];
+        }
+    }
+}
+
+/// Removes hum at `base_hz` and its first five harmonics using narrow notches.
+pub fn dehum(samples: &mut [f32], channels: usize, sample_rate: f32, base_hz: f32) {
+    let channels = channels.max(1);
+    let base = base_hz.clamp(20.0, 1000.0);
+    let mut filters: Vec<Vec<crate::biquad::Biquad>> = (0..channels)
+        .map(|_| {
+            (1..=6)
+                .filter_map(|harmonic| {
+                    let frequency = base * harmonic as f32;
+                    (frequency < sample_rate * 0.45).then(|| {
+                        crate::biquad::Biquad::with_params(
+                            crate::biquad::FilterKind::Notch,
+                            sample_rate,
+                            frequency,
+                            30.0,
+                            0.0,
+                        )
+                    })
+                })
+                .collect()
+        })
+        .collect();
+
+    for frame in samples.chunks_exact_mut(channels) {
+        for (channel, sample) in frame.iter_mut().enumerate() {
+            let mut value = *sample;
+            for filter in &mut filters[channel] {
+                value = filter.process(value);
+            }
+            *sample = value;
+        }
+    }
+}
+
 pub fn invert(samples: &mut [f32]) {
     for sample in samples {
         *sample = -*sample;
@@ -173,6 +232,33 @@ mod tests {
         let mut samples = vec![1.0, 10.0, 2.0, 20.0, 3.0, 30.0];
         reverse_frames(&mut samples, 2);
         assert_eq!(samples, vec![3.0, 30.0, 2.0, 20.0, 1.0, 10.0]);
+    }
+
+    #[test]
+    fn declick_reduces_spike() {
+        let mut samples = vec![0.1f32; 100];
+        samples[50] = 1.0;
+        declick(&mut samples, 1, 0.5);
+        assert!((samples[50] - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dehum_rejects_fundamental_and_keeps_audio() {
+        let sample_rate = 48_000.0;
+        let hum: Vec<f32> = (0..48_000)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 50.0 * i as f32 / sample_rate).sin())
+            .collect();
+        let audio: Vec<f32> = (0..48_000)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sample_rate).sin())
+            .collect();
+        let hum_before = rms(&hum);
+        let audio_before = rms(&audio);
+        let mut hum = hum;
+        let mut audio = audio;
+        dehum(&mut hum, 1, sample_rate, 50.0);
+        dehum(&mut audio, 1, sample_rate, 50.0);
+        assert!(rms(&hum[24_000..]) < hum_before * 0.2);
+        assert!(rms(&audio[24_000..]) > audio_before * 0.9);
     }
 
     #[test]

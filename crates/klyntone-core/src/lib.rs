@@ -10,10 +10,10 @@ pub mod model;
 pub mod time;
 
 pub use history::ProjectHistory;
-pub use ids::{AssetId, ClipId, MarkerId, PluginSlotId, TrackId};
+pub use ids::{AssetId, ClipId, MarkerId, MidiNoteId, PluginSlotId, TrackId};
 pub use model::{
-    Asset, AssetKind, Clip, EffectSlot, InputSource, Marker, PluginFormat, Project, ProjectError,
-    ProjectResult, SCHEMA_VERSION, TempoMap, Track, TrackKind, VideoInfo,
+    Asset, AssetKind, Clip, EffectSlot, InputSource, Marker, MidiClip, MidiNote, PluginFormat,
+    Project, ProjectError, ProjectResult, SCHEMA_VERSION, TempoMap, Track, TrackKind, VideoInfo,
 };
 pub use time::{
     beat_grid_samples, format_ruler, format_timecode, samples_to_seconds, seconds_to_samples,

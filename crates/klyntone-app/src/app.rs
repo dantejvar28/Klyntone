@@ -1,27 +1,35 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, RichText, Sense, Vec2};
 use klyntone_audio::{
     AudioEngine, ClipMix, EngineConfig, EngineHandle, InputConfig, InputEngine, InputHandle,
-    MixSnapshot, TrackMix, list_input_devices, list_output_devices, render_block,
+    MasterProcessor, MixSnapshot, TrackMix, list_input_devices, list_output_devices, render_block,
 };
 use klyntone_core::{
-    Asset, AssetId, AssetKind, Clip, InputSource, Project, ProjectHistory, ProjectResult,
-    TrackKind, VideoInfo, format_timecode, samples_to_seconds, seconds_to_samples,
+    Asset, AssetId, AssetKind, Clip, EffectSlot, InputSource, MidiClip, PluginFormat, PluginSlotId,
+    Project, ProjectHistory, ProjectResult, TrackKind, VideoInfo, format_timecode,
+    samples_to_seconds, seconds_to_samples,
 };
 use klyntone_media::{PeakPyramid, RgbaFrame};
-use klyntone_plugin::{PluginCache, PluginInfo, PluginScanner};
+use klyntone_plugin::{
+    MidiNoteSpec, OfflineRenderOptions, PluginCache, PluginInfo, PluginScanner,
+    render_plugin_offline, render_vst2_instrument_offline,
+};
 use klyntone_ui::{
-    SampleEditor, TimelineAction, TimelineState, TimelineWidget, VideoMonitor, VideoPanelPosition,
-    apply_theme, theme,
+    PianoRoll, SampleEditor, TimelineAction, TimelineState, TimelineWidget, VideoMonitor,
+    VideoPanelPosition, apply_theme, theme,
 };
 
+use crate::master_fx::MasterPluginChain;
 use crate::settings::Settings;
+
+type AudioCache = HashMap<AssetId, Arc<Vec<f32>>>;
+type ChannelMap = HashMap<AssetId, u16>;
 
 const STATUS_DURATION: Duration = Duration::from_secs(7);
 
@@ -48,6 +56,7 @@ enum MenuAction {
     Open,
     Save,
     SaveAs,
+    RecoverAutosave,
     ImportAudio,
     ImportVideo,
     ExportAudio,
@@ -59,6 +68,7 @@ enum MenuAction {
     SampleEditor,
     AddAudioTrack,
     AddInstrumentTrack,
+    AddMidiClip,
     AddVideoTrack,
     ZoomFit,
     SetVideoPanel(VideoPanelPosition),
@@ -66,6 +76,13 @@ enum MenuAction {
     Settings,
     About,
     Quit,
+}
+
+#[derive(Debug, Clone)]
+enum MasterAction {
+    Add(PluginInfo),
+    Remove(PluginSlotId),
+    Toggle(PluginSlotId, bool),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -77,8 +94,8 @@ enum TransportAction {
 
 fn build_mix_snapshot(
     project: &Project,
-    audio_cache: &HashMap<AssetId, Arc<Vec<f32>>>,
-    asset_channels: &HashMap<AssetId, u16>,
+    audio_cache: &AudioCache,
+    asset_channels: &ChannelMap,
 ) -> MixSnapshot {
     let any_solo = project.any_solo();
     let tracks = project
@@ -137,9 +154,7 @@ fn render_mix(snapshot: &MixSnapshot, duration_samples: i64) -> (Vec<f32>, u16) 
     (output, channels as u16)
 }
 
-fn decode_project_assets(
-    project: &Project,
-) -> (HashMap<AssetId, Arc<Vec<f32>>>, HashMap<AssetId, u16>) {
+fn decode_project_assets(project: &Project) -> (AudioCache, ChannelMap) {
     let mut audio_cache = HashMap::new();
     let mut asset_channels = HashMap::new();
     for asset in &project.assets {
@@ -193,6 +208,21 @@ pub fn export_video_project(project_path: &Path, output: &Path) -> Result<(), St
         .map_err(|error| error.to_string());
     let _ = std::fs::remove_file(&wav_path);
     result
+}
+
+struct VstiRenderOutcome {
+    track_id: klyntone_core::TrackId,
+    midi_clip_id: klyntone_core::ClipId,
+    start_sample: i64,
+    result: Result<Vec<f32>, String>,
+}
+
+struct PluginRenderOutcome {
+    track_id: klyntone_core::TrackId,
+    clip_id: klyntone_core::ClipId,
+    channels: u16,
+    sample_rate: u32,
+    result: Result<Vec<f32>, String>,
 }
 
 struct VideoRequest {
@@ -302,18 +332,25 @@ pub struct KlyntoneApp {
     input_engine: Option<InputEngine>,
     input_handle: Option<InputHandle>,
     audio_error: Option<String>,
+    master_fx_error: Option<String>,
     timeline: TimelineState,
     monitor: VideoMonitor,
     video_texture: Option<egui::TextureHandle>,
     video_worker: Option<VideoWorker>,
-    audio_cache: HashMap<AssetId, Arc<Vec<f32>>>,
-    asset_channels: HashMap<AssetId, u16>,
+    audio_cache: AudioCache,
+    asset_channels: ChannelMap,
     peaks: HashMap<AssetId, Arc<PeakPyramid>>,
     video_thumbnails: HashMap<AssetId, Arc<Vec<egui::TextureHandle>>>,
     video_thumbnail_attempts: HashSet<AssetId>,
     plugins: Vec<PluginInfo>,
     plugins_error: Option<String>,
+    selected_plugin: Option<usize>,
+    plugin_render_rx: Option<Receiver<PluginRenderOutcome>>,
+    plugin_render_in_flight: bool,
+    vsti_render_rx: Option<Receiver<VstiRenderOutcome>>,
+    vsti_render_in_flight: bool,
     sample_editor: SampleEditor,
+    piano_roll: PianoRoll,
     project_path: Option<PathBuf>,
     inspector_tab: InspectorTab,
     show_settings: bool,
@@ -326,6 +363,10 @@ pub struct KlyntoneApp {
     record_track: Option<klyntone_core::TrackId>,
     record_start_sample: Option<i64>,
     auto_record_deadline: Option<Instant>,
+    last_autosave: Instant,
+    autosave_interval: Duration,
+    recovery_available: Option<PathBuf>,
+    last_window_title: String,
     was_playing: bool,
 }
 
@@ -351,6 +392,7 @@ impl KlyntoneApp {
             input_engine: None,
             input_handle: None,
             audio_error: None,
+            master_fx_error: None,
             timeline,
             monitor,
             video_texture: None,
@@ -362,7 +404,13 @@ impl KlyntoneApp {
             video_thumbnail_attempts: HashSet::new(),
             plugins: Vec::new(),
             plugins_error: None,
+            selected_plugin: None,
+            plugin_render_rx: None,
+            plugin_render_in_flight: false,
+            vsti_render_rx: None,
+            vsti_render_in_flight: false,
             sample_editor: SampleEditor::default(),
+            piano_roll: PianoRoll::default(),
             project_path: None,
             inspector_tab: InspectorTab::Inspector,
             show_settings: false,
@@ -375,6 +423,16 @@ impl KlyntoneApp {
             record_track: None,
             record_start_sample: None,
             auto_record_deadline: None,
+            last_autosave: Instant::now(),
+            autosave_interval: Duration::from_secs(
+                std::env::var("KLYNTONE_AUTOSAVE_SECS")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(30)
+                    .max(1),
+            ),
+            recovery_available: None,
+            last_window_title: String::new(),
             was_playing: false,
             settings,
         };
@@ -398,10 +456,25 @@ impl KlyntoneApp {
         self.engine = None;
         self.handle = None;
         let sample_rate = self.history.project().sample_rate;
-        match AudioEngine::start(EngineConfig {
-            sample_rate,
-            buffer_size: self.settings.buffer_size,
-        }) {
+        let master = match self.build_master_chain() {
+            Ok(chain) => {
+                self.master_fx_error = None;
+                chain
+            }
+            Err(error) => {
+                self.master_fx_error = Some(error.clone());
+                self.set_status(format!("Master FX no cargado: {error}"));
+                None
+            }
+        };
+        match AudioEngine::start_with_processor(
+            EngineConfig {
+                sample_rate,
+                buffer_size: self.settings.buffer_size,
+            },
+            None,
+            master,
+        ) {
             Ok((engine, handle)) => {
                 self.engine = Some(engine);
                 self.handle = Some(handle);
@@ -413,6 +486,27 @@ impl KlyntoneApp {
                 self.audio_error = Some(error.to_string());
                 self.set_status(format!("Audio deshabilitado: {error}"));
                 tracing::warn!(%error, "could not start audio engine");
+            }
+        }
+    }
+
+    fn build_master_chain(&self) -> Result<Option<Box<dyn MasterProcessor>>, String> {
+        let effects = &self.history.project().master_effects;
+        if effects.is_empty() {
+            return Ok(None);
+        }
+        let chain = MasterPluginChain::new(effects, self.history.project().sample_rate)?;
+        Ok(Some(Box::new(chain)))
+    }
+
+    fn restart_audio_preserving_transport(&mut self) {
+        let playhead = self.playhead_samples();
+        let playing = self.is_playing();
+        self.start_audio();
+        if let Some(handle) = &self.handle {
+            handle.seek_samples(playhead);
+            if playing {
+                handle.play();
             }
         }
     }
@@ -446,9 +540,220 @@ impl KlyntoneApp {
         self.open_sample_editor();
     }
 
+    pub fn open_first_midi_clip(&mut self) {
+        let Some(track) = self.history.project().tracks.iter().find(|track| {
+            matches!(track.kind, TrackKind::Instrument) && !track.midi_clips.is_empty()
+        }) else {
+            return;
+        };
+        let Some(clip) = track.midi_clips.first() else {
+            return;
+        };
+        self.timeline.selected_track = Some(track.id);
+        self.timeline.selected_midi = Some((track.id, clip.id));
+        self.timeline.selected_clip = None;
+        self.open_piano_roll();
+    }
+
+    fn add_midi_clip_at_playhead(&mut self) {
+        let sample_rate = self.history.project().sample_rate;
+        let samples_per_beat = self.history.project().tempo.samples_per_beat(sample_rate);
+        let duration = (samples_per_beat * 16.0) as i64;
+        let start = self.playhead_samples();
+        let clip = MidiClip::new("MIDI", start, duration);
+        let clip_id = clip.id;
+        let selected_instrument = self.timeline.selected_track.filter(|id| {
+            self.history
+                .project()
+                .track(*id)
+                .is_some_and(|track| matches!(track.kind, TrackKind::Instrument))
+        });
+        let result = if let Some(track_id) = selected_instrument {
+            self.history
+                .edit("Añadir clip MIDI", move |project| {
+                    project.add_midi_clip(track_id, clip)?;
+                    Ok(())
+                })
+                .map(|_| track_id)
+        } else {
+            let track = klyntone_core::Track::new(TrackKind::Instrument, "Instrumento MIDI");
+            let track_id = track.id;
+            self.history
+                .edit("Añadir pista y clip MIDI", move |project| {
+                    project.tracks.push(track);
+                    project.add_midi_clip(track_id, clip)?;
+                    Ok(())
+                })
+                .map(|_| track_id)
+        };
+        match result {
+            Ok(track_id) => {
+                self.timeline.selected_track = Some(track_id);
+                self.timeline.selected_midi = Some((track_id, clip_id));
+                self.timeline.selected_clip = None;
+                self.open_piano_roll();
+            }
+            Err(error) => self.set_status(format!("No se pudo crear el clip MIDI: {error}")),
+        }
+    }
+
+    pub fn create_midi_demo(&mut self) {
+        let sample_rate = self.history.project().sample_rate;
+        let samples_per_beat = self.history.project().tempo.samples_per_beat(sample_rate);
+        let duration = (samples_per_beat * 16.0) as i64;
+        let mut clip = MidiClip::new("Demo MIDI", 0, duration);
+        for (index, pitch) in [60u8, 64, 67, 72].into_iter().enumerate() {
+            clip.notes.push(klyntone_core::MidiNote::new(
+                pitch,
+                100,
+                1.0 + index as f64 * 0.5,
+                1.0,
+            ));
+        }
+        let track = klyntone_core::Track::new(TrackKind::Instrument, "Instrumento MIDI");
+        let track_id = track.id;
+        let result = self.history.edit("Crear demo MIDI", move |project| {
+            project.tracks.push(track);
+            project.add_midi_clip(track_id, clip)?;
+            Ok(())
+        });
+        if result.is_ok() {
+            self.timeline.selected_track = Some(track_id);
+            self.timeline.selected_midi = self
+                .history
+                .project()
+                .track(track_id)
+                .and_then(|track| track.midi_clips.first())
+                .map(|clip| (track_id, clip.id));
+            self.timeline.selected_clip = None;
+            self.open_piano_roll();
+        }
+    }
+
+    pub fn open_piano_roll(&mut self) {
+        let Some((track_id, clip_id)) = self.timeline.selected_midi else {
+            self.set_status("Seleccioná un clip MIDI");
+            return;
+        };
+        let project = self.history.project();
+        let Some(clip) = project.midi_clip(track_id, clip_id).cloned() else {
+            self.set_status("El clip MIDI no existe");
+            return;
+        };
+        self.piano_roll.open(
+            track_id,
+            clip_id,
+            clip.name,
+            clip.notes,
+            project.sample_rate,
+            project.tempo.bpm,
+            clip.duration,
+        );
+    }
+
     pub fn start_playback(&mut self) {
         if let Some(handle) = &self.handle {
             handle.play();
+        }
+    }
+
+    pub fn auto_apply_plugin(&mut self, name: &str) {
+        if self.timeline.selected_clip.is_none()
+            && let Some(track) = self
+                .history
+                .project()
+                .tracks
+                .iter()
+                .find(|track| matches!(track.kind, TrackKind::Audio) && !track.clips.is_empty())
+            && let Some(clip) = track.clips.first()
+        {
+            let track_id = track.id;
+            let clip_id = clip.id;
+            self.timeline.selected_track = Some(track_id);
+            self.timeline.selected_clip = Some((track_id, clip_id));
+        }
+        let needle = name.to_lowercase();
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|plugin| {
+                plugin.name.to_lowercase().contains(&needle)
+                    && matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
+            })
+            .or_else(|| {
+                self.plugins
+                    .iter()
+                    .find(|plugin| plugin.name.to_lowercase().contains(&needle))
+            })
+            .cloned();
+        if let Some(plugin) = plugin {
+            self.selected_plugin = self
+                .plugins
+                .iter()
+                .position(|candidate| candidate.id == plugin.id);
+            self.apply_plugin_to_selected_clip(plugin);
+        } else {
+            self.set_status(format!("No se encontró el plugin {name}"));
+        }
+    }
+
+    pub fn auto_render_vsti(&mut self, name: &str) {
+        let needle = name.to_lowercase();
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|plugin| {
+                plugin.name.to_lowercase().contains(&needle)
+                    && matches!(plugin.format, PluginFormat::Vst2)
+            })
+            .or_else(|| {
+                self.plugins
+                    .iter()
+                    .find(|plugin| plugin.name.to_lowercase().contains(&needle))
+            })
+            .cloned();
+        let Some(plugin) = plugin else {
+            self.set_status(format!("No se encontró el plugin {name}"));
+            return;
+        };
+        self.selected_plugin = self
+            .plugins
+            .iter()
+            .position(|candidate| candidate.id == plugin.id);
+        self.render_selected_midi_to_audio(plugin);
+    }
+
+    pub fn auto_add_master_plugin(&mut self, name: &str) {
+        let needle = name.to_lowercase();
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|plugin| {
+                plugin.name.to_lowercase().contains(&needle)
+                    && !plugin.is_instrument
+                    && matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
+            })
+            .cloned();
+        let Some(plugin) = plugin else {
+            self.set_status(format!("No se encontró un efecto compatible {name}"));
+            return;
+        };
+        self.inspector_tab = InspectorTab::Plugins;
+        let slot = EffectSlot {
+            id: PluginSlotId::new(),
+            name: plugin.name.clone(),
+            format: plugin.format,
+            path: plugin.path.clone(),
+            bypassed: false,
+            state_path: None,
+        };
+        let result = self.history.edit("Añadir master FX", move |project| {
+            project.master_effects.push(slot);
+            Ok(())
+        });
+        if result.is_ok() {
+            self.restart_audio_preserving_transport();
+            self.set_status(format!("{} añadido al master", plugin.name));
         }
     }
 
@@ -562,12 +867,14 @@ impl KlyntoneApp {
                     let was_playing = self.is_playing();
                     self.engine = None;
                     self.handle = None;
-                    match AudioEngine::start_with_monitor(
+                    let master = self.build_master_chain().ok().flatten();
+                    match AudioEngine::start_with_processor(
                         EngineConfig {
                             sample_rate,
                             buffer_size: self.settings.buffer_size,
                         },
                         Some(monitor),
+                        master,
                     ) {
                         Ok((engine, handle)) => {
                             handle.seek_samples(playhead);
@@ -1069,7 +1376,7 @@ impl KlyntoneApp {
         self.project_path = None;
         self.timeline = TimelineState::default();
         self.timeline.pixels_per_second = self.settings.timeline_zoom;
-        self.rebuild_snapshot();
+        self.start_audio();
         self.set_status("Proyecto nuevo");
     }
 
@@ -1124,21 +1431,49 @@ impl KlyntoneApp {
             }
         }
         self.project_path = Some(path.clone());
+        let autosave = self.autosave_path_for(&path);
+        self.recovery_available = autosave.exists().then_some(autosave);
         self.settings.sample_rate = self.history.project().sample_rate;
         self.settings.push_recent(path);
         self.settings.save();
         self.history.mark_saved();
-        let needs_restart = self
-            .engine
-            .as_ref()
-            .map(|engine| engine.status().sample_rate != self.history.project().sample_rate)
-            .unwrap_or(false);
-        if needs_restart {
-            self.start_audio();
-        } else {
-            self.rebuild_snapshot();
-        }
+        self.start_audio();
         self.set_status("Proyecto abierto");
+    }
+
+    fn autosave_path_for(&self, project_path: &Path) -> PathBuf {
+        project_path.with_extension("klyntone.autosave")
+    }
+
+    fn maybe_autosave(&mut self) {
+        if !self.history.is_dirty() || self.last_autosave.elapsed() < self.autosave_interval {
+            return;
+        }
+        let base = self
+            .project_path
+            .clone()
+            .unwrap_or_else(|| Settings::config_dir().join("untitled.klyntone"));
+        let path = self.autosave_path_for(&base);
+        match self.history.project().save(&path) {
+            Ok(()) => {
+                self.last_autosave = Instant::now();
+                tracing::debug!(path = %path.display(), "autosave written");
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "autosave failed");
+            }
+        }
+    }
+
+    pub fn recover_autosave(&mut self) {
+        let Some(autosave) = self.recovery_available.take() else {
+            return;
+        };
+        let original = self.project_path.clone();
+        self.open_project_path(autosave);
+        self.project_path = original;
+        self.history.mark_dirty();
+        self.set_status("Autosave recuperado; guardá el proyecto");
     }
 
     fn save_project(&mut self, save_as: bool) {
@@ -1156,6 +1491,11 @@ impl KlyntoneApp {
         };
         match self.history.project().save(&path) {
             Ok(()) => {
+                let autosave = self.autosave_path_for(&path);
+                let _ = std::fs::remove_file(&autosave);
+                if self.recovery_available.as_deref() == Some(autosave.as_path()) {
+                    self.recovery_available = None;
+                }
                 self.project_path = Some(path.clone());
                 self.settings.push_recent(path);
                 self.settings.save();
@@ -1249,6 +1589,7 @@ impl KlyntoneApp {
     }
 
     fn rescan_plugins(&mut self) {
+        self.selected_plugin = None;
         let scanner = PluginScanner::new();
         match PluginCache::new() {
             Ok(cache) => match cache.scan_and_cache(&scanner) {
@@ -1420,6 +1761,12 @@ impl KlyntoneApp {
                             action = Some(MenuAction::SaveAs);
                             ui.close();
                         }
+                        if self.recovery_available.is_some()
+                            && ui.button("Recuperar autosave").clicked()
+                        {
+                            action = Some(MenuAction::RecoverAutosave);
+                            ui.close();
+                        }
                         ui.separator();
                         if ui.button("Importar audio…").clicked() {
                             action = Some(MenuAction::ImportAudio);
@@ -1481,6 +1828,10 @@ impl KlyntoneApp {
                         }
                         if ui.button("Añadir pista de instrumento").clicked() {
                             action = Some(MenuAction::AddInstrumentTrack);
+                            ui.close();
+                        }
+                        if ui.button("Añadir clip MIDI").clicked() {
+                            action = Some(MenuAction::AddMidiClip);
                             ui.close();
                         }
                         if ui.button("Añadir pista de video").clicked() {
@@ -1545,6 +1896,7 @@ impl KlyntoneApp {
             MenuAction::Open => self.open_project_dialog(),
             MenuAction::Save => self.save_project(false),
             MenuAction::SaveAs => self.save_project(true),
+            MenuAction::RecoverAutosave => self.recover_autosave(),
             MenuAction::ImportAudio => self.import_audio_dialog(),
             MenuAction::ImportVideo => self.import_video_dialog(),
             MenuAction::ExportAudio => self.export_audio_dialog(),
@@ -1567,6 +1919,7 @@ impl KlyntoneApp {
                     Ok(())
                 });
             }
+            MenuAction::AddMidiClip => self.add_midi_clip_at_playhead(),
             MenuAction::AddVideoTrack => {
                 let _ = self.history.edit("Añadir pista de video", |project| {
                     project.add_track(TrackKind::Video, "Video");
@@ -1806,6 +2159,10 @@ impl KlyntoneApp {
     }
 
     fn show_inspector_tab(&mut self, ui: &mut egui::Ui) {
+        let mut open_piano = false;
+        let mut delete_midi = false;
+        let mut render_vsti = None;
+        let sample_rate = self.history.project().sample_rate;
         egui::ScrollArea::vertical().show(ui, |ui| {
             if let Some(track_id) = self.timeline.selected_track {
                 let Some(original) = self.history.project().track(track_id).cloned() else {
@@ -1955,7 +2312,70 @@ impl KlyntoneApp {
                     self.rebuild_snapshot();
                 }
             }
+
+            if let Some((track_id, clip_id)) = self.timeline.selected_midi
+                && let Some(clip) = self.history.project().midi_clip(track_id, clip_id).cloned()
+            {
+                ui.add_space(12.0);
+                ui.heading("Clip MIDI");
+                ui.label(format!("Nombre: {}", clip.name));
+                ui.label(format!(
+                    "Inicio: {}",
+                    format_timecode(clip.start, sample_rate)
+                ));
+                ui.label(format!(
+                    "Duración: {}",
+                    format_timecode(clip.duration, sample_rate)
+                ));
+                ui.label(format!("{} notas", clip.notes.len()));
+                ui.horizontal(|ui| {
+                    if ui.button("Abrir piano roll").clicked() {
+                        open_piano = true;
+                    }
+                    if ui.button("Eliminar clip MIDI").clicked() {
+                        delete_midi = true;
+                    }
+                });
+                let plugin = self.selected_or_default_vst2();
+                if ui
+                    .add_enabled(
+                        plugin.is_some() && !self.vsti_render_in_flight,
+                        egui::Button::new("Renderizar VSTi a audio"),
+                    )
+                    .clicked()
+                    && let Some(plugin) = plugin.clone()
+                {
+                    render_vsti = Some(plugin);
+                }
+                if let Some(plugin) = &plugin {
+                    ui.label(
+                        RichText::new(format!("VSTi: {} (VST2)", plugin.name))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("Seleccioná un VST2 en Plugins o instalá ZynAddSubFX")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+            }
         });
+        if open_piano {
+            self.open_piano_roll();
+        }
+        if delete_midi && let Some((track_id, clip_id)) = self.timeline.selected_midi {
+            let _ = self.history.edit("Eliminar MIDI", |project| {
+                project.remove_midi_clip(track_id, clip_id)?;
+                Ok(())
+            });
+            self.timeline.selected_midi = None;
+            self.set_status("Clip MIDI eliminado");
+        }
+        if let Some(plugin) = render_vsti {
+            self.render_selected_midi_to_audio(plugin);
+        }
     }
 
     fn show_mixer_tab(&mut self, ui: &mut egui::Ui) {
@@ -2012,33 +2432,128 @@ impl KlyntoneApp {
                 self.rescan_plugins();
             }
             ui.label(format!("{} plugins", self.plugins.len()));
+            if self.plugin_render_in_flight {
+                ui.spinner();
+                ui.label(
+                    RichText::new("procesando…")
+                        .small()
+                        .color(theme::ACCENT_WARM),
+                );
+            }
         });
         if let Some(error) = &self.plugins_error {
             ui.colored_label(Color32::from_rgb(220, 120, 100), error);
         }
         ui.separator();
+        ui.heading("Master FX");
+        let master_effects = self.history.project().master_effects.clone();
+        let mut master_action = None;
+        if master_effects.is_empty() {
+            ui.label(
+                RichText::new("Sin plugins en el master")
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+        }
+        for slot in &master_effects {
+            ui.horizontal(|ui| {
+                let mut bypassed = slot.bypassed;
+                if ui.checkbox(&mut bypassed, &slot.name).changed() {
+                    master_action = Some(MasterAction::Toggle(slot.id, bypassed));
+                }
+                ui.label(
+                    RichText::new(format!("{:?}", slot.format))
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Quitar del master")
+                    .clicked()
+                {
+                    master_action = Some(MasterAction::Remove(slot.id));
+                }
+            });
+            ui.label(
+                RichText::new(slot.path.display().to_string())
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+        }
+        if let Some(index) = self.selected_plugin
+            && let Some(plugin) = self.plugins.get(index)
+            && !plugin.is_instrument
+            && matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
+            && ui.button("Añadir plugin seleccionado al master").clicked()
+        {
+            master_action = Some(MasterAction::Add(plugin.clone()));
+        }
+        if let Some(action) = master_action {
+            self.apply_master_action(action);
+        }
+        ui.separator();
+        let plugins = self.plugins.clone();
+        let clip_selected = self.timeline.selected_clip.is_some();
+        let mut apply_plugin = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for plugin in &self.plugins {
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&plugin.name).strong());
+            for (index, plugin) in plugins.iter().enumerate() {
+                let selected = self.selected_plugin == Some(index);
+                let response = ui.selectable_label(
+                    selected,
+                    RichText::new(format!(
+                        "{}   [{}]{}",
+                        plugin.name,
+                        plugin.format_label(),
+                        if plugin.is_instrument { "  INST" } else { "" }
+                    ))
+                    .strong(),
+                );
+                if response.clicked() {
+                    self.selected_plugin = Some(index);
+                }
+                if selected {
+                    ui.group(|ui| {
                         ui.label(
-                            RichText::new(plugin.format_label())
+                            RichText::new(plugin.path.display().to_string())
                                 .small()
                                 .color(theme::TEXT_DIM),
                         );
                         if plugin.is_instrument {
-                            ui.label(RichText::new("INST").small().color(theme::ACCENT_WARM));
+                            ui.label(
+                                RichText::new(
+                                    "Instrumento virtual: el render MIDI llega en F5.",
+                                )
+                                .small()
+                                .color(theme::ACCENT_WARM),
+                            );
+                        } else if matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
+                        {
+                            if ui
+                                .add_enabled(
+                                    clip_selected && !self.plugin_render_in_flight,
+                                    egui::Button::new("Aplicar al clip seleccionado"),
+                                )
+                                .on_hover_text(
+                                    "Renderiza el clip a través del plugin y crea una nueva versión",
+                                )
+                                .clicked()
+                            {
+                                apply_plugin = Some(plugin.clone());
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new("Hosting CLAP/LV2 pendiente para F4.")
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            );
                         }
                     });
-                    ui.label(
-                        RichText::new(plugin.path.display().to_string())
-                            .small()
-                            .color(theme::TEXT_DIM),
-                    );
-                });
+                }
             }
         });
+        if let Some(plugin) = apply_plugin {
+            self.apply_plugin_to_selected_clip(plugin);
+        }
     }
 
     fn show_timeline(&mut self, ui: &mut egui::Ui) {
@@ -2077,6 +2592,9 @@ impl KlyntoneApp {
             }
             TimelineAction::SelectClip(clip) => {
                 self.timeline.selected_clip = clip;
+                if clip.is_some() {
+                    self.timeline.selected_midi = None;
+                }
             }
             TimelineAction::ToggleMute(track_id) => {
                 let _ = self.history.edit("Mute", |project| {
@@ -2153,9 +2671,21 @@ impl KlyntoneApp {
                     self.rebuild_snapshot();
                 }
             }
+            TimelineAction::SelectMidiClip(selection) => {
+                self.timeline.selected_midi = selection;
+                if selection.is_some() {
+                    self.timeline.selected_clip = None;
+                }
+            }
             TimelineAction::OpenClip { .. } => {
                 self.inspector_tab = InspectorTab::Inspector;
                 self.open_sample_editor();
+            }
+            TimelineAction::OpenMidiClip { track, clip } => {
+                self.inspector_tab = InspectorTab::Inspector;
+                self.timeline.selected_midi = Some((track, clip));
+                self.timeline.selected_clip = None;
+                self.open_piano_roll();
             }
         }
     }
@@ -2216,28 +2746,52 @@ impl KlyntoneApp {
             self.set_status("El editor está vacío");
             return;
         }
-        let frames = samples.len() / channels.max(1) as usize;
-        let dir = self.sample_cache_dir();
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.set_status(format!("No se pudo crear el cache: {error}"));
-            return;
+        match self.replace_clip_audio(
+            track_id,
+            clip_id,
+            samples,
+            channels,
+            sample_rate,
+            "Editar muestra",
+        ) {
+            Ok(()) => {
+                self.sample_editor.close();
+                self.set_status("Edición aplicada como nueva versión");
+            }
+            Err(error) => self.set_status(error),
         }
+    }
+
+    fn replace_clip_audio(
+        &mut self,
+        track_id: klyntone_core::TrackId,
+        clip_id: klyntone_core::ClipId,
+        samples: Vec<f32>,
+        channels: u16,
+        sample_rate: u32,
+        label: &str,
+    ) -> Result<(), String> {
+        let frames = samples.len() / channels.max(1) as usize;
+        if frames == 0 {
+            return Err("El audio está vacío".to_string());
+        }
+        let dir = self.sample_cache_dir();
+        std::fs::create_dir_all(&dir)
+            .map_err(|error| format!("No se pudo crear el cache: {error}"))?;
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let path = dir.join(format!("sample-{stamp}.wav"));
-        if let Err(error) = klyntone_media::write_wav_f32(&path, sample_rate, channels, &samples) {
-            self.set_status(format!("No se pudo escribir el audio: {error}"));
-            return;
-        }
+        klyntone_media::write_wav_f32(&path, sample_rate, channels, &samples)
+            .map_err(|error| format!("No se pudo escribir el audio: {error}"))?;
         let asset_id = AssetId::new();
         let name = self
             .history
             .project()
             .clip(track_id, clip_id)
-            .map(|clip| format!("{} (edit)", clip.name))
-            .unwrap_or_else(|| "Audio editado".to_string());
+            .map(|clip| format!("{} ({label})", clip.name))
+            .unwrap_or_else(|| format!("Audio ({label})"));
         let asset = Asset {
             id: asset_id,
             path,
@@ -2249,7 +2803,8 @@ impl KlyntoneApp {
             video: None,
         };
         let peaks = Arc::new(klyntone_media::compute_peaks(&samples, channels));
-        let result = self.history.edit("Editar muestra", move |project| {
+        let label_owned = label.to_string();
+        let result: ProjectResult<()> = self.history.edit(label_owned, move |project| {
             project.add_asset(asset);
             if let Some(clip) = project.clip_mut(track_id, clip_id) {
                 clip.asset_id = asset_id;
@@ -2260,16 +2815,104 @@ impl KlyntoneApp {
             }
             Ok(())
         });
-        match result {
-            Ok(()) => {
-                self.audio_cache.insert(asset_id, Arc::new(samples));
-                self.asset_channels.insert(asset_id, channels);
-                self.peaks.insert(asset_id, peaks);
-                self.rebuild_snapshot();
-                self.sample_editor.close();
-                self.set_status("Edición aplicada como nueva versión");
+        result.map_err(|error| format!("No se pudo aplicar: {error}"))?;
+        self.audio_cache.insert(asset_id, Arc::new(samples));
+        self.asset_channels.insert(asset_id, channels);
+        self.peaks.insert(asset_id, peaks);
+        self.timeline.selected_clip = Some((track_id, clip_id));
+        self.rebuild_snapshot();
+        Ok(())
+    }
+
+    fn apply_plugin_to_selected_clip(&mut self, plugin: PluginInfo) {
+        if self.plugin_render_in_flight {
+            self.set_status("Ya hay un plugin procesándose");
+            return;
+        }
+        if plugin.is_instrument {
+            self.set_status("El render de instrumentos VSTi llega en F5");
+            return;
+        }
+        if !matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3) {
+            self.set_status("Hosting CLAP/LV2 pendiente para F4");
+            return;
+        }
+        let Some((track_id, clip_id)) = self.timeline.selected_clip else {
+            self.set_status("Seleccioná un clip de audio");
+            return;
+        };
+        let Some(track) = self.history.project().track(track_id) else {
+            return;
+        };
+        if !matches!(track.kind, TrackKind::Audio | TrackKind::Instrument) {
+            self.set_status("El plugin solo se puede aplicar a clips de audio");
+            return;
+        }
+        let Some(clip) = self.history.project().clip(track_id, clip_id).cloned() else {
+            return;
+        };
+        let Some(pcm) = self.audio_cache.get(&clip.asset_id).cloned() else {
+            self.set_status("El audio del clip no está cargado");
+            return;
+        };
+        let channels = *self.asset_channels.get(&clip.asset_id).unwrap_or(&2);
+        let channels_usize = channels.max(1) as usize;
+        let start = (clip.offset.max(0) as usize).saturating_mul(channels_usize);
+        let frames = clip.duration.max(0) as usize;
+        let end = (start + frames.saturating_mul(channels_usize)).min(pcm.len());
+        if end <= start {
+            self.set_status("El clip está vacío");
+            return;
+        }
+        let input = pcm[start..end].to_vec();
+        let sample_rate = self.history.project().sample_rate;
+        let path = plugin.path.clone();
+        let format = plugin.format;
+        let (tx, rx) = mpsc::channel();
+        self.plugin_render_rx = Some(rx);
+        self.plugin_render_in_flight = true;
+        self.set_status(format!("Procesando {}…", plugin.name));
+        std::thread::Builder::new()
+            .name("klyntone-plugin-render".to_string())
+            .spawn(move || {
+                let result = render_plugin_offline(
+                    &path,
+                    format,
+                    &input,
+                    OfflineRenderOptions {
+                        sample_rate,
+                        channels,
+                        block_size: 512,
+                    },
+                )
+                .map_err(|error| error.to_string());
+                let _ = tx.send(PluginRenderOutcome {
+                    track_id,
+                    clip_id,
+                    channels,
+                    sample_rate,
+                    result,
+                });
+            })
+            .ok();
+    }
+
+    fn handle_plugin_render(&mut self, outcome: PluginRenderOutcome) {
+        match outcome.result {
+            Ok(samples) => {
+                match self.replace_clip_audio(
+                    outcome.track_id,
+                    outcome.clip_id,
+                    samples,
+                    outcome.channels,
+                    outcome.sample_rate,
+                    "Plugin",
+                ) {
+                    Ok(()) => self.set_status("Plugin aplicado al clip"),
+                    Err(error) => self.set_status(error),
+                }
             }
-            Err(error) => self.set_status(format!("No se pudo aplicar: {error}")),
+            Err(error) => self.set_status(format!("El plugin falló: {error}")),
         }
     }
 
@@ -2281,6 +2924,226 @@ impl KlyntoneApp {
                 .join("sample-edits")
         } else {
             std::env::temp_dir().join("klyntone-sample-edits")
+        }
+    }
+
+    fn selected_or_default_vst2(&self) -> Option<PluginInfo> {
+        if let Some(plugin) = self
+            .selected_plugin
+            .and_then(|index| self.plugins.get(index))
+            .filter(|plugin| matches!(plugin.format, PluginFormat::Vst2))
+        {
+            return Some(plugin.clone());
+        }
+        let hints = ["zynadd", "edirol", "orchestra", "synth", "instrument"];
+        self.plugins
+            .iter()
+            .find(|plugin| {
+                matches!(plugin.format, PluginFormat::Vst2)
+                    && hints
+                        .iter()
+                        .any(|hint| plugin.name.to_lowercase().contains(hint))
+            })
+            .or_else(|| {
+                self.plugins
+                    .iter()
+                    .find(|plugin| matches!(plugin.format, PluginFormat::Vst2))
+            })
+            .cloned()
+    }
+
+    fn render_selected_midi_to_audio(&mut self, plugin: PluginInfo) {
+        if self.vsti_render_in_flight {
+            self.set_status("Ya hay un VSTi renderizándose");
+            return;
+        }
+        if !matches!(plugin.format, PluginFormat::Vst2) {
+            self.set_status("El render VSTi de esta fase usa VST2");
+            return;
+        }
+        let Some((track_id, midi_clip_id)) = self.timeline.selected_midi else {
+            self.set_status("Seleccioná un clip MIDI");
+            return;
+        };
+        let project = self.history.project();
+        let Some(clip) = project.midi_clip(track_id, midi_clip_id).cloned() else {
+            return;
+        };
+        let sample_rate = project.sample_rate;
+        let seconds_per_beat = 60.0 / project.tempo.bpm.max(1.0);
+        let notes: Vec<MidiNoteSpec> = clip
+            .notes
+            .iter()
+            .map(|note| MidiNoteSpec {
+                pitch: note.pitch,
+                velocity: note.velocity,
+                start_seconds: note.start_beats.max(0.0) * seconds_per_beat,
+                duration_seconds: note.duration_beats.max(0.01) * seconds_per_beat,
+            })
+            .collect();
+        if notes.is_empty() {
+            self.set_status("El clip MIDI no tiene notas");
+            return;
+        }
+        let start_sample = clip.start;
+        let path = plugin.path.clone();
+        let plugin_name = plugin.name.clone();
+        let (tx, rx) = mpsc::channel();
+        self.vsti_render_rx = Some(rx);
+        self.vsti_render_in_flight = true;
+        self.set_status(format!("Renderizando {plugin_name}…"));
+        std::thread::Builder::new()
+            .name("klyntone-vsti-render".to_string())
+            .spawn(move || {
+                let result = render_vst2_instrument_offline(&path, &notes, sample_rate, 2.0)
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(VstiRenderOutcome {
+                    track_id,
+                    midi_clip_id,
+                    start_sample,
+                    result,
+                });
+            })
+            .ok();
+    }
+
+    fn handle_vsti_render(&mut self, outcome: VstiRenderOutcome) {
+        let samples = match outcome.result {
+            Ok(samples) => samples,
+            Err(error) => {
+                self.set_status(format!("El VSTi falló: {error}"));
+                return;
+            }
+        };
+        if samples.is_empty() {
+            self.set_status("El VSTi no produjo audio");
+            return;
+        }
+        let channels = 2u16;
+        let sample_rate = self.history.project().sample_rate;
+        let frames = samples.len() / channels as usize;
+        let name = self
+            .history
+            .project()
+            .midi_clip(outcome.track_id, outcome.midi_clip_id)
+            .map(|clip| format!("{} (VSTi)", clip.name))
+            .unwrap_or_else(|| "VSTi".to_string());
+        let dir = self.sample_cache_dir();
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            self.set_status(format!("No se pudo crear el cache: {error}"));
+            return;
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let wav_path = dir.join(format!("vsti-{stamp}.wav"));
+        if let Err(error) =
+            klyntone_media::write_wav_f32(&wav_path, sample_rate, channels, &samples)
+        {
+            self.set_status(format!("No se pudo escribir el VSTi: {error}"));
+            return;
+        }
+        let asset_id = AssetId::new();
+        let asset = Asset {
+            id: asset_id,
+            path: wav_path,
+            kind: AssetKind::Audio,
+            name: name.clone(),
+            sample_rate,
+            channels,
+            duration_samples: frames as i64,
+            video: None,
+        };
+        let peaks = Arc::new(klyntone_media::compute_peaks(&samples, channels));
+        let result = self.history.edit("Renderizar VSTi", move |project| {
+            project.add_asset(asset);
+            project.add_clip(
+                outcome.track_id,
+                Clip::new(asset_id, name, outcome.start_sample, frames as i64),
+            )?;
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.audio_cache.insert(asset_id, Arc::new(samples));
+                self.asset_channels.insert(asset_id, channels);
+                self.peaks.insert(asset_id, peaks);
+                self.timeline.selected_track = Some(outcome.track_id);
+                self.timeline.selected_clip =
+                    Some((outcome.track_id, asset_id)).and_then(|(track, _)| {
+                        self.history.project().track(track).and_then(|track| {
+                            track
+                                .clips
+                                .iter()
+                                .find(|clip| clip.asset_id == asset_id)
+                                .map(|clip| (track.id, clip.id))
+                        })
+                    });
+                self.rebuild_snapshot();
+                self.set_status("VSTi renderizado a audio");
+            }
+            Err(error) => self.set_status(format!("No se pudo añadir el render: {error}")),
+        }
+    }
+
+    fn apply_master_action(&mut self, action: MasterAction) {
+        let result = match action {
+            MasterAction::Add(plugin) => {
+                let slot = EffectSlot {
+                    id: PluginSlotId::new(),
+                    name: plugin.name.clone(),
+                    format: plugin.format,
+                    path: plugin.path.clone(),
+                    bypassed: false,
+                    state_path: None,
+                };
+                self.history.edit("Añadir master FX", move |project| {
+                    project.master_effects.push(slot);
+                    Ok(())
+                })
+            }
+            MasterAction::Remove(id) => self.history.edit("Quitar master FX", move |project| {
+                project.master_effects.retain(|slot| slot.id != id);
+                Ok(())
+            }),
+            MasterAction::Toggle(id, bypassed) => {
+                self.history.edit("Bypass master FX", move |project| {
+                    if let Some(slot) = project.master_effects.iter_mut().find(|slot| slot.id == id)
+                    {
+                        slot.bypassed = bypassed;
+                    }
+                    Ok(())
+                })
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.restart_audio_preserving_transport();
+                self.set_status("Master FX actualizado");
+            }
+            Err(error) => self.set_status(format!("No se pudo actualizar el master: {error}")),
+        }
+    }
+
+    fn apply_piano_roll(&mut self) {
+        let Some((track_id, clip_id)) = self.piano_roll.target() else {
+            self.piano_roll.close();
+            return;
+        };
+        let notes = self.piano_roll.notes().to_vec();
+        let result = self.history.edit("Editar MIDI", move |project| {
+            if let Some(clip) = project.midi_clip_mut(track_id, clip_id) {
+                clip.notes = notes;
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.piano_roll.close();
+                self.set_status("MIDI actualizado");
+            }
+            Err(error) => self.set_status(format!("No se pudo guardar el MIDI: {error}")),
         }
     }
 
@@ -2296,6 +3159,12 @@ impl KlyntoneApp {
                             .color(theme::TEXT_DIM),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(error) = &self.master_fx_error {
+                            ui.colored_label(
+                                Color32::from_rgb(220, 150, 80),
+                                format!("Master FX: {error}"),
+                            );
+                        }
                         if let Some(error) = &self.audio_error {
                             ui.colored_label(
                                 Color32::from_rgb(220, 120, 100),
@@ -2331,6 +3200,13 @@ impl KlyntoneApp {
                                 RichText::new(path.display().to_string())
                                     .small()
                                     .color(theme::TEXT_DIM),
+                            );
+                        }
+                        if self.recovery_available.is_some() {
+                            ui.label(
+                                RichText::new("autosave disponible")
+                                    .small()
+                                    .color(theme::ACCENT_WARM),
                             );
                         }
                     });
@@ -2521,6 +3397,59 @@ impl eframe::App for KlyntoneApp {
         if self.history.revision() != self.last_snapshot_revision {
             self.rebuild_snapshot();
         }
+        self.maybe_autosave();
+        let title = format!(
+            "Klyntone — {}{}",
+            self.history.project().name,
+            if self.history.is_dirty() { " *" } else { "" }
+        );
+        if title != self.last_window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_window_title = title;
+        }
+
+        if let Some(handle) = &self.handle
+            && handle.processor_error()
+        {
+            self.master_fx_error = Some("un plugin del master devolvió un error".to_string());
+            handle.clear_processor_error();
+        }
+
+        if let Some(rx) = &self.plugin_render_rx {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.plugin_render_rx = None;
+                    self.plugin_render_in_flight = false;
+                    self.handle_plugin_render(outcome);
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.plugin_render_rx = None;
+                    self.plugin_render_in_flight = false;
+                    self.set_status("El proceso del plugin terminó inesperadamente");
+                }
+            }
+        }
+
+        if let Some(rx) = &self.vsti_render_rx {
+            match rx.try_recv() {
+                Ok(outcome) => {
+                    self.vsti_render_rx = None;
+                    self.vsti_render_in_flight = false;
+                    self.handle_vsti_render(outcome);
+                }
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.vsti_render_rx = None;
+                    self.vsti_render_in_flight = false;
+                    self.set_status("El proceso VSTi terminó inesperadamente");
+                }
+            }
+        }
 
         if let Some(deadline) = self.auto_record_deadline {
             if Instant::now() >= deadline {
@@ -2538,6 +3467,9 @@ impl eframe::App for KlyntoneApp {
             ctx.request_repaint_after(Duration::from_millis(16));
         } else if self.was_playing {
             ctx.request_repaint();
+        } else if self.history.is_dirty() {
+            // Keep the UI ticking so autosave runs even when the user is idle.
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
         self.was_playing = playing;
 
@@ -2560,6 +3492,13 @@ impl eframe::App for KlyntoneApp {
         }
         if self.sample_editor.take_cancel() {
             self.sample_editor.close();
+        }
+        self.piano_roll.show(&ctx);
+        if self.piano_roll.take_apply() {
+            self.apply_piano_roll();
+        }
+        if self.piano_roll.take_cancel() {
+            self.piano_roll.close();
         }
 
         if let Some(handle) = &self.handle {

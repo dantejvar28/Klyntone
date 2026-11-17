@@ -25,10 +25,15 @@
 
 mod cache;
 mod info;
+pub mod offline;
 mod paths;
 mod scanner;
 
 pub use cache::{PluginCache, PluginError};
 pub use info::PluginInfo;
+pub use offline::{
+    MidiNoteSpec, OfflineRenderError, OfflineRenderOptions, render_plugin_offline,
+    render_vst2_instrument_offline,
+};
 pub use paths::{PluginPaths, standard_paths};
 pub use scanner::{PluginScanner, scan_one};

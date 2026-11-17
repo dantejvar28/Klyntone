@@ -34,6 +34,7 @@ id_type!(TrackId);
 id_type!(ClipId);
 id_type!(MarkerId);
 id_type!(PluginSlotId);
+id_type!(MidiNoteId);
 
 #[cfg(test)]
 mod tests {

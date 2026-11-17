@@ -125,6 +125,12 @@ impl ProjectHistory {
         self.dirty = false;
     }
 
+    /// Marks the current state as dirty, e.g. after recovering an autosave.
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.saved_revision = self.revision.wrapping_sub(1);
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }

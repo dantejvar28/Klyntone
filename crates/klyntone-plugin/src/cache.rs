@@ -40,7 +40,7 @@ pub enum PluginError {
 
 /// JSON cache of discovered plugin metadata.
 ///
-/// The default location is `~/.cache/klyntone/plugins.json` (following
+/// The default location is `~/.cache/klyntone/plugins-v2.json` (following
 /// `$XDG_CACHE_HOME` when set).  Use [`PluginCache::with_path`] to point the
 /// cache somewhere else, for example in tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,7 +54,7 @@ impl PluginCache {
     /// set).
     pub fn cache_path() -> Option<PathBuf> {
         ProjectDirs::from(APP_QUALIFIER, APP_ORGANIZATION, APP_NAME)
-            .map(|dirs| dirs.cache_dir().join("plugins.json"))
+            .map(|dirs| dirs.cache_dir().join("plugins-v2.json"))
     }
 
     /// Create a cache handle at the default location.

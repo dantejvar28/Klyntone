@@ -20,6 +20,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::input::MonitorConsumer;
 use crate::mix::{MAX_GAIN_DB, MIN_GAIN_DB, db_to_linear, mix_block, soft_limit};
+use crate::processor::MasterProcessor;
 use crate::tone::ToneGenerator;
 use crate::{AudioError, EngineConfig, EngineStatus, MixSnapshot};
 
@@ -131,7 +132,7 @@ impl AudioEngine {
     /// Returns gracefully with [`AudioError::NoOutputDevice`] when the host has
     /// no output device.  The caller can keep running without audio.
     pub fn start(config: EngineConfig) -> Result<(Self, EngineHandle), AudioError> {
-        Self::start_with_monitor(config, None)
+        Self::start_with_processor(config, None, None)
     }
 
     /// Open the default output device and route an optional live monitor signal
@@ -158,6 +159,16 @@ impl AudioEngine {
         config: EngineConfig,
         monitor: Option<MonitorConsumer>,
     ) -> Result<(Self, EngineHandle), AudioError> {
+        Self::start_with_processor(config, monitor, None)
+    }
+
+    /// Like [`Self::start_with_monitor`], with an optional real-time master
+    /// processor that runs after the mixer and before the master fader.
+    pub fn start_with_processor(
+        config: EngineConfig,
+        monitor: Option<MonitorConsumer>,
+        mut processor: Option<Box<dyn MasterProcessor>>,
+    ) -> Result<(Self, EngineHandle), AudioError> {
         let host = checked_default_host().ok_or(AudioError::NoOutputDevice)?;
         let device = host
             .default_output_device()
@@ -173,7 +184,13 @@ impl AudioEngine {
             let shared = Arc::new(SharedState::new(plan.config.sample_rate));
             let plan_monitor = monitor.take();
             let has_monitor = plan_monitor.is_some();
-            match open_output_stream(&device, plan, shared.clone(), plan_monitor) {
+            match open_output_stream(
+                &device,
+                plan,
+                shared.clone(),
+                plan_monitor,
+                processor.take(),
+            ) {
                 Ok((stream, producer)) => {
                     if let Err(error) = stream.play() {
                         if has_monitor {
@@ -404,6 +421,16 @@ impl EngineHandle {
         self.shared.stream_errors.load(Ordering::Relaxed)
     }
 
+    /// True when the optional master processor returned an error.
+    pub fn processor_error(&self) -> bool {
+        self.shared.processor_error.load(Ordering::Relaxed)
+    }
+
+    /// Clears the master-processor error flag.
+    pub fn clear_processor_error(&self) {
+        self.shared.processor_error.store(false, Ordering::Relaxed);
+    }
+
     fn apply_control(&self, command: AudioCommand) {
         match command {
             AudioCommand::Play => {
@@ -455,6 +482,7 @@ struct SharedState {
     peak_left: AtomicU32,
     peak_right: AtomicU32,
     stream_errors: AtomicU64,
+    processor_error: AtomicBool,
 }
 
 impl SharedState {
@@ -477,6 +505,7 @@ impl SharedState {
             peak_left: AtomicU32::new(0.0_f32.to_bits()),
             peak_right: AtomicU32::new(0.0_f32.to_bits()),
             stream_errors: AtomicU64::new(0),
+            processor_error: AtomicBool::new(false),
         }
     }
 }
@@ -487,6 +516,7 @@ struct CallbackState {
     shared: Arc<SharedState>,
     commands: Consumer<QueuedCommand>,
     monitor: Option<MonitorConsumer>,
+    processor: Option<Box<dyn MasterProcessor>>,
     tone: ToneGenerator,
     channels: usize,
     last_sequence: u64,
@@ -501,9 +531,10 @@ impl CallbackState {
         channels: usize,
         sample_rate: u32,
     ) -> Self {
-        Self::new_with_monitor(shared, commands, channels, sample_rate, None)
+        Self::new_with_processor(shared, commands, channels, sample_rate, None, None)
     }
 
+    #[cfg(test)]
     fn new_with_monitor(
         shared: Arc<SharedState>,
         commands: Consumer<QueuedCommand>,
@@ -511,10 +542,22 @@ impl CallbackState {
         sample_rate: u32,
         monitor: Option<MonitorConsumer>,
     ) -> Self {
+        Self::new_with_processor(shared, commands, channels, sample_rate, monitor, None)
+    }
+
+    fn new_with_processor(
+        shared: Arc<SharedState>,
+        commands: Consumer<QueuedCommand>,
+        channels: usize,
+        sample_rate: u32,
+        monitor: Option<MonitorConsumer>,
+        processor: Option<Box<dyn MasterProcessor>>,
+    ) -> Self {
         Self {
             shared,
             commands,
             monitor,
+            processor,
             tone: ToneGenerator::new(sample_rate),
             channels,
             last_sequence: 0,
@@ -599,6 +642,13 @@ impl CallbackState {
                 None => scratch.fill(0.0),
             }
 
+            if snapshot.is_some()
+                && let Some(processor) = self.processor.as_mut()
+                && processor.process(scratch, block).is_err()
+            {
+                self.shared.processor_error.store(true, Ordering::Relaxed);
+            }
+
             for offset in 0..block {
                 let tone_sample = tone.next(tone_enabled);
                 let mut left = soft_limit((scratch[offset * 2] + tone_sample) * master);
@@ -674,14 +724,16 @@ fn open_output_stream(
     plan: &OutputPlan,
     shared: Arc<SharedState>,
     monitor: Option<MonitorConsumer>,
+    processor: Option<Box<dyn MasterProcessor>>,
 ) -> Result<(cpal::Stream, Producer<QueuedCommand>), AudioError> {
     let (producer, consumer) = RingBuffer::new(COMMAND_CAPACITY);
-    let state = CallbackState::new_with_monitor(
+    let state = CallbackState::new_with_processor(
         shared,
         consumer,
         plan.config.channels as usize,
         plan.config.sample_rate,
         monitor,
+        processor,
     );
 
     let result = match plan.sample_format {
@@ -937,6 +989,7 @@ fn collect_device_names(devices: impl Iterator<Item = cpal::Device>) -> Vec<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mix::{ClipMix, TrackMix};
 
     fn test_handle() -> (EngineHandle, Consumer<QueuedCommand>) {
         let shared = Arc::new(SharedState::new(48_000));
@@ -1276,5 +1329,99 @@ mod tests {
         assert!((data[1] - 0.4).abs() < 1e-6);
         assert!((data[2] - 0.6).abs() < 1e-6);
         assert!((data[3] - 0.6).abs() < 1e-6);
+    }
+
+    struct HalfProcessor;
+
+    impl MasterProcessor for HalfProcessor {
+        fn process(&mut self, buffer: &mut [f32], frames: usize) -> Result<(), String> {
+            for sample in &mut buffer[..frames * 2] {
+                *sample *= 0.5;
+            }
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn master_processor_runs_before_the_master_stage() {
+        let shared = Arc::new(SharedState::new(48_000));
+        let (_producer, commands) = RingBuffer::new(8);
+        let snapshot = MixSnapshot {
+            sample_rate: 48_000,
+            master_gain_db: 0.0,
+            tracks: vec![TrackMix {
+                gain_db: 0.0,
+                pan: 0.0,
+                muted: false,
+                clips: vec![ClipMix {
+                    start: 0,
+                    offset: 0,
+                    duration: 8,
+                    fade_in: 0,
+                    fade_out: 0,
+                    gain_db: 0.0,
+                    channels: 1,
+                    pcm: Arc::new(vec![1.0; 8]),
+                }],
+            }],
+        };
+        shared.snapshot.store(Arc::new(snapshot));
+        shared.playing.store(true, Ordering::Release);
+        let mut state = CallbackState::new_with_processor(
+            shared,
+            commands,
+            2,
+            48_000,
+            None,
+            Some(Box::new(HalfProcessor)),
+        );
+        let mut data = [0.0_f32; 2];
+        state.process(&mut data);
+        let expected = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+        assert!((data[0] - expected).abs() < 1e-5);
+        assert!((data[1] - expected).abs() < 1e-5);
+    }
+
+    struct FailingProcessor;
+
+    impl MasterProcessor for FailingProcessor {
+        fn process(&mut self, _buffer: &mut [f32], _frames: usize) -> Result<(), String> {
+            Err("boom".to_string())
+        }
+    }
+
+    #[test]
+    fn master_processor_error_is_flagged() {
+        let shared = Arc::new(SharedState::new(48_000));
+        let (_producer, commands) = RingBuffer::new(8);
+        shared.snapshot.store(Arc::new(MixSnapshot {
+            sample_rate: 48_000,
+            master_gain_db: 0.0,
+            tracks: vec![TrackMix {
+                clips: vec![ClipMix {
+                    start: 0,
+                    offset: 0,
+                    duration: 8,
+                    fade_in: 0,
+                    fade_out: 0,
+                    gain_db: 0.0,
+                    channels: 1,
+                    pcm: Arc::new(vec![0.1; 8]),
+                }],
+                ..TrackMix::default()
+            }],
+        }));
+        shared.playing.store(true, Ordering::Release);
+        let mut state = CallbackState::new_with_processor(
+            shared.clone(),
+            commands,
+            2,
+            48_000,
+            None,
+            Some(Box::new(FailingProcessor)),
+        );
+        let mut data = [0.0_f32; 2];
+        state.process(&mut data);
+        assert!(shared.processor_error.load(Ordering::Relaxed));
     }
 }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=Klyntone
+GenericName=Audio and video editor
+Comment=Editor de audio multipista con timeline de video y plugins VST/VSTi
+Exec=klyntone %f
+TryExec=klyntone
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Video;Editor;
+MimeType=application/x-klyntone;
+StartupWMClass=Klyntone

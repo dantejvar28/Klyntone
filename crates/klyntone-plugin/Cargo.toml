@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 klyntone-core = { path = "../klyntone-core" }
+klyntone-plugin-vst2 = { path = "../klyntone-plugin-vst2" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 walkdir = { workspace = true }

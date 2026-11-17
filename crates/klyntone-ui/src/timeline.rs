@@ -6,14 +6,14 @@ use egui::{
     pos2, vec2,
 };
 use klyntone_core::{
-    AssetId, Clip, ClipId, Project, TrackId, TrackKind, beat_grid_samples, format_ruler,
+    AssetId, Clip, ClipId, MidiClip, Project, TrackId, TrackKind, beat_grid_samples, format_ruler,
     format_timecode, snap_samples,
 };
 use klyntone_media::PeakPyramid;
 
 use crate::theme::{
-    ACCENT, BG_DARKEST, BG_PANEL, BG_RAISED, BG_RULER, BG_TRACK, BG_TRACK_ALT, GRID, GRID_FAINT,
-    PLAYHEAD, TEXT, TEXT_DIM,
+    ACCENT, ACCENT_WARM, BG_DARKEST, BG_PANEL, BG_RAISED, BG_RULER, BG_TRACK, BG_TRACK_ALT, GRID,
+    GRID_FAINT, PLAYHEAD, TEXT, TEXT_DIM,
 };
 
 const RULER_HEIGHT: f32 = 30.0;
@@ -28,6 +28,11 @@ pub enum TimelineAction {
     Seek(i64),
     SelectTrack(Option<TrackId>),
     SelectClip(Option<(TrackId, ClipId)>),
+    SelectMidiClip(Option<(TrackId, ClipId)>),
+    OpenMidiClip {
+        track: TrackId,
+        clip: ClipId,
+    },
     ToggleMute(TrackId),
     ToggleSolo(TrackId),
     ToggleArm(TrackId),
@@ -87,6 +92,7 @@ pub struct TimelineState {
     pub follow_playhead: bool,
     pub selected_track: Option<TrackId>,
     pub selected_clip: Option<(TrackId, ClipId)>,
+    pub selected_midi: Option<(TrackId, ClipId)>,
     drag: Option<DragState>,
     pub last_visible_seconds: f64,
     last_lane_left: f32,
@@ -103,6 +109,7 @@ impl Default for TimelineState {
             follow_playhead: true,
             selected_track: None,
             selected_clip: None,
+            selected_midi: None,
             drag: None,
             last_visible_seconds: 10.0,
             last_lane_left: HEADER_WIDTH,
@@ -310,6 +317,22 @@ impl<'a> TimelineWidget<'a> {
             }
         }
 
+        for (_, track_id, _, _, lane_rect, _) in &visible_tracks {
+            let Some(track) = self.project.track(*track_id) else {
+                continue;
+            };
+            for midi_clip in &track.midi_clips {
+                self.paint_midi_clip(
+                    &painter,
+                    *track_id,
+                    midi_clip,
+                    *lane_rect,
+                    &sample_to_x,
+                    sample_rate,
+                );
+            }
+        }
+
         // -------------------------------------------------------------- playhead
         let playhead_x = sample_to_x(self.playhead);
         if playhead_x >= lanes_rect.left() - 1.0 && playhead_x <= lanes_rect.right() + 1.0 {
@@ -457,6 +480,7 @@ impl<'a> TimelineWidget<'a> {
                             };
                             self.state.selected_track = Some(track_id);
                             self.state.selected_clip = Some((track_id, clip_id));
+                            self.state.selected_midi = None;
                             actions.push(TimelineAction::SelectTrack(Some(track_id)));
                             actions.push(TimelineAction::SelectClip(Some((track_id, clip_id))));
                             self.state.drag = Some(DragState {
@@ -559,11 +583,24 @@ impl<'a> TimelineWidget<'a> {
                     if let Some((track_id, clip_id)) = self.hit_test_clip(pointer, lanes_rect) {
                         self.state.selected_track = Some(track_id);
                         self.state.selected_clip = Some((track_id, clip_id));
+                        self.state.selected_midi = None;
                         actions.push(TimelineAction::SelectTrack(Some(track_id)));
                         actions.push(TimelineAction::SelectClip(Some((track_id, clip_id))));
+                        actions.push(TimelineAction::SelectMidiClip(None));
+                    } else if let Some((track_id, clip_id)) =
+                        self.hit_test_midi_clip(pointer, lanes_rect)
+                    {
+                        self.state.selected_track = Some(track_id);
+                        self.state.selected_midi = Some((track_id, clip_id));
+                        self.state.selected_clip = None;
+                        actions.push(TimelineAction::SelectTrack(Some(track_id)));
+                        actions.push(TimelineAction::SelectMidiClip(Some((track_id, clip_id))));
+                        actions.push(TimelineAction::SelectClip(None));
                     } else {
                         self.state.selected_clip = None;
+                        self.state.selected_midi = None;
                         actions.push(TimelineAction::SelectClip(None));
+                        actions.push(TimelineAction::SelectMidiClip(None));
                     }
                 } else if headers_rect.contains(pointer) {
                     if let Some(track_id) = self.hit_test_track_header(pointer, body_rect) {
@@ -579,6 +616,14 @@ impl<'a> TimelineWidget<'a> {
                 if pointer.x >= lanes_rect.left() && pointer.y > ruler_rect.bottom() {
                     if let Some((track_id, clip_id)) = self.hit_test_clip(pointer, lanes_rect) {
                         actions.push(TimelineAction::OpenClip {
+                            track: track_id,
+                            clip: clip_id,
+                        });
+                    } else if let Some((track_id, clip_id)) =
+                        self.hit_test_midi_clip(pointer, lanes_rect)
+                    {
+                        self.state.selected_midi = Some((track_id, clip_id));
+                        actions.push(TimelineAction::OpenMidiClip {
                             track: track_id,
                             clip: clip_id,
                         });
@@ -612,6 +657,27 @@ impl<'a> TimelineWidget<'a> {
             let height = track.height.max(36.0);
             if pointer.y >= top && pointer.y < top + height {
                 for clip in &track.clips {
+                    let x0 = self.sample_x(clip.start);
+                    let x1 = self.sample_x(clip.end());
+                    if pointer.x >= x0.min(x1) && pointer.x <= x0.max(x1) {
+                        return Some((track.id, clip.id));
+                    }
+                }
+            }
+            top += height;
+        }
+        None
+    }
+
+    fn hit_test_midi_clip(&self, pointer: Pos2, lanes_rect: Rect) -> Option<(TrackId, ClipId)> {
+        if pointer.x < lanes_rect.left() || pointer.y < lanes_rect.top() {
+            return None;
+        }
+        let mut top = lanes_rect.top() - self.state.scroll_y;
+        for track in &self.project.tracks {
+            let height = track.height.max(36.0);
+            if pointer.y >= top && pointer.y < top + height {
+                for clip in &track.midi_clips {
                     let x0 = self.sample_x(clip.start);
                     let x1 = self.sample_x(clip.end());
                     if pointer.x >= x0.min(x1) && pointer.x <= x0.max(x1) {
@@ -817,6 +883,82 @@ impl<'a> TimelineWidget<'a> {
                 if *active { Color32::BLACK } else { TEXT_DIM },
             );
             x -= 22.0;
+        }
+    }
+
+    fn paint_midi_clip(
+        &self,
+        painter: &egui::Painter,
+        track_id: TrackId,
+        clip: &MidiClip,
+        lane_rect: Rect,
+        sample_to_x: &impl Fn(i64) -> f32,
+        sample_rate: u32,
+    ) {
+        let x0 = sample_to_x(clip.start);
+        let x1 = sample_to_x(clip.end());
+        let clip_rect = Rect::from_min_max(
+            pos2(x0.min(x1), lane_rect.top() + 3.0),
+            pos2(x0.max(x1), lane_rect.bottom() - 3.0),
+        )
+        .intersect(lane_rect);
+        if !clip_rect.is_positive() {
+            return;
+        }
+        let selected = self.state.selected_midi == Some((track_id, clip.id));
+        let base = [196, 150, 76];
+        painter.rect_filled(clip_rect, CornerRadius::same(4), shade(base, 0.45));
+        painter.rect_stroke(
+            clip_rect,
+            CornerRadius::same(4),
+            Stroke::new(
+                if selected { 1.5 } else { 1.0 },
+                if selected { ACCENT_WARM } else { GRID },
+            ),
+            StrokeKind::Inside,
+        );
+        let strip = Rect::from_min_max(
+            clip_rect.min,
+            pos2(clip_rect.right(), clip_rect.top() + 16.0),
+        );
+        painter.rect_filled(
+            strip,
+            CornerRadius {
+                nw: 4,
+                ne: 4,
+                sw: 0,
+                se: 0,
+            },
+            shade(base, 0.82),
+        );
+        painter.text(
+            pos2(clip_rect.left() + 5.0, clip_rect.top() + 3.0),
+            Align2::LEFT_TOP,
+            &clip.name,
+            FontId::proportional(10.0),
+            Color32::from_rgb(245, 236, 210),
+        );
+
+        let inner = Rect::from_min_max(pos2(clip_rect.left(), strip.bottom()), clip_rect.max);
+        if inner.height() <= 2.0 {
+            return;
+        }
+        let samples_per_beat = self.project.tempo.samples_per_beat(sample_rate);
+        for note in &clip.notes {
+            let note_start = clip.start + (note.start_beats * samples_per_beat) as i64;
+            let note_end = note_start + (note.duration_beats * samples_per_beat) as i64;
+            let nx0 = sample_to_x(note_start).clamp(inner.left(), inner.right());
+            let nx1 = sample_to_x(note_end).clamp(inner.left(), inner.right());
+            if nx1 <= nx0 {
+                continue;
+            }
+            let pitch = note.pitch.clamp(24, 96) as f32;
+            let y = inner.bottom() - ((pitch - 24.0) / 72.0) * (inner.height() - 2.0) - 1.0;
+            painter.rect_filled(
+                Rect::from_min_max(pos2(nx0, y), pos2(nx1, (y + 2.0).min(inner.bottom()))),
+                CornerRadius::ZERO,
+                Color32::from_white_alpha(150),
+            );
         }
     }
 

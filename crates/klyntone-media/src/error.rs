@@ -34,6 +34,10 @@ pub enum MediaError {
     /// The external `ffmpeg` CLI failed.
     #[error("ffmpeg command failed: {0}")]
     FfmpegCli(String),
+
+    /// An external audio-processing command (e.g. Rubber Band) failed.
+    #[error("audio process failed: {0}")]
+    Process(String),
 }
 
 /// Returns `true` for the `EAGAIN`-style error FFmpeg uses to signal that a

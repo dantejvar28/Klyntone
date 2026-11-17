@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{AssetId, ClipId, MarkerId, PluginSlotId, TrackId};
+use crate::ids::{AssetId, ClipId, MarkerId, MidiNoteId, PluginSlotId, TrackId};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -244,6 +244,61 @@ impl Clip {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MidiNote {
+    pub id: MidiNoteId,
+    pub pitch: u8,
+    pub velocity: u8,
+    /// Start relative to the MIDI clip, in beats.
+    pub start_beats: f64,
+    /// Duration in beats.
+    pub duration_beats: f64,
+}
+
+impl MidiNote {
+    pub fn new(pitch: u8, velocity: u8, start_beats: f64, duration_beats: f64) -> Self {
+        Self {
+            id: MidiNoteId::new(),
+            pitch: pitch.min(127),
+            velocity: velocity.clamp(1, 127),
+            start_beats: start_beats.max(0.0),
+            duration_beats: duration_beats.max(0.01),
+        }
+    }
+
+    pub fn end_beats(&self) -> f64 {
+        self.start_beats + self.duration_beats
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MidiClip {
+    pub id: ClipId,
+    pub name: String,
+    /// Timeline position in samples.
+    pub start: i64,
+    /// Clip length in samples.
+    pub duration: i64,
+    #[serde(default)]
+    pub notes: Vec<MidiNote>,
+}
+
+impl MidiClip {
+    pub fn new(name: impl Into<String>, start: i64, duration: i64) -> Self {
+        Self {
+            id: ClipId::new(),
+            name: name.into(),
+            start,
+            duration: duration.max(1),
+            notes: Vec::new(),
+        }
+    }
+
+    pub fn end(&self) -> i64 {
+        self.start + self.duration
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub id: TrackId,
     pub name: String,
@@ -259,6 +314,8 @@ pub struct Track {
     pub color: [u8; 3],
     #[serde(default)]
     pub clips: Vec<Clip>,
+    #[serde(default)]
+    pub midi_clips: Vec<MidiClip>,
     #[serde(default)]
     pub effects: Vec<EffectSlot>,
 }
@@ -278,6 +335,7 @@ impl Track {
             height: kind.default_height(),
             color: kind.default_color(),
             clips: Vec::new(),
+            midi_clips: Vec::new(),
             effects: Vec::new(),
         }
     }
@@ -302,8 +360,33 @@ impl Track {
         Some(self.clips.remove(index))
     }
 
+    pub fn midi_clip(&self, id: ClipId) -> Option<&MidiClip> {
+        self.midi_clips.iter().find(|clip| clip.id == id)
+    }
+
+    pub fn midi_clip_mut(&mut self, id: ClipId) -> Option<&mut MidiClip> {
+        self.midi_clips.iter_mut().find(|clip| clip.id == id)
+    }
+
+    pub fn add_midi_clip(&mut self, clip: MidiClip) -> ClipId {
+        let id = clip.id;
+        self.midi_clips.push(clip);
+        self.midi_clips.sort_by_key(|clip| clip.start);
+        id
+    }
+
+    pub fn remove_midi_clip(&mut self, id: ClipId) -> Option<MidiClip> {
+        let index = self.midi_clips.iter().position(|clip| clip.id == id)?;
+        Some(self.midi_clips.remove(index))
+    }
+
     pub fn duration_samples(&self) -> i64 {
-        self.clips.iter().map(Clip::end).max().unwrap_or(0)
+        self.clips
+            .iter()
+            .map(Clip::end)
+            .chain(self.midi_clips.iter().map(MidiClip::end))
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn clips_at(&self, sample: i64) -> impl Iterator<Item = &Clip> {
@@ -340,6 +423,8 @@ pub struct Project {
     pub tracks: Vec<Track>,
     pub assets: Vec<Asset>,
     #[serde(default)]
+    pub master_effects: Vec<EffectSlot>,
+    #[serde(default)]
     pub markers: Vec<Marker>,
     #[serde(default)]
     pub video_asset: Option<AssetId>,
@@ -355,6 +440,7 @@ impl Project {
             master_gain_db: 0.0,
             tracks: Vec::new(),
             assets: Vec::new(),
+            master_effects: Vec::new(),
             markers: Vec::new(),
             video_asset: None,
         }
@@ -400,6 +486,34 @@ impl Project {
 
     pub fn asset_mut(&mut self, id: AssetId) -> Option<&mut Asset> {
         self.assets.iter_mut().find(|a| a.id == id)
+    }
+
+    pub fn midi_clip(&self, track_id: TrackId, clip_id: ClipId) -> Option<&MidiClip> {
+        self.track(track_id)?.midi_clip(clip_id)
+    }
+
+    pub fn midi_clip_mut(&mut self, track_id: TrackId, clip_id: ClipId) -> Option<&mut MidiClip> {
+        self.track_mut(track_id)?.midi_clip_mut(clip_id)
+    }
+
+    pub fn add_midi_clip(&mut self, track_id: TrackId, clip: MidiClip) -> ProjectResult<ClipId> {
+        let track = self
+            .track_mut(track_id)
+            .ok_or(ProjectError::TrackNotFound(track_id))?;
+        Ok(track.add_midi_clip(clip))
+    }
+
+    pub fn remove_midi_clip(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+    ) -> ProjectResult<MidiClip> {
+        let track = self
+            .track_mut(track_id)
+            .ok_or(ProjectError::TrackNotFound(track_id))?;
+        track
+            .remove_midi_clip(clip_id)
+            .ok_or(ProjectError::ClipNotFound(clip_id))
     }
 
     pub fn add_asset(&mut self, asset: Asset) -> AssetId {
@@ -562,6 +676,21 @@ impl Project {
             return Err(ProjectError::InvalidEdit("sample rate must be non-zero"));
         }
         for track in &self.tracks {
+            for clip in &track.midi_clips {
+                if clip.duration <= 0 {
+                    return Err(ProjectError::InvalidEdit(
+                        "MIDI clip duration must be positive",
+                    ));
+                }
+                for note in &clip.notes {
+                    if note.pitch > 127 || note.velocity == 0 {
+                        return Err(ProjectError::InvalidEdit("invalid MIDI note"));
+                    }
+                    if note.start_beats < 0.0 || note.duration_beats <= 0.0 {
+                        return Err(ProjectError::InvalidEdit("invalid MIDI note timing"));
+                    }
+                }
+            }
             for clip in &track.clips {
                 if clip.duration <= 0 {
                     return Err(ProjectError::InvalidEdit("clip duration must be positive"));
@@ -632,15 +761,11 @@ impl Project {
         }
         for track in &mut self.tracks {
             for effect in &mut track.effects {
-                if let Ok(relative) = effect.path.strip_prefix(base) {
-                    effect.path = relative.to_path_buf();
-                }
-                if let Some(state) = &effect.state_path
-                    && let Ok(relative) = state.strip_prefix(base)
-                {
-                    effect.state_path = Some(relative.to_path_buf());
-                }
+                relativize_effect(effect, base);
             }
+        }
+        for effect in &mut self.master_effects {
+            relativize_effect(effect, base);
         }
     }
 
@@ -652,16 +777,34 @@ impl Project {
         }
         for track in &mut self.tracks {
             for effect in &mut track.effects {
-                if effect.path.is_relative() {
-                    effect.path = base.join(&effect.path);
-                }
-                if let Some(state) = &effect.state_path
-                    && state.is_relative()
-                {
-                    effect.state_path = Some(base.join(state));
-                }
+                absolutize_effect(effect, base);
             }
         }
+        for effect in &mut self.master_effects {
+            absolutize_effect(effect, base);
+        }
+    }
+}
+
+fn relativize_effect(effect: &mut EffectSlot, base: &Path) {
+    if let Ok(relative) = effect.path.strip_prefix(base) {
+        effect.path = relative.to_path_buf();
+    }
+    if let Some(state) = &effect.state_path
+        && let Ok(relative) = state.strip_prefix(base)
+    {
+        effect.state_path = Some(relative.to_path_buf());
+    }
+}
+
+fn absolutize_effect(effect: &mut EffectSlot, base: &Path) {
+    if effect.path.is_relative() {
+        effect.path = base.join(&effect.path);
+    }
+    if let Some(state) = &effect.state_path
+        && state.is_relative()
+    {
+        effect.state_path = Some(base.join(state));
     }
 }
 

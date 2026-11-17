@@ -69,6 +69,7 @@ fn discovers_supported_formats_with_metadata() {
 
     let lv2 = root.join("lv2");
     fs::create_dir_all(lv2.join("Room.lv2")).unwrap();
+    write_file(&lv2.join("Room.lv2").join("room.so"));
 
     let scanner = scanner_for(
         vec![vst2.clone()],
@@ -144,6 +145,7 @@ fn sorts_plugin_names_case_insensitively() {
 
     let lv2 = root.join("lv2");
     fs::create_dir_all(lv2.join("Gamma.lv2")).unwrap();
+    write_file(&lv2.join("Gamma.lv2").join("gamma.so"));
 
     let scanner = scanner_for(vec![vst2], vec![vst3], vec![clap], vec![lv2]);
     let plugins = scanner.scan();
@@ -237,6 +239,7 @@ fn scan_one_recognizes_each_supported_path() {
 
     let lv2 = root.join("Space.lv2");
     fs::create_dir_all(&lv2).unwrap();
+    write_file(&lv2.join("space.so"));
     let lv2_info = scan_one(&lv2).expect("LV2 bundle should be recognized");
     assert_eq!(lv2_info.format, PluginFormat::Lv2);
     assert_eq!(lv2_info.name, "Space");

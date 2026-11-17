@@ -14,6 +14,8 @@ klyntone-audio = { path = "../klyntone-audio" }
 klyntone-media = { path = "../klyntone-media" }
 klyntone-plugin = { path = "../klyntone-plugin" }
 klyntone-ui = { path = "../klyntone-ui" }
+klyntone-plugin-vst2 = { path = "../klyntone-plugin-vst2" }
+vst3-host = { workspace = true, default-features = false, features = ["process-isolation"] }
 eframe = { workspace = true }
 egui = { workspace = true }
 rfd = { workspace = true }

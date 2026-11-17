@@ -105,6 +105,7 @@
 mod engine;
 mod input;
 mod mix;
+mod processor;
 mod tone;
 
 pub use engine::{
@@ -117,6 +118,7 @@ pub use mix::{
     ClipMix, MAX_GAIN_DB, MIN_GAIN_DB, MixSnapshot, TrackMix, db_to_linear, linear_to_db,
     render_block,
 };
+pub use processor::MasterProcessor;
 
 /// Requested output configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

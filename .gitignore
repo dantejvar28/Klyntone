@@ -6,3 +6,8 @@
 *.klyntone.cache/
 *.autosave
 .DS_Store
+/pkg/
+/src/
+packaging/Klyntone.AppDir/
+*.AppImage
+*.pkg.tar.zst

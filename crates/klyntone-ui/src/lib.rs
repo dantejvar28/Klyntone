@@ -1,13 +1,16 @@
+#![allow(clippy::chunks_exact_to_as_chunks)]
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::collapsible_if)]
 
 //! Reusable egui widgets for Klyntone.
 
+pub mod piano_roll;
 pub mod sample_editor;
 pub mod theme;
 pub mod timeline;
 pub mod video_monitor;
 
+pub use piano_roll::PianoRoll;
 pub use sample_editor::SampleEditor;
 pub use theme::apply_theme;
 pub use timeline::{TimelineAction, TimelineState, TimelineWidget};

@@ -2,46 +2,68 @@
 
 Actualizado: 2026-11-17
 
-## Fase actual: F0 — Fundaciones
+## Resumen
 
-| Componente | Estado | Notas |
+Klyntone ya cubre el flujo principal completo: importar video/audio, editar en
+timeline, grabar, procesar, reproducir con video sincronizado y exportar audio o
+video. Los plugins VST3/VST2 funcionan como procesamiento offline y como cadena
+maestra en tiempo real. La grabación, el sample editor, el piano roll y las
+herramientas de restauración están operativos.
+
+## Fases
+
+| Fase | Estado | Detalle |
 |---|---|---|
-| Workspace/crates | ✅ Hecho | 8 crates, edition 2024 |
-| `klyntone-core` | ✅ Hecho | Modelo, undo/redo, serialización, 12 tests |
-| `klyntone-dsp` | ✅ Hecho | EQ, compresor, limiter, gate, procesos, 15 tests |
-| `klyntone-audio` | 🚧 En curso | Subagente de audio |
-| `klyntone-media` | 🚧 En curso | Subagente de media/FFmpeg |
-| `klyntone-plugin` | 🚧 En curso | Subagente de scanner |
-| `klyntone-plugin-vst2` | 🚧 En curso | Subagente de VST2 |
-| `klyntone-ui` | 🚧 En curso | Timeline y monitor escritos; falta compilar contra media/audio |
-| `klyntone-app` | ⏳ Pendiente | Se integra al recibir audio/media |
+| F0 Fundaciones | ✅ | App, audio, FFmpeg, scanner, VST2/VST3 spikes |
+| F1 Timeline | ✅ | Import, peaks, playback, proyecto, export WAV |
+| F2 Edición/grabación | ✅ | Rec 1-2 entradas, monitoreo, sample editor, EQ/comp/res/gate |
+| F3 Video | ✅ | Filmstrip, monitor embebido, sync, mux y export de audio |
+| F4 Plugins | 🚧 | VST3/VST2 offline y master FX; CLAP sin plugin; falta automatización/PDC/track inserts |
+| F5 MIDI/VSTi | 🚧 | Piano roll y render VST2 offline; falta grabación MIDI y tiempo real |
+| F6 Restauración | 🚧 | Noise reduction, de-hum, de-click, rubberband, loudness; falta reparación espectral |
+| F7 Empaquetado | 🚧 | PKGBUILD validado, desktop/icono, AppDir; falta AppImage autocontenido y presets |
 
-## Entorno
+## Verificado en esta sesión
 
-- CachyOS, kernel 7.3, Rust 1.100, FFmpeg 9.0.2.
-- Wayland (Hyprland) + XWayland, NVIDIA GTX 1650.
-- ALSA/JACK disponibles.
-- yabridge 5.x con SPAN VST3 puenteado en `~/.vst3/yabridge`.
-- Edirol Orchestra VST2 **no está instalado** actualmente en el prefix de Wine;
-  el host VST2 se probará con un plugin mock y luego con Edirol cuando esté
-  disponible.
+- 60 tests de audio (incluye input/monitoreo/grabación y master processor).
+- 19+ tests de DSP (EQ, compresión, gate, noise reduction, de-hum, de-click).
+- 8 tests de media + time-stretch/loudness.
+- 16 tests de VST2 (mock + Zyn real).
+- VST3 SPAN carga, procesa, guarda estado y funciona a través de yabridge.
+- Master FX en tiempo real: ZynChorus cargado en el callback, reproducción sin
+  crash, medidor activo.
+- VSTi offline: ZynAddSubFX renderiza un acorde C4/E4/G4/C5 a WAV 48 kHz estéreo
+  (pico -16.8 dB).
+- Grabación: 3.008 s desde la entrada por defecto, clip añadido a la timeline.
+- Sample editor: normalización, fades, EQ, compresor, gate, noise reduction,
+  de-hum, de-click, time/pitch y loudness; aplica como nueva versión WAV.
+- Export: WAV 9 s 48 kHz estéreo, MP4 H.264 1080p + AAC.
+- `cargo clippy --workspace --all-targets -- -D warnings` limpio.
+- `cargo fmt --all -- --check` limpio.
+- `cargo build --release --locked` y paquete `klyntone-git-0.1.0-1-x86_64.pkg.tar.zst`
+  generados.
+- Autosave cada 30 s y recuperación desde el menú Archivo (probado con
+  `KLYNTONE_AUTOSAVE_SECS=1`).
+- Export CLI release verificado (WAV 48 kHz estéreo, 9 s).
 
-## Bloqueos / decisiones pendientes
+## Limitaciones conocidas
 
-- Confirmar que Edirol Orchestra se pueda instalar y puentear con yabridge.
-- Validar la API de `ffmpeg-next 9.1` contra FFmpeg 9 (el subagente de media lo
-  está resolviendo).
-- Decidir el crate de hosting VST3/CLAP definitivo tras el spike
-  (`vst3-host`/`clack-host` vs `truce-rack`).
-- Definir la lista final de efectos extra además de EQ/compresor/limiter/gate:
-  reverb, delay, saturación, chorus, de-esser (el usuario pidió todos).
+- Edirol Orchestra no está instalado en el prefix Wine; el camino VST2 está
+  probado con ZynAddSubFX/ZynChorus y un mock.
+- CLAP compila y tiene probe, pero no hay plugin CLAP instalado para probar.
+- La cadena maestra es en tiempo real; los inserts por pista y la automatización
+  de parámetros todavía no están implementados.
+- El render VSTi es offline (bounce a audio), no playback MIDI en tiempo real.
+- La UI de parámetros de plugins es una lista + master rack; falta el panel
+  genérico de parámetros y la automatización.
+- El render VSTi es offline; no hay entrada MIDI ni transporte MIDI en tiempo real.
+- El AppImage todavía no bundlea todas las dependencias del sistema.
+- F6: reparación espectral queda pendiente.
 
-## Criterios de aceptación de F0
+## Próximos pasos
 
-- [ ] La app abre en Hyprland/Wayland.
-- [ ] Reproduce audio sin glitches.
-- [ ] Muestra video 1080p en el panel embebido.
-- [ ] Carga SPAN (VST3) y un VST2 mock.
-- [ ] `cargo test --workspace` en verde.
-- [ ] `cargo clippy` sin warnings.
-- [ ] Medición de CPU/latencia documentada.
+1. F4: inserts por pista, panel genérico de parámetros, estado/automatización y
+   PDC.
+2. F5: entrada MIDI, grabación y transporte en tiempo real a VSTi.
+3. F6: reparación espectral.
+4. F7: AppImage autocontenido, presets y pulido final.

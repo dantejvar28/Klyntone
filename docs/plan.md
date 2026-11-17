@@ -97,28 +97,28 @@ crates/
 - [x] Sync A/V con reloj de audio.
 - [x] Mux video + audio y export de audio solo.
 
-### F4 — Plugins
+### F4 — Plugins (parcial)
 
-- [ ] VST3/CLAP.
-- [ ] VST2 (Edirol Orchestra y otros).
+- [x] VST3/CLAP. VST3 verificado; CLAP compila pero no hay plugin instalado.
+- [x] VST2 (Edirol Orchestra y otros). Host verificado con Zyn; Edirol no instalado.
 - [ ] Parámetros, estado, automatización, PDC.
 - [ ] Panel genérico embebido y editores nativos.
 
-### F5 — MIDI y VSTi
+### F5 — MIDI y VSTi (parcial)
 
-- [ ] Instrument tracks, piano roll.
+- [x] Instrument tracks, piano roll.
 - [ ] Entrada MIDI, grabación, cuantización.
 - [ ] Transporte a plugins.
 
-### F6 — Restauración y avanzado
+### F6 — Restauración y avanzado (parcial)
 
-- [ ] Reducción de ruido, de-hum, de-click.
+- [x] Reducción de ruido, de-hum, de-click.
 - [ ] Reparación espectral.
-- [ ] Time-stretch/pitch con Rubber Band.
-- [ ] Loudness EBU R128.
+- [x] Time-stretch/pitch con Rubber Band.
+- [x] Loudness EBU R128 (ffmpeg loudnorm).
 
-### F7 — Empaquetado
+### F7 — Empaquetado (en curso)
 
-- [ ] PKGBUILD/AppImage.
-- [ ] Integración yabridge.
-- [ ] Recuperación de crash, presets, pulido.
+- [x] PKGBUILD/AppImage. PKGBUILD validado; AppDir/script AppImage (falta appimagetool).
+- [x] Integración yabridge (scanner + VST3 SPAN).
+- [~] Recuperación de crash, presets, pulido. Autosave/recovery hecho; presets pendientes.

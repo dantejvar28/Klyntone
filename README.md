@@ -1,63 +1,128 @@
 # Klyntone
 
 Editor de audio multipista para Linux con timeline de video integrada y host de
-plugins VST3, CLAP y VST2.
-
-Klyntone está pensado para editar el audio de un video: importás el video, ves
-su imagen sincronizada dentro del workspace, editás el audio en una timeline no
-destructiva y exportás el audio solo o el video original con el audio nuevo.
+plugins VST3/VST2/CLAP. Está pensado para editar el audio de un video: importás
+el video, ves su imagen sincronizada dentro del workspace, editás el audio en
+una timeline no destructiva y exportás el audio solo o el video original con el
+audio nuevo.
 
 ## Estado
 
-El proyecto está en desarrollo activo. La hoja de ruta y el estado de cada fase
-viven en:
+Fases F0–F3 completas; F4–F7 parciales. Ver:
 
 - [`docs/plan.md`](docs/plan.md)
 - [`docs/status.md`](docs/status.md)
+- [`docs/f0-report.md`](docs/f0-report.md)
 
-## Stack
+Capturas en [`docs/screenshots/`](docs/screenshots/).
 
-- Rust (edition 2024)
-- `egui` + `wgpu` para la interfaz
-- `cpal` para audio
-- FFmpeg (`ffmpeg-next`) para media
-- VST3/CLAP y VST2 vía VeSTige
-- yabridge para plugins de Windows en Linux
+## Funciones actuales
+
+- **Timeline multipista**: zoom, scroll, ruler, playhead, snap, selección,
+  mover, recortar, dividir, fades, undo/redo.
+- **Audio**: import WAV/FLAC/MP3/OGG/M4A, reproducción multipista, mezclador,
+  medidores, export WAV.
+- **Grabación**: 1–2 entradas, monitoreo por software, WAV 32-bit float,
+  compensación manual de latencia.
+- **Video**: pista con filmstrip, monitor embebido configurable, preview
+  asíncrono, sync por reloj de audio, export MP4 con audio nuevo.
+- **Sample editor**: normalizar, amplificar, fades, reverse, invertir, DC, EQ,
+  compresor, gate, reducción de ruido, de-hum, de-click, loudness EBU R128,
+  time-stretch/pitch con Rubber Band, cortar/copiar/pegar/borrar. Las ediciones
+  se aplican como una nueva versión del audio.
+- **Plugins**:
+  - VST3 y VST2 como procesamiento offline por clip.
+  - Cadena **Master FX** en tiempo real (VST2/VST3) con bypass.
+  - CLAP compila y tiene probe, pero no hay plugin instalado para probar.
+  - Plugins de Windows vía yabridge.
+- **MIDI/VSTi**: pistas de instrumento, clips MIDI, piano roll (agregar, mover,
+  redimensionar, duplicar, borrar notas), render VST2 offline con ZynAddSubFX.
+- **Proyecto**: JSON versionado, autosave cada 30 s, recuperación de autosave,
+  export por CLI.
+- **Empaquetado**: PKGBUILD validado (`.pkg.tar.zst`), AppDir y script de
+  AppImage.
 
 ## Dependencias del sistema (Arch/CachyOS)
 
 ```bash
-sudo pacman -S --needed base-devel rust ffmpeg pkgconf alsa-lib \
-  libx11 libxkbcommon wayland vulkan-icd-loader clang
+sudo pacman -S --needed base-devel rust ffmpeg pkgconf clang \
+  alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader rubberband
 ```
-
-Rubber Band se usa para time-stretch/pitch (fase F6):
-
-```bash
-sudo pacman -S --needed rubberband
-```
-
-Para plugins de Windows, instalá y configurá
-[yabridge](https://github.com/robbert-vdh/yabridge). Klyntone escanea
-`~/.vst3/yabridge`, `~/.vst/yabridge` y `~/.clap/yabridge`.
 
 ## Compilar y ejecutar
 
 ```bash
-cargo build --release
+cargo build --release --locked
 cargo run -p klyntone-app --release
 ```
+
+## Uso rápido
+
+```bash
+# Abrir un proyecto
+klyntone mi-proyecto.klyntone
+
+# Reproducir al abrir
+klyntone --play mi-proyecto.klyntone
+
+# Exportar sin abrir la UI
+klyntone --project mi-proyecto.klyntone --export-audio salida.wav
+klyntone --project mi-proyecto.klyntone --export-video salida.mp4
+```
+
+El proyecto guarda referencias a medios y `master_effects`; el caché de audio
+editado y grabaciones vive en `<proyecto>.cache/`.
+
+## Plugins
+
+Klyntone escanea `~/.vst3`, `~/.vst`, `~/.clap`, `/usr/lib/{vst,vst3,clap,lv2}`
+y las carpetas de yabridge (`~/.vst3/yabridge`, `~/.vst/yabridge`,
+`~/.clap/yabridge`).
+
+Para plugins de Windows:
+
+```bash
+yabridgectl add "$HOME/.wine/drive_c/Program Files/Common Files/VST3"
+yabridgectl sync
+```
+
+En la pestaña **Plugins** podés:
+
+- seleccionar un efecto VST3/VST2 y aplicarlo al clip seleccionado (offline),
+- añadirlo al **Master FX** para procesamiento en tiempo real,
+- seleccionar un VST2 y renderizar un clip MIDI a audio (VSTi offline).
+
+Edirol Orchestra se cargaría por el mismo camino VST2 una vez instalado y
+puenteado con yabridge. El host fue probado con ZynAddSubFX y ZynChorus.
+
+## Empaquetado
+
+Arch/Manjaro/CachyOS:
+
+```bash
+makepkg -si
+```
+
+El `PKGBUILD` está en la raíz y compila con `cargo build --release --locked`.
+
+AppImage/AppDir:
+
+```bash
+./packaging/build-appimage.sh
+```
+
+Crea `packaging/Klyntone.AppDir`; si `appimagetool` está instalado, genera el
+`.AppImage`. El AppDir todavía no bundlea todas las bibliotecas del sistema.
 
 ## Tests
 
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --check
+cargo fmt --all -- --check
 ```
 
 ## Licencia
 
-GPL-3.0-or-later. Klyntone usa el header VeSTige (GPL-2.0-or-later) para VST2 y
-Rubber Band (GPL-2.0-or-later) para time-stretch. VST es una marca registrada de
-Steinberg Media Technologies GmbH. Klyntone no está afiliado a Steinberg.
+GPL-3.0-or-later. Ver [`LICENSE`](LICENSE) y
+[`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).

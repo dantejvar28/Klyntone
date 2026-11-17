@@ -6,14 +6,16 @@
 pub mod biquad;
 pub mod dynamics;
 pub mod eq;
+pub mod noise;
 pub mod process;
 
 pub use biquad::{Biquad, BiquadCoefficients, FilterKind};
 pub use dynamics::{Compressor, Gate, Limiter};
 pub use eq::{EqBand, ParametricEq};
+pub use noise::NoiseReducer;
 pub use process::{
-    amplify, apply_fade_in, apply_fade_out, db_to_gain, gain_to_db, invert, normalize,
-    remove_dc_offset, reverse_frames,
+    amplify, apply_fade_in, apply_fade_out, db_to_gain, declick, dehum, gain_to_db, invert,
+    normalize, remove_dc_offset, reverse_frames,
 };
 
 #[cfg(test)]
