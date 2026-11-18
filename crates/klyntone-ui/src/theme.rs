@@ -3,6 +3,8 @@ use egui::{Color32, FontFamily, FontId, Stroke, TextStyle};
 pub const BG_DARKEST: Color32 = Color32::from_rgb(17, 19, 23);
 pub const BG_PANEL: Color32 = Color32::from_rgb(24, 27, 32);
 pub const BG_RAISED: Color32 = Color32::from_rgb(32, 36, 43);
+pub const BG_HOVER: Color32 = Color32::from_rgb(47, 54, 65);
+pub const BG_ACTIVE: Color32 = Color32::from_rgb(58, 66, 79);
 pub const BG_TRACK: Color32 = Color32::from_rgb(28, 31, 37);
 pub const BG_TRACK_ALT: Color32 = Color32::from_rgb(25, 28, 33);
 pub const BG_RULER: Color32 = Color32::from_rgb(20, 22, 27);

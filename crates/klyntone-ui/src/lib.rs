@@ -10,10 +10,12 @@ pub mod sample_editor;
 pub mod theme;
 pub mod timeline;
 pub mod video_monitor;
+pub mod zoom;
 
-pub use icons::{IconSet, icon_button, icon_button_active, paint_icon};
+pub use icons::{IconSet, icon_button, icon_button_active, icon_button_framed, paint_icon};
 pub use piano_roll::PianoRoll;
 pub use sample_editor::SampleEditor;
 pub use theme::apply_theme;
 pub use timeline::{TimelineAction, TimelineState, TimelineWidget};
 pub use video_monitor::{VideoMonitor, VideoPanelPosition};
+pub use zoom::zoom_slider;

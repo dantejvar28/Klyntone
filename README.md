@@ -18,8 +18,8 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
 
 ## Funciones actuales
 
-- **Timeline multipista**: zoom, scroll, ruler, playhead, snap, selección,
-  mover, recortar, dividir, fades, undo/redo.
+- **Timeline multipista**: zoom con rail visible y topes, scroll, ruler, playhead,
+  snap, selección, mover, recortar, dividir, fades, undo/redo.
 - **Audio**: import WAV/FLAC/MP3/OGG/M4A, reproducción multipista, mezclador,
   medidores, export WAV.
 - **Grabación**: 1–2 entradas, monitoreo por software, WAV 32-bit float,
@@ -111,7 +111,8 @@ uv run --with inkscape-mcp --with mcp python scripts/export_icons_mcp.py
 ```
 
 La UI los embebe en el binario y los tiñe según el tema; no depende de Inkscape
-en tiempo de ejecución.
+en tiempo de ejecución. Los botones tienen base, hover, estado presionado,
+estado activo y tooltips; el grupo de transporte usa un tamaño uniforme.
 
 ## Empaquetado
 

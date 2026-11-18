@@ -22,7 +22,7 @@ use klyntone_plugin::{
 };
 use klyntone_ui::{
     IconSet, PianoRoll, SampleEditor, TimelineAction, TimelineState, TimelineWidget, VideoMonitor,
-    VideoPanelPosition, apply_theme, icon_button, icon_button_active, theme,
+    VideoPanelPosition, apply_theme, icon_button, icon_button_framed, theme, zoom_slider,
 };
 
 use crate::master_fx::MasterPluginChain;
@@ -1981,40 +1981,46 @@ impl KlyntoneApp {
                     } else {
                         &self.icons.play
                     };
-                    if icon_button(
+                    if icon_button_framed(
                         ui,
                         play_icon,
-                        20.0,
+                        18.0,
                         theme::TEXT,
                         "Reproducir / pausar (Espacio)",
+                        playing,
+                        theme::ACCENT,
                     )
                     .clicked()
                     {
                         action = Some(TransportAction::PlayPause);
                     }
-                    if icon_button(
+                    if icon_button_framed(
                         ui,
                         &self.icons.stop,
                         18.0,
                         theme::TEXT,
                         "Detener y volver al inicio",
+                        false,
+                        theme::ACCENT,
                     )
                     .clicked()
                     {
                         action = Some(TransportAction::Stop);
                     }
-                    if icon_button(
+                    if icon_button_framed(
                         ui,
                         &self.icons.skip_start,
-                        17.0,
+                        18.0,
                         theme::TEXT_DIM,
                         "Ir al inicio",
+                        false,
+                        theme::ACCENT,
                     )
                     .clicked()
                     {
                         action = Some(TransportAction::Home);
                     }
-                    if icon_button_active(
+                    if icon_button_framed(
                         ui,
                         &self.icons.record,
                         18.0,
@@ -2025,7 +2031,7 @@ impl KlyntoneApp {
                             "Grabar en la pista armada o seleccionada"
                         },
                         self.recording,
-                        true,
+                        Color32::from_rgb(210, 84, 84),
                     )
                     .clicked()
                     {
@@ -2068,17 +2074,15 @@ impl KlyntoneApp {
                         self.timeline.snap_enabled = snap;
                     }
                     ui.label(RichText::new("Zoom").small().color(theme::TEXT_DIM));
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut zoom, 2.0..=2000.0)
-                                .logarithmic(true)
-                                .show_value(false),
-                        )
-                        .changed()
-                    {
+                    if zoom_slider(ui, &mut zoom, 2.0, 2000.0).changed() {
                         self.timeline.pixels_per_second = zoom;
                         self.settings.timeline_zoom = zoom;
                     }
+                    ui.label(
+                        RichText::new(format!("{zoom:.0} px/s"))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         Self::paint_master_meter(ui, peaks);
                     });

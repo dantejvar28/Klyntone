@@ -47,6 +47,10 @@ herramientas de restauración están operativos.
 - Iconos vectoriales de transporte y pistas (SVG + PNG 96×96) generados con
   Inkscape/MCP; reemplazan los glifos de texto. Evidencia:
   `docs/screenshots/icons.png`.
+- Rail de zoom con base visible, topes y etiquetas 2/2k, handle arrastrable y
+  doble click para volver a 80 px/s.
+- Botones de transporte con base, hover, estado presionado, estado activo y
+  tooltips; todos usan el mismo tamaño. Evidencia: `docs/screenshots/ui-hover.png`.
 - Export CLI release verificado (WAV 48 kHz estéreo, 9 s).
 
 ## Limitaciones conocidas

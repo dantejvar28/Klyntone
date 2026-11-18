@@ -1,9 +1,9 @@
 use egui::{
-    Color32, Context, CornerRadius, Painter, Rect, Response, Sense, TextureHandle, TextureOptions,
-    Ui, Vec2, pos2, vec2,
+    Color32, Context, CornerRadius, CursorIcon, Painter, Rect, Response, Sense, Stroke, StrokeKind,
+    TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 
-use crate::theme::{ACCENT, BG_RAISED, TEXT_DIM};
+use crate::theme::{ACCENT, BG_PANEL, GRID_FAINT, TEXT_DIM};
 
 /// Embedded vector icons, exported from `assets/icons/*.svg` with Inkscape.
 pub struct IconSet {
@@ -93,7 +93,7 @@ pub fn paint_icon(painter: &Painter, texture: &TextureHandle, rect: Rect, tint: 
     );
 }
 
-/// Square icon button with a subtle hover background.
+/// Square icon button with a hover/pressed background.
 pub fn icon_button(
     ui: &mut Ui,
     texture: &TextureHandle,
@@ -101,10 +101,34 @@ pub fn icon_button(
     tint: Color32,
     tooltip: &str,
 ) -> Response {
-    icon_button_impl(ui, texture, size, tint, tooltip, false, true)
+    icon_button_impl(ui, texture, size, tint, tooltip, false, true, false, ACCENT)
 }
 
-/// Icon button that can show an active background and be disabled.
+/// Icon button with a visible framed base, hover/pressed state and an optional
+/// active state with its own highlight colour.
+pub fn icon_button_framed(
+    ui: &mut Ui,
+    texture: &TextureHandle,
+    size: f32,
+    tint: Color32,
+    tooltip: &str,
+    active: bool,
+    active_color: Color32,
+) -> Response {
+    icon_button_impl(
+        ui,
+        texture,
+        size,
+        tint,
+        tooltip,
+        active,
+        true,
+        true,
+        active_color,
+    )
+}
+
+/// Unframed icon button with an active state (used by compact controls).
 pub fn icon_button_active(
     ui: &mut Ui,
     texture: &TextureHandle,
@@ -114,7 +138,9 @@ pub fn icon_button_active(
     active: bool,
     enabled: bool,
 ) -> Response {
-    icon_button_impl(ui, texture, size, tint, tooltip, active, enabled)
+    icon_button_impl(
+        ui, texture, size, tint, tooltip, active, enabled, false, ACCENT,
+    )
 }
 
 fn icon_button_impl(
@@ -125,6 +151,8 @@ fn icon_button_impl(
     tooltip: &str,
     active: bool,
     enabled: bool,
+    framed: bool,
+    active_color: Color32,
 ) -> Response {
     let sense = if enabled {
         Sense::click()
@@ -133,25 +161,45 @@ fn icon_button_impl(
     };
     let (rect, response) = ui.allocate_exact_size(vec2(size + 12.0, size + 8.0), sense);
     let hovered = enabled && response.hovered();
-    let background = if active {
-        ACCENT.gamma_multiply(0.20)
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let (fill, stroke) = if active {
+        (
+            active_color.gamma_multiply(0.28),
+            Stroke::new(1.2, active_color),
+        )
+    } else if pressed {
+        (ACCENT.gamma_multiply(0.42), Stroke::new(1.5, ACCENT))
     } else if hovered {
-        BG_RAISED
+        (
+            Color32::from_rgb(53, 62, 75),
+            Stroke::new(1.2, ACCENT.gamma_multiply(0.55)),
+        )
+    } else if framed {
+        (BG_PANEL, Stroke::new(1.0, GRID_FAINT))
     } else {
-        Color32::TRANSPARENT
+        (Color32::TRANSPARENT, Stroke::NONE)
     };
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(4), background);
-    let icon_tint = if enabled {
-        tint
-    } else {
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(5), fill);
+    if stroke != Stroke::NONE {
+        painter.rect_stroke(rect, CornerRadius::same(5), stroke, StrokeKind::Inside);
+    }
+    let icon_tint = if !enabled {
         TEXT_DIM.gamma_multiply(0.45)
+    } else if active || pressed {
+        Color32::WHITE
+    } else {
+        tint
     };
     paint_icon(
-        ui.painter(),
+        painter,
         texture,
         Rect::from_center_size(rect.center(), Vec2::splat(size)),
         icon_tint,
     );
-    response.on_hover_text(tooltip)
+    response.on_hover_text(tooltip).on_hover_cursor(if enabled {
+        CursorIcon::PointingHand
+    } else {
+        CursorIcon::Default
+    })
 }
