@@ -58,9 +58,13 @@ herramientas de restauración están operativos.
 - Control de volumen master interactivo: píldora con degradé azul→cian,
   medidor de picos, arrastre para fijar la ganancia y doble click para volver a
   0 dB; enlazado a `Project.master_gain_db` y al motor de audio.
-- Tipografía e iconos de encabezados de pista más grandes, con fondo degradado
-  tintado por color de pista y acento vertical.
-- Rail de zoom con base visible, topes y etiquetas 2/2k, handle arrastrable y
+- Tipografía e iconos de encabezados de pista 30% más grandes (nombre 16 px,
+  badges de 26×24 e iconos de 16 px), con fondo degradado tintado por color de
+  pista y acento vertical.
+- Controles de mute/solo/arm, pan, ganancia, snap y zoom con iconos SVG
+  generados con Inkscape; se reemplazaron las etiquetas de caracteres C/L/R,
+  2/2k y S/M.
+- Rail de zoom con iconos de lupa, base visible, topes, handle arrastrable y
   doble click para volver a 80 px/s. La timeline también hace zoom con
   Ctrl+scroll, anclado a la posición del puntero.
 - Botones de transporte con base, hover, estado presionado, estado activo y

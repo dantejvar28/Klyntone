@@ -1,18 +1,34 @@
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, Rect, Response, Sense, Stroke, StrokeKind,
+    Color32, CornerRadius, CursorIcon, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
     Ui, pos2, vec2,
 };
 
+use crate::icons::paint_icon;
 use crate::theme::{ACCENT, BG_DARKEST, GRID, TEXT, TEXT_DIM};
 
-/// Horizontal logarithmic zoom control with a visible rail, end stops and a
-/// draggable handle. Double-click resets to 80 px/s.
-pub fn zoom_slider(ui: &mut Ui, value: &mut f32, min: f32, max: f32) -> Response {
-    zoom_slider_sized(ui, value, min, max, 150.0)
+/// Horizontal logarithmic zoom control with a visible rail, end stops, icon
+/// endpoints and a draggable handle. Double-click resets to 80 px/s.
+pub fn zoom_slider(
+    ui: &mut Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    zoom_out: &TextureHandle,
+    zoom_in: &TextureHandle,
+) -> Response {
+    zoom_slider_sized(ui, value, min, max, 150.0, zoom_out, zoom_in)
 }
 
 /// Compact variant for the top bar.
-pub fn zoom_slider_sized(ui: &mut Ui, value: &mut f32, min: f32, max: f32, width: f32) -> Response {
+pub fn zoom_slider_sized(
+    ui: &mut Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    width: f32,
+    zoom_out: &TextureHandle,
+    zoom_in: &TextureHandle,
+) -> Response {
     let min = min.max(0.001);
     let max = max.max(min * 1.001);
     let desired = vec2(width, 24.0);
@@ -20,7 +36,7 @@ pub fn zoom_slider_sized(ui: &mut Ui, value: &mut f32, min: f32, max: f32, width
     let painter = ui.painter();
     let track = Rect::from_center_size(
         pos2(rect.center().x, rect.center().y - 1.0),
-        vec2(rect.width() - 22.0, 10.0),
+        vec2(rect.width() - 34.0, 10.0),
     );
     let t = log_position(*value, min, max);
     let handle_x = track.left() + t * track.width();
@@ -51,24 +67,22 @@ pub fn zoom_slider_sized(ui: &mut Ui, value: &mut f32, min: f32, max: f32, width
             Stroke::new(1.5, TEXT_DIM),
         );
     }
-    // Min/max labels make the range visible.
-    painter.text(
-        pos2(track.left() + 2.0, rect.bottom() - 1.0),
-        Align2::LEFT_BOTTOM,
-        format!("{min:.0}"),
-        FontId::monospace(8.0),
-        TEXT_DIM,
+    // Inkscape zoom endpoints replace the old "2 / 2k" character labels.
+    let icon_tint = if hovered || pressed { TEXT } else { TEXT_DIM };
+    paint_icon(
+        painter,
+        zoom_out,
+        Rect::from_center_size(pos2(track.left() - 9.0, track.center().y), vec2(12.0, 12.0)),
+        icon_tint,
     );
-    painter.text(
-        pos2(track.right() - 2.0, rect.bottom() - 1.0),
-        Align2::RIGHT_BOTTOM,
-        if max >= 1000.0 {
-            format!("{:.0}k", max / 1000.0)
-        } else {
-            format!("{max:.0}")
-        },
-        FontId::monospace(8.0),
-        TEXT_DIM,
+    paint_icon(
+        painter,
+        zoom_in,
+        Rect::from_center_size(
+            pos2(track.right() + 9.0, track.center().y),
+            vec2(12.0, 12.0),
+        ),
+        icon_tint,
     );
     // Handle.
     let handle_radius = if hovered || pressed { 7.0 } else { 6.0 };

@@ -4,8 +4,9 @@
 Run with:
     uv run --with inkscape-mcp --with mcp python scripts/export_icons_mcp.py
 
-The SVGs use width/height 96 with a 24-unit viewBox, so the MCP's default
-Inkscape export produces 96x96 pixels.
+Most SVGs use width/height 96 with a 24-unit viewBox, so the MCP's default
+Inkscape export produces 96x96 pixels. The wordmark exports at its intrinsic
+422x57 size.
 """
 import asyncio
 import sys

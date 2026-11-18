@@ -19,7 +19,7 @@ use crate::theme::{
 };
 
 const RULER_HEIGHT: f32 = 24.0;
-const HEADER_WIDTH: f32 = 160.0;
+const HEADER_WIDTH: f32 = 210.0;
 const SCROLLBAR_HEIGHT: f32 = 14.0;
 const CLIP_EDGE_GRAB: f32 = 6.0;
 const MIN_PIXELS_PER_SECOND: f32 = 2.0;
@@ -870,14 +870,14 @@ impl<'a> TimelineWidget<'a> {
             );
             let accent_bar = Rect::from_min_max(
                 pos2(clipped_header.left(), clipped_header.top()),
-                pos2(clipped_header.left() + 4.0, clipped_header.bottom()),
+                pos2(clipped_header.left() + 5.0, clipped_header.bottom()),
             );
             paint_vertical_gradient(painter, accent_bar, accent, accent.gamma_multiply(0.42));
             let name_clip = Rect::from_min_max(
                 pos2(clipped_header.left() + 8.0, clipped_header.top()),
-                pos2(clipped_header.right() - 78.0, clipped_header.bottom()),
+                pos2(clipped_header.right() - 10.0, clipped_header.bottom()),
             );
-            let name_font = FontId::proportional(12.5);
+            let name_font = FontId::proportional(16.0);
             let name = ellipsize(
                 painter,
                 &track.name,
@@ -891,25 +891,42 @@ impl<'a> TimelineWidget<'a> {
                 name_font,
                 TEXT,
             );
-            let meta_font = FontId::proportional(10.0);
+            let meta_clip = Rect::from_min_max(
+                pos2(clipped_header.left() + 8.0, clipped_header.top() + 24.0),
+                pos2(clipped_header.right() - 98.0, clipped_header.bottom()),
+            );
+            let meta_font = FontId::proportional(13.0);
             let meta = ellipsize(
                 painter,
                 &format!("{}  ·  {:.1} dB", track.kind.label(), track.gain_db),
                 meta_font.clone(),
-                (name_clip.width() - 2.0).max(10.0),
+                (meta_clip.width() - 2.0).max(10.0),
             );
-            painter.with_clip_rect(name_clip).text(
-                pos2(clipped_header.left() + 11.0, clipped_header.top() + 21.0),
+            painter.with_clip_rect(meta_clip).text(
+                pos2(clipped_header.left() + 11.0, clipped_header.top() + 26.0),
                 Align2::LEFT_TOP,
                 meta,
                 meta_font,
                 TEXT_DIM,
             );
             self.paint_header_badges(painter, clipped_header, track);
-            // Compact pan indicator, matching the reference layout.
-            let pan_y = clipped_header.bottom() - 11.0;
-            let pan_left = clipped_header.left() + 26.0;
-            let pan_right = clipped_header.right() - 10.0;
+            // Pan knob icon from Inkscape plus a compact position slider.
+            let pan_y = clipped_header.bottom() - 14.0;
+            let pan_icon = if track.pan < -0.01 {
+                &self.icons.pan_left
+            } else if track.pan > 0.01 {
+                &self.icons.pan_right
+            } else {
+                &self.icons.pan_center
+            };
+            paint_icon(
+                painter,
+                pan_icon,
+                Rect::from_center_size(pos2(clipped_header.left() + 20.0, pan_y), vec2(16.0, 16.0)),
+                TEXT_DIM,
+            );
+            let pan_left = clipped_header.left() + 36.0;
+            let pan_right = clipped_header.right() - 12.0;
             if pan_right > pan_left {
                 painter.line_segment(
                     [pos2(pan_left, pan_y), pos2(pan_right, pan_y)],
@@ -917,20 +934,7 @@ impl<'a> TimelineWidget<'a> {
                 );
                 let pan_x =
                     pan_left + (pan_right - pan_left) * (track.pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
-                painter.circle_filled(pos2(pan_x, pan_y), 2.3, TEXT_DIM);
-                painter.text(
-                    pos2(clipped_header.left() + 11.0, pan_y),
-                    Align2::LEFT_CENTER,
-                    if track.pan.abs() < 0.01 {
-                        "C".to_string()
-                    } else if track.pan < 0.0 {
-                        format!("L{:.0}", (-track.pan * 100.0))
-                    } else {
-                        format!("R{:.0}", track.pan * 100.0)
-                    },
-                    FontId::monospace(10.0),
-                    TEXT_DIM,
-                );
+                painter.circle_filled(pos2(pan_x, pan_y), 2.8, TEXT_DIM);
             }
         }
         if clipped_lane.is_positive() {
@@ -980,7 +984,7 @@ impl<'a> TimelineWidget<'a> {
             paint_icon(
                 painter,
                 icon,
-                Rect::from_center_size(rect.center(), vec2(12.0, 12.0)),
+                Rect::from_center_size(rect.center(), vec2(16.0, 16.0)),
                 if *is_active { Color32::BLACK } else { TEXT_DIM },
             );
         }
@@ -1320,10 +1324,10 @@ fn header_badge_rect(header_rect: Rect, index: usize) -> (HeaderBadge, Rect) {
         1 => HeaderBadge::Solo,
         _ => HeaderBadge::Arm,
     };
-    let x = header_rect.right() - 8.0 - (2 - index) as f32 * 23.0;
+    let x = header_rect.right() - 8.0 - (2 - index) as f32 * 29.0;
     (
         badge,
-        Rect::from_min_size(pos2(x - 20.0, header_rect.top() + 6.0), vec2(20.0, 18.0)),
+        Rect::from_min_size(pos2(x - 26.0, header_rect.top() + 25.0), vec2(26.0, 24.0)),
     )
 }
 

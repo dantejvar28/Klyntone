@@ -24,8 +24,9 @@ use klyntone_plugin::{
 };
 use klyntone_ui::{
     IconSet, PianoRoll, SampleEditor, TimelineAction, TimelineState, TimelineWidget, VideoMonitor,
-    VideoPanelPosition, apply_theme, icon_button, icon_button_active, master_volume,
-    paint_horizontal_gradient, paint_icon, paint_vertical_gradient, theme, zoom_slider_sized,
+    VideoPanelPosition, apply_theme, icon_button, icon_button_active, icon_button_framed,
+    icon_label, master_volume, paint_horizontal_gradient, paint_icon, paint_vertical_gradient,
+    theme, zoom_slider_sized,
 };
 
 use crate::master_fx::MasterPluginChain;
@@ -1994,9 +1995,30 @@ impl KlyntoneApp {
                             .size(9.0)
                             .color(theme::TEXT_DIM),
                     );
-                    ui.checkbox(&mut snap, RichText::new("Snap").size(10.0));
+                    if icon_button_active(
+                        ui,
+                        &self.icons.snap,
+                        15.0,
+                        theme::TEXT_DIM,
+                        "Snap al grid",
+                        snap,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        snap = !snap;
+                    }
+                    ui.label(RichText::new("Snap").size(10.0).color(theme::TEXT_DIM));
                     ui.label(RichText::new("Zoom").size(9.0).color(theme::TEXT_DIM));
-                    zoom_slider_sized(ui, &mut zoom, 2.0, 2000.0, 82.0);
+                    zoom_slider_sized(
+                        ui,
+                        &mut zoom,
+                        2.0,
+                        2000.0,
+                        100.0,
+                        &self.icons.zoom_out,
+                        &self.icons.zoom_in,
+                    );
                     ui.label(
                         RichText::new(format!("{zoom:.0} px/s"))
                             .size(9.0)
@@ -2261,7 +2283,8 @@ impl KlyntoneApp {
                     ui.text_edit_singleline(&mut track.name);
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Ganancia");
+                    icon_label(ui, &self.icons.gain, 15.0, theme::TEXT_DIM)
+                        .on_hover_text("Ganancia");
                     ui.add(
                         egui::DragValue::new(&mut track.gain_db)
                             .speed(0.1)
@@ -2269,14 +2292,57 @@ impl KlyntoneApp {
                             .suffix(" dB"),
                     );
                 });
+                let pan_icon = if track.pan < -0.01 {
+                    &self.icons.pan_left
+                } else if track.pan > 0.01 {
+                    &self.icons.pan_right
+                } else {
+                    &self.icons.pan_center
+                };
                 ui.horizontal(|ui| {
-                    ui.label("Pan");
+                    icon_label(ui, pan_icon, 15.0, theme::TEXT_DIM).on_hover_text("Pan");
                     ui.add(egui::Slider::new(&mut track.pan, -1.0..=1.0));
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut track.muted, "Mute");
-                    ui.checkbox(&mut track.solo, "Solo");
-                    ui.checkbox(&mut track.armed, "Arm");
+                    if icon_button_framed(
+                        ui,
+                        &self.icons.mute,
+                        15.0,
+                        theme::TEXT_DIM,
+                        "Mute",
+                        track.muted,
+                        Color32::from_rgb(210, 120, 80),
+                    )
+                    .clicked()
+                    {
+                        track.muted = !track.muted;
+                    }
+                    if icon_button_framed(
+                        ui,
+                        &self.icons.solo,
+                        15.0,
+                        theme::TEXT_DIM,
+                        "Solo",
+                        track.solo,
+                        Color32::from_rgb(220, 190, 90),
+                    )
+                    .clicked()
+                    {
+                        track.solo = !track.solo;
+                    }
+                    if icon_button_framed(
+                        ui,
+                        &self.icons.arm,
+                        15.0,
+                        theme::TEXT_DIM,
+                        "Armar para grabar",
+                        track.armed,
+                        Color32::from_rgb(220, 80, 80),
+                    )
+                    .clicked()
+                    {
+                        track.armed = !track.armed;
+                    }
                 });
                 ui.label("Entrada");
                 egui::ComboBox::from_id_salt("input_source")
@@ -2489,16 +2555,42 @@ impl KlyntoneApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&track.name).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.checkbox(&mut track.solo, "S");
-                            ui.checkbox(&mut track.muted, "M");
+                            if icon_button_framed(
+                                ui,
+                                &self.icons.solo,
+                                15.0,
+                                theme::TEXT_DIM,
+                                "Solo",
+                                track.solo,
+                                Color32::from_rgb(220, 190, 90),
+                            )
+                            .clicked()
+                            {
+                                track.solo = !track.solo;
+                            }
+                            if icon_button_framed(
+                                ui,
+                                &self.icons.mute,
+                                15.0,
+                                theme::TEXT_DIM,
+                                "Mute",
+                                track.muted,
+                                Color32::from_rgb(210, 120, 80),
+                            )
+                            .clicked()
+                            {
+                                track.muted = !track.muted;
+                            }
                         });
                     });
-                    ui.add(
-                        egui::Slider::new(&mut track.gain_db, -60.0..=12.0)
-                            .text("Gain")
-                            .suffix(" dB"),
-                    );
-                    ui.add(egui::Slider::new(&mut track.pan, -1.0..=1.0).text("Pan"));
+                    ui.horizontal(|ui| {
+                        icon_label(ui, &self.icons.gain, 15.0, theme::TEXT_DIM);
+                        ui.add(egui::Slider::new(&mut track.gain_db, -60.0..=12.0).suffix(" dB"));
+                    });
+                    ui.horizontal(|ui| {
+                        icon_label(ui, &self.icons.pan_center, 15.0, theme::TEXT_DIM);
+                        ui.add(egui::Slider::new(&mut track.pan, -1.0..=1.0));
+                    });
                 });
                 if track != original {
                     let id = track.id;

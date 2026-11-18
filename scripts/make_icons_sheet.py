@@ -24,6 +24,13 @@ ITEMS = [
     ("solo", "Solo"),
     ("arm", "Arm"),
     ("volume", "Volumen"),
+    ("pan-left", "Pan izq."),
+    ("pan-center", "Pan centro"),
+    ("pan-right", "Pan der."),
+    ("zoom-out", "Zoom −"),
+    ("zoom-in", "Zoom +"),
+    ("snap", "Snap"),
+    ("gain", "Gain"),
 ]
 
 
@@ -40,8 +47,10 @@ def fit(image: Image.Image, width: int, height: int) -> Image.Image:
 
 
 def main() -> None:
-    cell_w, cell_h = 128, 192
-    canvas = Image.new("RGBA", (cell_w * 5, 128 + cell_h * 2), BG)
+    columns = 4
+    cell_w, cell_h = 128, 160
+    rows = (len(ITEMS) + columns - 1) // columns
+    canvas = Image.new("RGBA", (cell_w * columns, 128 + cell_h * rows), BG)
     draw = ImageDraw.Draw(canvas)
     try:
         label_font = ImageFont.truetype("DejaVuSans.ttf", 11)
@@ -53,10 +62,10 @@ def main() -> None:
     draw.line([(24, 127), (canvas.width - 24, 127)], fill=LINE, width=1)
 
     for index, (name, label) in enumerate(ITEMS):
-        column = index % 5
-        row = index // 5
+        column = index % columns
+        row = index // columns
         cx = column * cell_w + cell_w // 2
-        cy = 128 + row * cell_h + 78
+        cy = 128 + row * cell_h + 66
         icon = fit(trimmed(ICONS / f"{name}.png"), 58, 58)
         canvas.alpha_composite(icon, (cx - icon.width // 2, cy - icon.height // 2))
         text_box = draw.textbbox((0, 0), label, font=label_font)

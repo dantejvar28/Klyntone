@@ -18,6 +18,13 @@ pub struct IconSet {
     pub mute: TextureHandle,
     pub solo: TextureHandle,
     pub arm: TextureHandle,
+    pub pan_center: TextureHandle,
+    pub pan_left: TextureHandle,
+    pub pan_right: TextureHandle,
+    pub zoom_out: TextureHandle,
+    pub zoom_in: TextureHandle,
+    pub snap: TextureHandle,
+    pub gain: TextureHandle,
 }
 
 impl IconSet {
@@ -78,6 +85,41 @@ impl IconSet {
                 "arm",
                 include_bytes!("../../../assets/icons/png/arm.png"),
             ),
+            pan_center: load(
+                ctx,
+                "pan-center",
+                include_bytes!("../../../assets/icons/png/pan-center.png"),
+            ),
+            pan_left: load(
+                ctx,
+                "pan-left",
+                include_bytes!("../../../assets/icons/png/pan-left.png"),
+            ),
+            pan_right: load(
+                ctx,
+                "pan-right",
+                include_bytes!("../../../assets/icons/png/pan-right.png"),
+            ),
+            zoom_out: load(
+                ctx,
+                "zoom-out",
+                include_bytes!("../../../assets/icons/png/zoom-out.png"),
+            ),
+            zoom_in: load(
+                ctx,
+                "zoom-in",
+                include_bytes!("../../../assets/icons/png/zoom-in.png"),
+            ),
+            snap: load(
+                ctx,
+                "snap",
+                include_bytes!("../../../assets/icons/png/snap.png"),
+            ),
+            gain: load(
+                ctx,
+                "gain",
+                include_bytes!("../../../assets/icons/png/gain.png"),
+            ),
         }
     }
 }
@@ -93,6 +135,13 @@ fn load(ctx: &Context, name: &str, bytes: &[u8]) -> TextureHandle {
         color,
         TextureOptions::LINEAR,
     )
+}
+
+/// Small non-interactive icon used as a control label.
+pub fn icon_label(ui: &mut Ui, texture: &TextureHandle, size: f32, tint: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    paint_icon(ui.painter(), texture, rect, tint);
+    response
 }
 
 /// Paints a white icon texture with the given tint.

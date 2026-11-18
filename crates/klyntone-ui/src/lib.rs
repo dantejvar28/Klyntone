@@ -16,7 +16,9 @@ pub mod zoom;
 pub use gradient::{
     master_volume, paint_horizontal_gradient, paint_pill_gradient, paint_vertical_gradient,
 };
-pub use icons::{IconSet, icon_button, icon_button_active, icon_button_framed, paint_icon};
+pub use icons::{
+    IconSet, icon_button, icon_button_active, icon_button_framed, icon_label, paint_icon,
+};
 pub use piano_roll::PianoRoll;
 pub use sample_editor::SampleEditor;
 pub use theme::apply_theme;
