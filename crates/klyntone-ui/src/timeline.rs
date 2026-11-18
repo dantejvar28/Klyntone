@@ -11,6 +11,7 @@ use klyntone_core::{
 };
 use klyntone_media::PeakPyramid;
 
+use crate::icons::{IconSet, paint_icon};
 use crate::theme::{
     ACCENT, ACCENT_WARM, BG_DARKEST, BG_PANEL, BG_RAISED, BG_RULER, BG_TRACK, BG_TRACK_ALT, GRID,
     GRID_FAINT, PLAYHEAD, TEXT, TEXT_DIM,
@@ -59,6 +60,13 @@ pub enum TimelineAction {
         track: TrackId,
         clip: ClipId,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderBadge {
+    Mute,
+    Solo,
+    Arm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,6 +156,7 @@ pub struct TimelineWidget<'a> {
     pub state: &'a mut TimelineState,
     pub waveforms: &'a HashMap<AssetId, Arc<PeakPyramid>>,
     pub video_thumbnails: &'a HashMap<AssetId, Arc<Vec<egui::TextureHandle>>>,
+    pub icons: &'a IconSet,
     pub playhead: i64,
     pub recording: bool,
 }
@@ -384,17 +393,15 @@ impl<'a> TimelineWidget<'a> {
             TEXT_DIM,
         );
         if self.recording {
-            painter.circle_filled(
+            let icon_rect = Rect::from_center_size(
                 pos2(footer_rect.right() - 16.0, footer_rect.center().y),
-                4.0,
-                Color32::from_rgb(230, 70, 70),
+                vec2(10.0, 10.0),
             );
-            painter.text(
-                pos2(footer_rect.right() - 26.0, footer_rect.center().y),
-                Align2::RIGHT_CENTER,
-                "REC",
-                FontId::proportional(10.0),
-                Color32::from_rgb(230, 120, 120),
+            paint_icon(
+                &painter,
+                &self.icons.record,
+                icon_rect,
+                Color32::from_rgb(235, 90, 90),
             );
         }
 
@@ -603,7 +610,16 @@ impl<'a> TimelineWidget<'a> {
                         actions.push(TimelineAction::SelectMidiClip(None));
                     }
                 } else if headers_rect.contains(pointer) {
-                    if let Some(track_id) = self.hit_test_track_header(pointer, body_rect) {
+                    if let Some((track_id, badge)) = self.hit_test_header_badge(pointer, body_rect)
+                    {
+                        self.state.selected_track = Some(track_id);
+                        actions.push(TimelineAction::SelectTrack(Some(track_id)));
+                        actions.push(match badge {
+                            HeaderBadge::Mute => TimelineAction::ToggleMute(track_id),
+                            HeaderBadge::Solo => TimelineAction::ToggleSolo(track_id),
+                            HeaderBadge::Arm => TimelineAction::ToggleArm(track_id),
+                        });
+                    } else if let Some(track_id) = self.hit_test_track_header(pointer, body_rect) {
                         self.state.selected_track = Some(track_id);
                         actions.push(TimelineAction::SelectTrack(Some(track_id)));
                     }
@@ -642,6 +658,35 @@ impl<'a> TimelineWidget<'a> {
             let height = track.height.max(36.0);
             if pointer.y >= top && pointer.y < top + height {
                 return Some(track.id);
+            }
+            top += height;
+        }
+        None
+    }
+
+    fn hit_test_header_badge(
+        &self,
+        pointer: Pos2,
+        body_rect: Rect,
+    ) -> Option<(TrackId, HeaderBadge)> {
+        if pointer.x >= self.state.last_lane_left || pointer.y < body_rect.top() {
+            return None;
+        }
+        let mut top = body_rect.top() - self.state.scroll_y;
+        for track in &self.project.tracks {
+            let height = track.height.max(36.0);
+            let header_rect = Rect::from_min_max(
+                pos2(self.state.last_lane_left - HEADER_WIDTH, top),
+                pos2(self.state.last_lane_left, top + height),
+            );
+            if header_rect.contains(pointer) {
+                for index in 0..3 {
+                    let (badge, rect) = header_badge_rect(header_rect, index);
+                    if rect.contains(pointer) {
+                        return Some((track.id, badge));
+                    }
+                }
+                return None;
             }
             top += height;
         }
@@ -861,28 +906,30 @@ impl<'a> TimelineWidget<'a> {
         header_rect: Rect,
         track: &klyntone_core::Track,
     ) {
-        let badges = [
-            ("M", track.muted, Color32::from_rgb(210, 120, 80)),
-            ("S", track.solo, Color32::from_rgb(220, 190, 90)),
-            ("R", track.armed, Color32::from_rgb(220, 80, 80)),
+        let colors = [
+            Color32::from_rgb(210, 120, 80),
+            Color32::from_rgb(220, 190, 90),
+            Color32::from_rgb(220, 80, 80),
         ];
-        let mut x = header_rect.right() - 10.0;
-        for (label, active, color) in badges.iter().rev() {
-            let rect =
-                Rect::from_min_size(pos2(x - 18.0, header_rect.top() + 8.0), vec2(18.0, 16.0));
+        let icons = [&self.icons.mute, &self.icons.solo, &self.icons.arm];
+        let active = [track.muted, track.solo, track.armed];
+        for (index, (icon, is_active)) in icons.iter().zip(active.iter()).enumerate() {
+            let (_, rect) = header_badge_rect(header_rect, index);
             painter.rect_filled(
                 rect,
                 CornerRadius::same(3),
-                if *active { *color } else { BG_DARKEST },
+                if *is_active {
+                    colors[index].gamma_multiply(0.9)
+                } else {
+                    BG_DARKEST
+                },
             );
-            painter.text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                *label,
-                FontId::proportional(9.0),
-                if *active { Color32::BLACK } else { TEXT_DIM },
+            paint_icon(
+                painter,
+                icon,
+                Rect::from_center_size(rect.center(), vec2(12.5, 12.5)),
+                if *is_active { Color32::BLACK } else { TEXT_DIM },
             );
-            x -= 22.0;
         }
     }
 
@@ -1184,6 +1231,19 @@ impl<'a> TimelineWidget<'a> {
         }
         (clip.start, clip.offset, clip.duration)
     }
+}
+
+fn header_badge_rect(header_rect: Rect, index: usize) -> (HeaderBadge, Rect) {
+    let badge = match index {
+        0 => HeaderBadge::Mute,
+        1 => HeaderBadge::Solo,
+        _ => HeaderBadge::Arm,
+    };
+    let x = header_rect.right() - 10.0 - (2 - index) as f32 * 22.0;
+    (
+        badge,
+        Rect::from_min_size(pos2(x - 18.0, header_rect.top() + 8.0), vec2(18.0, 16.0)),
+    )
 }
 
 fn shade(color: [u8; 3], factor: f32) -> Color32 {

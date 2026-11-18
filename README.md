@@ -95,6 +95,24 @@ En la pestaña **Plugins** podés:
 Edirol Orchestra se cargaría por el mismo camino VST2 una vez instalado y
 puenteado con yabridge. El host fue probado con ZynAddSubFX y ZynChorus.
 
+## Iconos
+
+Los iconos de transporte, mute/solo/arm y cierre son SVG en `assets/icons/` con
+una vista de 24 unidades y exportación a PNG de 96×96. Se generan con Inkscape:
+
+```bash
+./scripts/build-icons.sh
+```
+
+También se pueden exportar a través del servidor MCP de Inkscape:
+
+```bash
+uv run --with inkscape-mcp --with mcp python scripts/export_icons_mcp.py
+```
+
+La UI los embebe en el binario y los tiñe según el tema; no depende de Inkscape
+en tiempo de ejecución.
+
 ## Empaquetado
 
 Arch/Manjaro/CachyOS:

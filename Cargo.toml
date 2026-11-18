@@ -27,6 +27,7 @@ arc-swap = "1"
 rtrb = "0.4"
 parking_lot = "0.12"
 rayon = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
 rustfft = "6"
 directories = "6"
 walkdir = "2"

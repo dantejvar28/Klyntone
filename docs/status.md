@@ -44,6 +44,9 @@ herramientas de restauración están operativos.
   generados.
 - Autosave cada 30 s y recuperación desde el menú Archivo (probado con
   `KLYNTONE_AUTOSAVE_SECS=1`).
+- Iconos vectoriales de transporte y pistas (SVG + PNG 96×96) generados con
+  Inkscape/MCP; reemplazan los glifos de texto. Evidencia:
+  `docs/screenshots/icons.png`.
 - Export CLI release verificado (WAV 48 kHz estéreo, 9 s).
 
 ## Limitaciones conocidas

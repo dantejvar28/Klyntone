@@ -1487,6 +1487,7 @@ name = "klyntone-ui"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "image",
  "klyntone-core",
  "klyntone-dsp",
  "klyntone-media",

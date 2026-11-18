@@ -21,8 +21,8 @@ use klyntone_plugin::{
     render_plugin_offline, render_vst2_instrument_offline,
 };
 use klyntone_ui::{
-    PianoRoll, SampleEditor, TimelineAction, TimelineState, TimelineWidget, VideoMonitor,
-    VideoPanelPosition, apply_theme, theme,
+    IconSet, PianoRoll, SampleEditor, TimelineAction, TimelineState, TimelineWidget, VideoMonitor,
+    VideoPanelPosition, apply_theme, icon_button, icon_button_active, theme,
 };
 
 use crate::master_fx::MasterPluginChain;
@@ -89,6 +89,7 @@ enum MasterAction {
 enum TransportAction {
     PlayPause,
     Stop,
+    Home,
     ToggleRecord,
 }
 
@@ -334,6 +335,7 @@ pub struct KlyntoneApp {
     audio_error: Option<String>,
     master_fx_error: Option<String>,
     timeline: TimelineState,
+    icons: IconSet,
     monitor: VideoMonitor,
     video_texture: Option<egui::TextureHandle>,
     video_worker: Option<VideoWorker>,
@@ -396,6 +398,7 @@ impl KlyntoneApp {
             audio_error: None,
             master_fx_error: None,
             timeline,
+            icons: IconSet::load(&cc.egui_ctx),
             monitor,
             video_texture: None,
             video_worker: None,
@@ -1973,35 +1976,62 @@ impl KlyntoneApp {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(8.0);
-                    let play_label = if playing { "II" } else { ">" };
-                    if ui
-                        .add(egui::Button::new(RichText::new(play_label).size(20.0)))
-                        .on_hover_text("Reproducir / pausar (Espacio)")
-                        .clicked()
+                    let play_icon = if playing {
+                        &self.icons.pause
+                    } else {
+                        &self.icons.play
+                    };
+                    if icon_button(
+                        ui,
+                        play_icon,
+                        20.0,
+                        theme::TEXT,
+                        "Reproducir / pausar (Espacio)",
+                    )
+                    .clicked()
                     {
                         action = Some(TransportAction::PlayPause);
                     }
-                    if ui
-                        .add(egui::Button::new(RichText::new("[]").size(16.0)))
-                        .on_hover_text("Detener y volver al inicio")
-                        .clicked()
+                    if icon_button(
+                        ui,
+                        &self.icons.stop,
+                        18.0,
+                        theme::TEXT,
+                        "Detener y volver al inicio",
+                    )
+                    .clicked()
                     {
                         action = Some(TransportAction::Stop);
                     }
-                    if ui
-                        .add_enabled(
-                            false,
-                            egui::Button::new(
-                                RichText::new("●")
-                                    .size(18.0)
-                                    .color(Color32::from_rgb(220, 100, 100)),
-                            ),
-                        )
-                        .on_hover_text("Grabación disponible en F2")
-                        .clicked()
+                    if icon_button(
+                        ui,
+                        &self.icons.skip_start,
+                        17.0,
+                        theme::TEXT_DIM,
+                        "Ir al inicio",
+                    )
+                    .clicked()
+                    {
+                        action = Some(TransportAction::Home);
+                    }
+                    if icon_button_active(
+                        ui,
+                        &self.icons.record,
+                        18.0,
+                        Color32::from_rgb(235, 105, 105),
+                        if self.recording {
+                            "Detener grabación"
+                        } else {
+                            "Grabar en la pista armada o seleccionada"
+                        },
+                        self.recording,
+                        true,
+                    )
+                    .clicked()
                     {
                         action = Some(TransportAction::ToggleRecord);
                     }
+                    ui.separator();
                     ui.add_space(8.0);
                     ui.label(
                         RichText::new(format_timecode(playhead, sample_rate))
@@ -2058,6 +2088,12 @@ impl KlyntoneApp {
             match action {
                 TransportAction::PlayPause => self.toggle_play(),
                 TransportAction::Stop => self.stop(),
+                TransportAction::Home => {
+                    if let Some(handle) = &self.handle {
+                        handle.seek_samples(0);
+                    }
+                    self.timeline.scroll_seconds = 0.0;
+                }
                 TransportAction::ToggleRecord => self.toggle_record(),
             }
         }
@@ -2484,10 +2520,14 @@ impl KlyntoneApp {
                         .small()
                         .color(theme::TEXT_DIM),
                 );
-                if ui
-                    .small_button("×")
-                    .on_hover_text("Quitar del master")
-                    .clicked()
+                if icon_button(
+                    ui,
+                    &self.icons.close,
+                    11.0,
+                    theme::TEXT_DIM,
+                    "Quitar del master",
+                )
+                .clicked()
                 {
                     master_action = Some(MasterAction::Remove(slot.id));
                 }
@@ -2586,6 +2626,7 @@ impl KlyntoneApp {
                         state: &mut self.timeline,
                         waveforms: &self.peaks,
                         video_thumbnails: &self.video_thumbnails,
+                        icons: &self.icons,
                         playhead,
                         recording: self.recording,
                     }
@@ -3213,7 +3254,10 @@ impl KlyntoneApp {
                             ));
                         }
                         if self.history.is_dirty() {
-                            ui.label(RichText::new("●").color(theme::ACCENT_WARM));
+                            let (dot_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+                            ui.painter()
+                                .circle_filled(dot_rect.center(), 3.2, theme::ACCENT_WARM);
                         }
                         if let Some(path) = &self.project_path {
                             ui.label(

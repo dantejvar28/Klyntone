@@ -4,12 +4,14 @@
 
 //! Reusable egui widgets for Klyntone.
 
+pub mod icons;
 pub mod piano_roll;
 pub mod sample_editor;
 pub mod theme;
 pub mod timeline;
 pub mod video_monitor;
 
+pub use icons::{IconSet, icon_button, icon_button_active, paint_icon};
 pub use piano_roll::PianoRoll;
 pub use sample_editor::SampleEditor;
 pub use theme::apply_theme;

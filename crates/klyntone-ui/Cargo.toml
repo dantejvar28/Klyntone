@@ -10,3 +10,4 @@ klyntone-media = { path = "../klyntone-media" }
 klyntone-dsp = { path = "../klyntone-dsp" }
 egui = { workspace = true }
 serde = { workspace = true }
+image = { workspace = true }
