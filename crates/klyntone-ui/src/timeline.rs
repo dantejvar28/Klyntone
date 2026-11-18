@@ -984,7 +984,7 @@ impl<'a> TimelineWidget<'a> {
             paint_icon(
                 painter,
                 icon,
-                Rect::from_center_size(rect.center(), vec2(16.0, 16.0)),
+                Rect::from_center_size(rect.center(), vec2(20.0, 20.0)),
                 if *is_active { Color32::BLACK } else { TEXT_DIM },
             );
         }

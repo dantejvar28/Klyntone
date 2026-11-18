@@ -59,8 +59,10 @@ herramientas de restauración están operativos.
   medidor de picos, arrastre para fijar la ganancia y doble click para volver a
   0 dB; enlazado a `Project.master_gain_db` y al motor de audio.
 - Tipografía e iconos de encabezados de pista 30% más grandes (nombre 16 px,
-  badges de 26×24 e iconos de 16 px), con fondo degradado tintado por color de
-  pista y acento vertical.
+  badges de 26×24 e iconos de 20 px), con fondo degradado tintado por color de
+  pista y acento vertical. Los badges son altavoz muteado, auriculares y
+  micrófono, exportados desde Inkscape. Evidencia:
+  `docs/screenshots/headers.png`.
 - Controles de mute/solo/arm, pan, ganancia, snap y zoom con iconos SVG
   generados con Inkscape; se reemplazaron las etiquetas de caracteres C/L/R,
   2/2k y S/M.
