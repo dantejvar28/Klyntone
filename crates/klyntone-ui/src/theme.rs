@@ -1,20 +1,20 @@
 use egui::{Color32, FontFamily, FontId, Stroke, TextStyle};
 
-pub const BG_DARKEST: Color32 = Color32::from_rgb(17, 19, 23);
-pub const BG_PANEL: Color32 = Color32::from_rgb(24, 27, 32);
-pub const BG_RAISED: Color32 = Color32::from_rgb(32, 36, 43);
-pub const BG_HOVER: Color32 = Color32::from_rgb(47, 54, 65);
-pub const BG_ACTIVE: Color32 = Color32::from_rgb(58, 66, 79);
-pub const BG_TRACK: Color32 = Color32::from_rgb(28, 31, 37);
-pub const BG_TRACK_ALT: Color32 = Color32::from_rgb(25, 28, 33);
-pub const BG_RULER: Color32 = Color32::from_rgb(20, 22, 27);
-pub const ACCENT: Color32 = Color32::from_rgb(72, 170, 214);
-pub const ACCENT_WARM: Color32 = Color32::from_rgb(232, 164, 74);
-pub const PLAYHEAD: Color32 = Color32::from_rgb(245, 100, 100);
-pub const TEXT: Color32 = Color32::from_rgb(221, 226, 235);
-pub const TEXT_DIM: Color32 = Color32::from_rgb(139, 148, 162);
-pub const GRID: Color32 = Color32::from_rgb(55, 61, 72);
-pub const GRID_FAINT: Color32 = Color32::from_rgb(43, 48, 57);
+pub const BG_DARKEST: Color32 = Color32::from_rgb(13, 15, 19);
+pub const BG_PANEL: Color32 = Color32::from_rgb(19, 23, 29);
+pub const BG_RAISED: Color32 = Color32::from_rgb(25, 30, 37);
+pub const BG_HOVER: Color32 = Color32::from_rgb(44, 51, 62);
+pub const BG_ACTIVE: Color32 = Color32::from_rgb(55, 64, 77);
+pub const BG_TRACK: Color32 = Color32::from_rgb(19, 22, 27);
+pub const BG_TRACK_ALT: Color32 = Color32::from_rgb(17, 20, 25);
+pub const BG_RULER: Color32 = Color32::from_rgb(14, 17, 21);
+pub const ACCENT: Color32 = Color32::from_rgb(76, 170, 202);
+pub const ACCENT_WARM: Color32 = Color32::from_rgb(220, 158, 76);
+pub const PLAYHEAD: Color32 = Color32::from_rgb(224, 86, 86);
+pub const TEXT: Color32 = Color32::from_rgb(221, 227, 235);
+pub const TEXT_DIM: Color32 = Color32::from_rgb(136, 147, 160);
+pub const GRID: Color32 = Color32::from_rgb(46, 53, 64);
+pub const GRID_FAINT: Color32 = Color32::from_rgb(31, 36, 44);
 
 pub fn apply_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();

@@ -141,70 +141,92 @@ impl VideoMonitor {
     }
 
     fn paint_test_pattern(&self, painter: &egui::Painter, rect: Rect) {
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(12, 14, 18));
+        painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(11, 13, 17));
 
-        let cols = 16;
-        let rows = 9;
-        let cell = vec2(rect.width() / cols as f32, rect.height() / rows as f32);
+        // Very subtle checker, like a video monitor backdrop.
+        let cell = 32.0;
+        let cols = (rect.width() / cell).ceil() as usize + 1;
+        let rows = (rect.height() / cell).ceil() as usize + 1;
         for y in 0..rows {
             for x in 0..cols {
-                let shade = if (x + y) % 2 == 0 { 20 } else { 26 };
-                let r = Rect::from_min_size(
-                    pos2(
-                        rect.left() + x as f32 * cell.x,
-                        rect.top() + y as f32 * cell.y,
-                    ),
-                    cell,
+                if (x + y) % 2 == 0 {
+                    continue;
+                }
+                let tile = Rect::from_min_size(
+                    pos2(rect.left() + x as f32 * cell, rect.top() + y as f32 * cell),
+                    vec2(cell, cell),
                 );
-                painter.rect_filled(
-                    r,
-                    CornerRadius::ZERO,
-                    Color32::from_rgb(shade, shade + 3, shade + 8),
-                );
+                painter.rect_filled(tile, CornerRadius::ZERO, Color32::from_rgb(14, 16, 21));
             }
         }
 
         let center = rect.center();
-        let radius = (rect.width().min(rect.height()) * 0.28).max(12.0);
-        painter.circle_stroke(center, radius, Stroke::new(2.0, ACCENT.gamma_multiply(0.7)));
+        let radius = (rect.width().min(rect.height()) * 0.18).max(18.0);
+        let stroke = Color32::from_rgb(62, 101, 119);
+        painter.circle_stroke(center, radius, Stroke::new(1.5, stroke));
         painter.circle_stroke(
             center,
-            radius * 0.65,
-            Stroke::new(1.0, ACCENT.gamma_multiply(0.45)),
+            radius * 0.58,
+            Stroke::new(1.0, stroke.gamma_multiply(0.7)),
         );
         painter.line_segment(
             [
                 pos2(center.x - radius, center.y),
                 pos2(center.x + radius, center.y),
             ],
-            Stroke::new(1.0, Color32::from_white_alpha(40)),
+            Stroke::new(1.0, Color32::from_white_alpha(25)),
         );
         painter.line_segment(
             [
                 pos2(center.x, center.y - radius),
                 pos2(center.x, center.y + radius),
             ],
-            Stroke::new(1.0, Color32::from_white_alpha(40)),
+            Stroke::new(1.0, Color32::from_white_alpha(25)),
         );
+
+        let side_radius = radius * 0.62;
+        let left_center = pos2(center.x - radius * 2.35, center.y);
+        let right_center = pos2(center.x + radius * 2.35, center.y);
+        painter.circle_stroke(left_center, side_radius, Stroke::new(1.2, stroke));
+        painter.circle_stroke(
+            left_center,
+            side_radius * 0.6,
+            Stroke::new(1.0, stroke.gamma_multiply(0.65)),
+        );
+        painter.circle_stroke(right_center, side_radius, Stroke::new(1.2, stroke));
+        painter.circle_stroke(
+            right_center,
+            side_radius * 0.6,
+            Stroke::new(1.0, stroke.gamma_multiply(0.65)),
+        );
+        painter.circle_filled(
+            pos2(
+                right_center.x + side_radius * 0.45,
+                right_center.y + side_radius * 0.6,
+            ),
+            2.2,
+            Color32::from_rgb(96, 170, 194),
+        );
+
         painter.text(
-            pos2(center.x, center.y + radius + 22.0),
+            pos2(center.x, center.y - radius * 1.55),
             Align2::CENTER_CENTER,
-            "MONITOR DE VIDEO",
-            FontId::proportional(12.0),
+            "Importá un video para previsualizarlo",
+            FontId::proportional(10.0),
             TEXT_DIM,
         );
         painter.text(
-            pos2(center.x, center.y - radius - 26.0),
+            pos2(center.x, rect.bottom() - 18.0),
             Align2::CENTER_CENTER,
-            "Importá un video para previsualizarlo",
-            FontId::proportional(11.0),
-            TEXT_DIM.gamma_multiply(0.8),
+            "MONITOR DE VIDEO",
+            FontId::proportional(9.0),
+            TEXT_DIM,
         );
         painter.text(
             pos2(rect.left() + 10.0, rect.top() + 8.0),
             Align2::LEFT_TOP,
             "KLYNTONE",
-            FontId::proportional(10.0),
+            FontId::proportional(9.0),
             TEXT_DIM,
         );
     }

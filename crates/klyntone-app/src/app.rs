@@ -5,7 +5,10 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, RichText, Sense, Vec2};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, RichText, Sense, Stroke,
+    TextStyle, Vec2,
+};
 use klyntone_audio::{
     AudioEngine, ClipMix, EngineConfig, EngineHandle, InputConfig, InputEngine, InputHandle,
     MasterProcessor, MixSnapshot, TrackMix, list_input_devices, list_output_devices, render_block,
@@ -22,7 +25,7 @@ use klyntone_plugin::{
 };
 use klyntone_ui::{
     IconSet, PianoRoll, SampleEditor, TimelineAction, TimelineState, TimelineWidget, VideoMonitor,
-    VideoPanelPosition, apply_theme, icon_button, icon_button_framed, theme, zoom_slider,
+    VideoPanelPosition, apply_theme, icon_button, icon_button_active, theme, zoom_slider_sized,
 };
 
 use crate::master_fx::MasterPluginChain;
@@ -72,7 +75,6 @@ enum MenuAction {
     AddVideoTrack,
     ZoomFit,
     SetVideoPanel(VideoPanelPosition),
-    ToggleTestTone,
     Settings,
     About,
     Quit,
@@ -1747,59 +1749,93 @@ impl KlyntoneApp {
         }
     }
 
-    fn show_menu(&mut self, ui: &mut egui::Ui) {
+    fn show_top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let mut action = None;
+        let mut menu_action = None;
+        let mut transport_action = None;
+        let playing = self.is_playing();
+        let playhead = self.playhead_samples();
+        let sample_rate = self.history.project().sample_rate;
+        let mut bpm = self.history.project().tempo.bpm;
+        let mut zoom = self.timeline.pixels_per_second;
+        let mut snap = self.timeline.snap_enabled;
+        let mut test_tone = self.settings.test_tone;
+        let video_position = self.monitor.position;
         let can_undo = self.history.can_undo();
         let can_redo = self.history.can_redo();
-        egui::Panel::top("menu_bar")
-            .frame(Frame::NONE.fill(theme::BG_PANEL))
+        let has_recovery = self.recovery_available.is_some();
+        let peaks = self
+            .handle
+            .as_ref()
+            .map(EngineHandle::master_peak)
+            .unwrap_or((0.0, 0.0));
+
+        egui::Panel::top("top_bar")
+            .exact_size(42.0)
+            .frame(
+                Frame::NONE
+                    .fill(theme::BG_PANEL)
+                    .stroke(Stroke::new(1.0, theme::GRID_FAINT)),
+            )
             .show(ui, |ui| {
-                egui::MenuBar::new().ui(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
+                ui.style_mut()
+                    .text_styles
+                    .insert(TextStyle::Button, FontId::proportional(10.0));
+                ui.style_mut()
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(10.5));
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new("KLYNTONE")
+                            .size(10.5)
+                            .strong()
+                            .color(theme::TEXT),
+                    );
+                    ui.add_space(2.0);
                     ui.menu_button("Archivo", |ui| {
                         if ui.button("Nuevo proyecto").clicked() {
-                            action = Some(MenuAction::New);
+                            menu_action = Some(MenuAction::New);
                             ui.close();
                         }
                         if ui.button("Abrir…").clicked() {
-                            action = Some(MenuAction::Open);
+                            menu_action = Some(MenuAction::Open);
                             ui.close();
                         }
                         if ui.button("Guardar").clicked() {
-                            action = Some(MenuAction::Save);
+                            menu_action = Some(MenuAction::Save);
                             ui.close();
                         }
                         if ui.button("Guardar como…").clicked() {
-                            action = Some(MenuAction::SaveAs);
+                            menu_action = Some(MenuAction::SaveAs);
                             ui.close();
                         }
-                        if self.recovery_available.is_some()
-                            && ui.button("Recuperar autosave").clicked()
-                        {
-                            action = Some(MenuAction::RecoverAutosave);
+                        if has_recovery && ui.button("Recuperar autosave").clicked() {
+                            menu_action = Some(MenuAction::RecoverAutosave);
                             ui.close();
                         }
                         ui.separator();
                         if ui.button("Importar audio…").clicked() {
-                            action = Some(MenuAction::ImportAudio);
+                            menu_action = Some(MenuAction::ImportAudio);
                             ui.close();
                         }
                         if ui.button("Importar video…").clicked() {
-                            action = Some(MenuAction::ImportVideo);
+                            menu_action = Some(MenuAction::ImportVideo);
                             ui.close();
                         }
                         ui.separator();
                         if ui.button("Exportar audio…").clicked() {
-                            action = Some(MenuAction::ExportAudio);
+                            menu_action = Some(MenuAction::ExportAudio);
                             ui.close();
                         }
                         if ui.button("Exportar video…").clicked() {
-                            action = Some(MenuAction::ExportVideo);
+                            menu_action = Some(MenuAction::ExportVideo);
                             ui.close();
                         }
                         ui.separator();
                         if ui.button("Salir").clicked() {
-                            action = Some(MenuAction::Quit);
+                            menu_action = Some(MenuAction::Quit);
                             ui.close();
                         }
                     });
@@ -1808,91 +1844,210 @@ impl KlyntoneApp {
                             .add_enabled(can_undo, egui::Button::new("Deshacer"))
                             .clicked()
                         {
-                            action = Some(MenuAction::Undo);
+                            menu_action = Some(MenuAction::Undo);
                             ui.close();
                         }
                         if ui
                             .add_enabled(can_redo, egui::Button::new("Rehacer"))
                             .clicked()
                         {
-                            action = Some(MenuAction::Redo);
+                            menu_action = Some(MenuAction::Redo);
                             ui.close();
                         }
                         ui.separator();
                         if ui.button("Dividir en el playhead").clicked() {
-                            action = Some(MenuAction::SplitAtPlayhead);
+                            menu_action = Some(MenuAction::SplitAtPlayhead);
                             ui.close();
                         }
                         if ui.button("Eliminar clip").clicked() {
-                            action = Some(MenuAction::DeleteClip);
+                            menu_action = Some(MenuAction::DeleteClip);
                             ui.close();
                         }
                         ui.separator();
                         if ui.button("Editor de muestra…").clicked() {
-                            action = Some(MenuAction::SampleEditor);
+                            menu_action = Some(MenuAction::SampleEditor);
                             ui.close();
                         }
                     });
                     ui.menu_button("Pista", |ui| {
                         if ui.button("Añadir pista de audio").clicked() {
-                            action = Some(MenuAction::AddAudioTrack);
+                            menu_action = Some(MenuAction::AddAudioTrack);
                             ui.close();
                         }
                         if ui.button("Añadir pista de instrumento").clicked() {
-                            action = Some(MenuAction::AddInstrumentTrack);
+                            menu_action = Some(MenuAction::AddInstrumentTrack);
                             ui.close();
                         }
                         if ui.button("Añadir clip MIDI").clicked() {
-                            action = Some(MenuAction::AddMidiClip);
+                            menu_action = Some(MenuAction::AddMidiClip);
                             ui.close();
                         }
                         if ui.button("Añadir pista de video").clicked() {
-                            action = Some(MenuAction::AddVideoTrack);
+                            menu_action = Some(MenuAction::AddVideoTrack);
                             ui.close();
                         }
                     });
                     ui.menu_button("Ver", |ui| {
                         if ui.button("Ajustar zoom a la ventana").clicked() {
-                            action = Some(MenuAction::ZoomFit);
+                            menu_action = Some(MenuAction::ZoomFit);
                             ui.close();
                         }
                         ui.separator();
                         ui.label("Monitor de video");
                         for position in VideoPanelPosition::all() {
                             if ui
-                                .selectable_label(
-                                    self.monitor.position == position,
-                                    position.label(),
-                                )
+                                .selectable_label(video_position == position, position.label())
                                 .clicked()
                             {
-                                action = Some(MenuAction::SetVideoPanel(position));
+                                menu_action = Some(MenuAction::SetVideoPanel(position));
                                 ui.close();
                             }
                         }
                         ui.separator();
-                        if ui
-                            .checkbox(&mut self.settings.test_tone, "Tono de prueba 440 Hz")
-                            .changed()
-                        {
-                            action = Some(MenuAction::ToggleTestTone);
-                        }
+                        ui.checkbox(
+                            &mut test_tone,
+                            RichText::new("Tono de prueba 440 Hz").size(10.0),
+                        );
                         ui.separator();
                         if ui.button("Ajustes…").clicked() {
-                            action = Some(MenuAction::Settings);
+                            menu_action = Some(MenuAction::Settings);
                             ui.close();
                         }
                     });
                     ui.menu_button("Ayuda", |ui| {
                         if ui.button("Acerca de Klyntone").clicked() {
-                            action = Some(MenuAction::About);
+                            menu_action = Some(MenuAction::About);
                             ui.close();
                         }
                     });
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format_timecode(playhead, sample_rate))
+                            .monospace()
+                            .size(14.0)
+                            .color(theme::TEXT),
+                    );
+                    ui.add_space(2.0);
+                    ui.label(RichText::new("BPM").size(9.0).color(theme::TEXT_DIM));
+                    ui.add(
+                        egui::DragValue::new(&mut bpm)
+                            .speed(0.1)
+                            .range(20.0..=300.0),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{}/{}",
+                            self.history.project().tempo.time_sig_num,
+                            self.history.project().tempo.time_sig_den
+                        ))
+                        .size(9.0)
+                        .color(theme::TEXT_DIM),
+                    );
+                    ui.checkbox(&mut snap, RichText::new("Snap").size(9.0));
+                    zoom_slider_sized(ui, &mut zoom, 2.0, 2000.0, 92.0);
+                    ui.label(
+                        RichText::new(format!("{zoom:.0} px/s"))
+                            .size(8.5)
+                            .color(theme::TEXT_DIM),
+                    );
+                    let play_icon = if playing {
+                        &self.icons.pause
+                    } else {
+                        &self.icons.play
+                    };
+                    if icon_button_active(
+                        ui,
+                        play_icon,
+                        15.0,
+                        theme::TEXT,
+                        "Reproducir / pausar (Espacio)",
+                        playing,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        transport_action = Some(TransportAction::PlayPause);
+                    }
+                    if icon_button(
+                        ui,
+                        &self.icons.stop,
+                        15.0,
+                        theme::TEXT,
+                        "Detener y volver al inicio",
+                    )
+                    .clicked()
+                    {
+                        transport_action = Some(TransportAction::Stop);
+                    }
+                    if icon_button(
+                        ui,
+                        &self.icons.skip_start,
+                        15.0,
+                        theme::TEXT_DIM,
+                        "Ir al inicio",
+                    )
+                    .clicked()
+                    {
+                        transport_action = Some(TransportAction::Home);
+                    }
+                    if icon_button_active(
+                        ui,
+                        &self.icons.record,
+                        15.0,
+                        Color32::from_rgb(235, 105, 105),
+                        if self.recording {
+                            "Detener grabación"
+                        } else {
+                            "Grabar en la pista armada o seleccionada"
+                        },
+                        self.recording,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        transport_action = Some(TransportAction::ToggleRecord);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        Self::paint_master_meter(ui, peaks);
+                    });
                 });
             });
-        if let Some(action) = action {
+
+        if bpm != self.history.project().tempo.bpm {
+            let _ = self.history.edit("Cambiar tempo", |project| {
+                project.tempo.bpm = bpm;
+                Ok(())
+            });
+        }
+        if snap != self.timeline.snap_enabled {
+            self.timeline.snap_enabled = snap;
+        }
+        if zoom != self.timeline.pixels_per_second {
+            self.timeline.pixels_per_second = zoom;
+            self.settings.timeline_zoom = zoom;
+        }
+        if test_tone != self.settings.test_tone {
+            self.settings.test_tone = test_tone;
+            if let Some(handle) = &self.handle {
+                handle.set_test_tone(test_tone);
+            }
+            self.settings.save();
+        }
+        if let Some(action) = menu_action {
             self.handle_menu_action(&ctx, action);
+        }
+        if let Some(action) = transport_action {
+            match action {
+                TransportAction::PlayPause => self.toggle_play(),
+                TransportAction::Stop => self.stop(),
+                TransportAction::Home => {
+                    if let Some(handle) = &self.handle {
+                        handle.seek_samples(0);
+                    }
+                    self.timeline.scroll_seconds = 0.0;
+                }
+                TransportAction::ToggleRecord => self.toggle_record(),
+            }
         }
     }
 
@@ -1944,192 +2099,38 @@ impl KlyntoneApp {
                 self.settings.video_panel = position;
                 self.settings.save();
             }
-            MenuAction::ToggleTestTone => {
-                if let Some(handle) = &self.handle {
-                    handle.set_test_tone(self.settings.test_tone);
-                }
-                self.settings.save();
-            }
             MenuAction::Settings => self.show_settings = true,
             MenuAction::About => self.show_about = true,
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
 
-    fn show_transport(&mut self, ui: &mut egui::Ui) {
-        let mut action = None;
-        let playing = self.is_playing();
-        let playhead = self.playhead_samples();
-        let sample_rate = self.history.project().sample_rate;
-        let mut bpm = self.history.project().tempo.bpm;
-        let mut zoom = self.timeline.pixels_per_second;
-        let mut snap = self.timeline.snap_enabled;
-        let peaks = self
-            .handle
-            .as_ref()
-            .map(EngineHandle::master_peak)
-            .unwrap_or((0.0, 0.0));
-
-        egui::Panel::top("transport")
-            .exact_size(50.0)
-            .frame(Frame::NONE.fill(theme::BG_RAISED))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.add_space(8.0);
-                    let play_icon = if playing {
-                        &self.icons.pause
-                    } else {
-                        &self.icons.play
-                    };
-                    if icon_button_framed(
-                        ui,
-                        play_icon,
-                        18.0,
-                        theme::TEXT,
-                        "Reproducir / pausar (Espacio)",
-                        playing,
-                        theme::ACCENT,
-                    )
-                    .clicked()
-                    {
-                        action = Some(TransportAction::PlayPause);
-                    }
-                    if icon_button_framed(
-                        ui,
-                        &self.icons.stop,
-                        18.0,
-                        theme::TEXT,
-                        "Detener y volver al inicio",
-                        false,
-                        theme::ACCENT,
-                    )
-                    .clicked()
-                    {
-                        action = Some(TransportAction::Stop);
-                    }
-                    if icon_button_framed(
-                        ui,
-                        &self.icons.skip_start,
-                        18.0,
-                        theme::TEXT_DIM,
-                        "Ir al inicio",
-                        false,
-                        theme::ACCENT,
-                    )
-                    .clicked()
-                    {
-                        action = Some(TransportAction::Home);
-                    }
-                    if icon_button_framed(
-                        ui,
-                        &self.icons.record,
-                        18.0,
-                        Color32::from_rgb(235, 105, 105),
-                        if self.recording {
-                            "Detener grabación"
-                        } else {
-                            "Grabar en la pista armada o seleccionada"
-                        },
-                        self.recording,
-                        Color32::from_rgb(210, 84, 84),
-                    )
-                    .clicked()
-                    {
-                        action = Some(TransportAction::ToggleRecord);
-                    }
-                    ui.separator();
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(format_timecode(playhead, sample_rate))
-                            .monospace()
-                            .size(18.0)
-                            .color(theme::TEXT),
-                    );
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("BPM").small().color(theme::TEXT_DIM));
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut bpm)
-                                .speed(0.1)
-                                .range(20.0..=300.0),
-                        )
-                        .changed()
-                    {
-                        let _ = self.history.edit("Cambiar tempo", |project| {
-                            project.tempo.bpm = bpm;
-                            Ok(())
-                        });
-                    }
-                    ui.label(
-                        RichText::new(format!(
-                            "{}/{}",
-                            self.history.project().tempo.time_sig_num,
-                            self.history.project().tempo.time_sig_den
-                        ))
-                        .small()
-                        .color(theme::TEXT_DIM),
-                    );
-                    ui.separator();
-                    if ui.checkbox(&mut snap, "Snap").changed() {
-                        self.timeline.snap_enabled = snap;
-                    }
-                    ui.label(RichText::new("Zoom").small().color(theme::TEXT_DIM));
-                    if zoom_slider(ui, &mut zoom, 2.0, 2000.0).changed() {
-                        self.timeline.pixels_per_second = zoom;
-                        self.settings.timeline_zoom = zoom;
-                    }
-                    ui.label(
-                        RichText::new(format!("{zoom:.0} px/s"))
-                            .small()
-                            .color(theme::TEXT_DIM),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        Self::paint_master_meter(ui, peaks);
-                    });
-                });
-            });
-        if let Some(action) = action {
-            match action {
-                TransportAction::PlayPause => self.toggle_play(),
-                TransportAction::Stop => self.stop(),
-                TransportAction::Home => {
-                    if let Some(handle) = &self.handle {
-                        handle.seek_samples(0);
-                    }
-                    self.timeline.scroll_seconds = 0.0;
-                }
-                TransportAction::ToggleRecord => self.toggle_record(),
-            }
-        }
-    }
-
     fn paint_master_meter(ui: &mut egui::Ui, peaks: (f32, f32)) {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(120.0, 24.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(96.0, 18.0), Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::same(4), theme::BG_DARKEST);
-        for (index, peak) in [peaks.0, peaks.1].into_iter().enumerate() {
-            let y = rect.top() + 4.0 + index as f32 * 9.0;
-            let bar =
-                egui::Rect::from_min_size(egui::pos2(rect.left() + 4.0, y), Vec2::new(112.0, 6.0));
-            painter.rect_filled(bar, CornerRadius::same(2), theme::BG_PANEL);
-            let db = 20.0 * peak.max(1e-6).log10();
-            let amount = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-            let filled =
-                egui::Rect::from_min_size(bar.min, Vec2::new(bar.width() * amount, bar.height()));
-            let color = if db > -6.0 {
-                Color32::from_rgb(220, 90, 80)
-            } else if db > -18.0 {
-                Color32::from_rgb(220, 180, 80)
-            } else {
-                Color32::from_rgb(90, 190, 130)
-            };
-            painter.rect_filled(filled, CornerRadius::same(2), color);
-        }
+        let db = 20.0 * peaks.0.max(peaks.1).max(1e-6).log10();
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 4.0, rect.center().y - 2.0),
+            Vec2::new(54.0, 4.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(2), theme::BG_PANEL);
+        let amount = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+        let filled =
+            egui::Rect::from_min_size(bar.min, Vec2::new(bar.width() * amount, bar.height()));
+        let color = if db > -6.0 {
+            Color32::from_rgb(220, 90, 80)
+        } else if db > -18.0 {
+            Color32::from_rgb(220, 180, 80)
+        } else {
+            Color32::from_rgb(90, 190, 130)
+        };
+        painter.rect_filled(filled, CornerRadius::same(2), color);
         painter.text(
-            egui::pos2(rect.right() - 6.0, rect.center().y),
+            egui::pos2(rect.right() - 3.0, rect.center().y),
             Align2::RIGHT_CENTER,
-            format!("{:.0} dB", 20.0 * peaks.0.max(peaks.1).max(1e-6).log10()),
-            FontId::monospace(9.0),
+            format!("{db:.0} dB"),
+            FontId::monospace(8.5),
             theme::TEXT_DIM,
         );
     }
@@ -2180,8 +2181,8 @@ impl KlyntoneApp {
     fn show_inspector(&mut self, ui: &mut egui::Ui) {
         egui::Panel::right("inspector")
             .resizable(true)
-            .default_size(300.0)
-            .min_size(220.0)
+            .default_size(190.0)
+            .min_size(150.0)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -3214,7 +3215,7 @@ impl KlyntoneApp {
 
     fn show_status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status_bar")
-            .exact_size(22.0)
+            .exact_size(20.0)
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -3544,8 +3545,7 @@ impl eframe::App for KlyntoneApp {
         self.handle_shortcuts(&ctx);
         self.update_video_frame(&ctx);
 
-        self.show_menu(ui);
-        self.show_transport(ui);
+        self.show_top_bar(ui);
         self.show_status_bar(ui);
         self.show_video_panel(ui);
         self.show_inspector(ui);

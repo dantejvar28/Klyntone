@@ -18,4 +18,4 @@ pub use sample_editor::SampleEditor;
 pub use theme::apply_theme;
 pub use timeline::{TimelineAction, TimelineState, TimelineWidget};
 pub use video_monitor::{VideoMonitor, VideoPanelPosition};
-pub use zoom::zoom_slider;
+pub use zoom::{zoom_slider, zoom_slider_sized};

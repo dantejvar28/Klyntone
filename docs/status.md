@@ -47,6 +47,10 @@ herramientas de restauración están operativos.
 - Iconos vectoriales de transporte y pistas (SVG + PNG 96×96) generados con
   Inkscape/MCP; reemplazan los glifos de texto. Evidencia:
   `docs/screenshots/icons.png`.
+- Rediseño visual inspirado en la referencia de `examples/`: barra superior única
+  (menú + transporte + tiempo + BPM + zoom + medidor), tema más oscuro y compacto,
+  cabeceras de pista de 145 px con pan, inspector de 190 px y monitor con fondo
+  de cuadros y círculos. Evidencia: `docs/screenshots/ui-modern.png`.
 - Rail de zoom con base visible, topes y etiquetas 2/2k, handle arrastrable y
   doble click para volver a 80 px/s.
 - Botones de transporte con base, hover, estado presionado, estado activo y

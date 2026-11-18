@@ -8,9 +8,14 @@ use crate::theme::{ACCENT, BG_DARKEST, GRID, TEXT, TEXT_DIM};
 /// Horizontal logarithmic zoom control with a visible rail, end stops and a
 /// draggable handle. Double-click resets to 80 px/s.
 pub fn zoom_slider(ui: &mut Ui, value: &mut f32, min: f32, max: f32) -> Response {
+    zoom_slider_sized(ui, value, min, max, 150.0)
+}
+
+/// Compact variant for the top bar.
+pub fn zoom_slider_sized(ui: &mut Ui, value: &mut f32, min: f32, max: f32, width: f32) -> Response {
     let min = min.max(0.001);
     let max = max.max(min * 1.001);
-    let desired = vec2(150.0, 24.0);
+    let desired = vec2(width, 24.0);
     let (rect, mut response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
     let painter = ui.painter();
     let track = Rect::from_center_size(

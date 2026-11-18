@@ -17,8 +17,8 @@ use crate::theme::{
     GRID_FAINT, PLAYHEAD, TEXT, TEXT_DIM,
 };
 
-const RULER_HEIGHT: f32 = 30.0;
-const HEADER_WIDTH: f32 = 220.0;
+const RULER_HEIGHT: f32 = 24.0;
+const HEADER_WIDTH: f32 = 145.0;
 const SCROLLBAR_HEIGHT: f32 = 14.0;
 const CLIP_EDGE_GRAB: f32 = 6.0;
 const MIN_PIXELS_PER_SECOND: f32 = 2.0;
@@ -776,7 +776,7 @@ impl<'a> TimelineWidget<'a> {
             0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0,
             60.0, 120.0, 300.0, 600.0,
         ];
-        let min_label_px = 90.0;
+        let min_label_px = 70.0;
         let interval = intervals
             .iter()
             .copied()
@@ -800,7 +800,7 @@ impl<'a> TimelineWidget<'a> {
                     pos2(x + 4.0, ruler_rect.top() + 4.0),
                     Align2::LEFT_TOP,
                     format_ruler((t * sample_rate as f64) as i64, sample_rate, interval < 1.0),
-                    FontId::monospace(10.0),
+                    FontId::monospace(9.0),
                     TEXT_DIM,
                 );
                 // Faint grid line through the lanes.
@@ -859,26 +859,58 @@ impl<'a> TimelineWidget<'a> {
                 CornerRadius::ZERO,
                 Color32::from_rgb(track.color[0], track.color[1], track.color[2]),
             );
-            painter.text(
-                pos2(clipped_header.left() + 12.0, clipped_header.top() + 8.0),
-                Align2::LEFT_TOP,
+            let name_clip = Rect::from_min_max(
+                pos2(clipped_header.left() + 8.0, clipped_header.top()),
+                pos2(clipped_header.right() - 64.0, clipped_header.bottom()),
+            );
+            let name_font = FontId::proportional(11.0);
+            let name = ellipsize(
+                painter,
                 &track.name,
-                FontId::proportional(13.0),
+                name_font.clone(),
+                (name_clip.width() - 2.0).max(10.0),
+            );
+            painter.with_clip_rect(name_clip).text(
+                pos2(clipped_header.left() + 10.0, clipped_header.top() + 5.0),
+                Align2::LEFT_TOP,
+                name,
+                name_font,
                 TEXT,
             );
             painter.text(
-                pos2(clipped_header.left() + 12.0, clipped_header.top() + 24.0),
+                pos2(clipped_header.left() + 10.0, clipped_header.top() + 19.0),
                 Align2::LEFT_TOP,
-                format!(
-                    "{}  ·  {:.1} dB{}",
-                    track.kind.label(),
-                    track.gain_db,
-                    if track.muted { "  ·  mute" } else { "" }
-                ),
-                FontId::proportional(10.0),
+                format!("{}  ·  {:.1} dB", track.kind.label(), track.gain_db),
+                FontId::proportional(9.0),
                 TEXT_DIM,
             );
             self.paint_header_badges(painter, clipped_header, track);
+            // Compact pan indicator, matching the reference layout.
+            let pan_y = clipped_header.bottom() - 12.0;
+            let pan_left = clipped_header.left() + 24.0;
+            let pan_right = clipped_header.right() - 10.0;
+            if pan_right > pan_left {
+                painter.line_segment(
+                    [pos2(pan_left, pan_y), pos2(pan_right, pan_y)],
+                    Stroke::new(1.0, GRID_FAINT),
+                );
+                let pan_x =
+                    pan_left + (pan_right - pan_left) * (track.pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
+                painter.circle_filled(pos2(pan_x, pan_y), 2.0, TEXT_DIM);
+                painter.text(
+                    pos2(clipped_header.left() + 10.0, pan_y),
+                    Align2::LEFT_CENTER,
+                    if track.pan.abs() < 0.01 {
+                        "C".to_string()
+                    } else if track.pan < 0.0 {
+                        format!("L{:.0}", (-track.pan * 100.0))
+                    } else {
+                        format!("R{:.0}", track.pan * 100.0)
+                    },
+                    FontId::monospace(8.0),
+                    TEXT_DIM,
+                );
+            }
         }
         if clipped_lane.is_positive() {
             painter.rect_filled(clipped_lane, CornerRadius::ZERO, lane_color);
@@ -927,7 +959,7 @@ impl<'a> TimelineWidget<'a> {
             paint_icon(
                 painter,
                 icon,
-                Rect::from_center_size(rect.center(), vec2(12.5, 12.5)),
+                Rect::from_center_size(rect.center(), vec2(10.0, 10.0)),
                 if *is_active { Color32::BLACK } else { TEXT_DIM },
             );
         }
@@ -1065,7 +1097,7 @@ impl<'a> TimelineWidget<'a> {
             pos2(clip_rect.left() + 5.0, clip_rect.top() + 3.0),
             Align2::LEFT_TOP,
             &clip.name,
-            FontId::proportional(10.0),
+            FontId::proportional(9.0),
             Color32::from_rgb(240, 245, 252),
         );
 
@@ -1231,6 +1263,34 @@ impl<'a> TimelineWidget<'a> {
         }
         (clip.start, clip.offset, clip.duration)
     }
+}
+
+fn ellipsize(painter: &egui::Painter, text: &str, font: FontId, max_width: f32) -> String {
+    if painter
+        .layout_no_wrap(text.to_owned(), font.clone(), TEXT)
+        .size()
+        .x
+        <= max_width
+    {
+        return text.to_owned();
+    }
+    let mut result = String::new();
+    for character in text.chars() {
+        let mut candidate = result.clone();
+        candidate.push(character);
+        candidate.push('…');
+        if painter
+            .layout_no_wrap(candidate, font.clone(), TEXT)
+            .size()
+            .x
+            > max_width
+        {
+            break;
+        }
+        result.push(character);
+    }
+    result.push('…');
+    result
 }
 
 fn header_badge_rect(header_rect: Rect, index: usize) -> (HeaderBadge, Rect) {
