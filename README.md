@@ -21,8 +21,9 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
 - **UI compacta**: fila de menú superior (`Archivo/Editar/Pista/Ver/Ayuda`) y
   barra de controles con fondo degradado, logo degradado, volumen master con
   píldora degradada y medidor; tema oscuro y paneles ajustables.
-- **Timeline multipista**: zoom con rail visible y topes, scroll, ruler, playhead,
-  snap, selección, mover, recortar, dividir, fades, undo/redo.
+- **Timeline multipista**: zoom con Ctrl+scroll anclado al puntero, rail visible
+  y topes, scroll, ruler, playhead, snap, selección, mover, recortar, dividir,
+  fades, undo/redo.
 - **Audio**: import WAV/FLAC/MP3/OGG/M4A, reproducción multipista, mezclador,
   medidores, export WAV.
 - **Grabación**: 1–2 entradas, monitoreo por software, WAV 32-bit float,

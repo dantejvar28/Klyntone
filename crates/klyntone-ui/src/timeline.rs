@@ -11,6 +11,7 @@ use klyntone_core::{
 };
 use klyntone_media::PeakPyramid;
 
+use crate::gradient::paint_vertical_gradient;
 use crate::icons::{IconSet, paint_icon};
 use crate::theme::{
     ACCENT, ACCENT_WARM, BG_DARKEST, BG_PANEL, BG_RAISED, BG_RULER, BG_TRACK, BG_TRACK_ALT, GRID,
@@ -18,7 +19,7 @@ use crate::theme::{
 };
 
 const RULER_HEIGHT: f32 = 24.0;
-const HEADER_WIDTH: f32 = 145.0;
+const HEADER_WIDTH: f32 = 160.0;
 const SCROLLBAR_HEIGHT: f32 = 14.0;
 const CLIP_EDGE_GRAB: f32 = 6.0;
 const MIN_PIXELS_PER_SECOND: f32 = 2.0;
@@ -369,7 +370,7 @@ impl<'a> TimelineWidget<'a> {
                 lanes_rect.center(),
                 Align2::CENTER_CENTER,
                 "Importá audio o video para comenzar",
-                FontId::proportional(15.0),
+                FontId::proportional(16.0),
                 TEXT_DIM,
             );
         }
@@ -389,7 +390,7 @@ impl<'a> TimelineWidget<'a> {
                 self.state.pixels_per_second.round() as i64,
                 self.project.tracks.len()
             ),
-            FontId::proportional(10.0),
+            FontId::proportional(11.0),
             TEXT_DIM,
         );
         if self.recording {
@@ -426,12 +427,14 @@ impl<'a> TimelineWidget<'a> {
         actions: &mut Vec<TimelineAction>,
     ) {
         if response.hovered() {
-            let (scroll, modifiers) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
+            let (scroll, modifiers, zoom_delta) =
+                ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
             if modifiers.ctrl || modifiers.command {
-                if let Some(pointer) = response.hover_pos() {
+                if (zoom_delta - 1.0).abs() > f32::EPSILON
+                    && let Some(pointer) = response.hover_pos()
+                {
                     let anchor = x_to_time(pointer.x.clamp(lanes_rect.left(), lanes_rect.right()));
-                    let factor = (scroll.y * 0.0025).exp();
-                    self.state.zoom_at(factor, anchor);
+                    self.state.zoom_at(zoom_delta, anchor);
                 }
             } else if modifiers.shift || scroll.x.abs() > 0.0 {
                 let delta = if scroll.x.abs() > 0.0 {
@@ -800,7 +803,7 @@ impl<'a> TimelineWidget<'a> {
                     pos2(x + 4.0, ruler_rect.top() + 4.0),
                     Align2::LEFT_TOP,
                     format_ruler((t * sample_rate as f64) as i64, sample_rate, interval < 1.0),
-                    FontId::monospace(9.0),
+                    FontId::monospace(10.0),
                     TEXT_DIM,
                 );
                 // Faint grid line through the lanes.
@@ -825,7 +828,7 @@ impl<'a> TimelineWidget<'a> {
                     pos2(ruler_rect.right() - 8.0, ruler_rect.top() + 4.0),
                     Align2::RIGHT_TOP,
                     format_timecode((hover_seconds * sample_rate as f64) as i64, sample_rate),
-                    FontId::monospace(10.0),
+                    FontId::monospace(11.0),
                     ACCENT,
                 );
             }
@@ -853,20 +856,28 @@ impl<'a> TimelineWidget<'a> {
         let clipped_header = header_rect.intersect(body_rect);
         let clipped_lane = lane_rect.intersect(lanes_rect);
         if clipped_header.is_positive() {
-            painter.rect_filled(clipped_header, CornerRadius::ZERO, BG_RAISED);
-            painter.rect_filled(
-                Rect::from_min_max(
-                    pos2(clipped_header.left(), clipped_header.top()),
-                    pos2(clipped_header.left() + 4.0, clipped_header.bottom()),
-                ),
-                CornerRadius::ZERO,
-                Color32::from_rgb(track.color[0], track.color[1], track.color[2]),
+            let accent = Color32::from_rgb(track.color[0], track.color[1], track.color[2]);
+            let header_top = BG_RAISED.lerp_to_gamma(accent, 0.20);
+            let header_bottom = BG_DARKEST.lerp_to_gamma(accent, 0.05);
+            paint_vertical_gradient(painter, clipped_header, header_top, header_bottom);
+            painter.line_segment(
+                [clipped_header.left_top(), clipped_header.right_top()],
+                Stroke::new(1.0, Color32::from_white_alpha(10)),
             );
+            painter.line_segment(
+                [clipped_header.left_bottom(), clipped_header.right_bottom()],
+                Stroke::new(1.0, GRID_FAINT),
+            );
+            let accent_bar = Rect::from_min_max(
+                pos2(clipped_header.left(), clipped_header.top()),
+                pos2(clipped_header.left() + 4.0, clipped_header.bottom()),
+            );
+            paint_vertical_gradient(painter, accent_bar, accent, accent.gamma_multiply(0.42));
             let name_clip = Rect::from_min_max(
                 pos2(clipped_header.left() + 8.0, clipped_header.top()),
-                pos2(clipped_header.right() - 64.0, clipped_header.bottom()),
+                pos2(clipped_header.right() - 78.0, clipped_header.bottom()),
             );
-            let name_font = FontId::proportional(11.0);
+            let name_font = FontId::proportional(12.5);
             let name = ellipsize(
                 painter,
                 &track.name,
@@ -874,23 +885,30 @@ impl<'a> TimelineWidget<'a> {
                 (name_clip.width() - 2.0).max(10.0),
             );
             painter.with_clip_rect(name_clip).text(
-                pos2(clipped_header.left() + 10.0, clipped_header.top() + 5.0),
+                pos2(clipped_header.left() + 11.0, clipped_header.top() + 4.0),
                 Align2::LEFT_TOP,
                 name,
                 name_font,
                 TEXT,
             );
-            painter.text(
-                pos2(clipped_header.left() + 10.0, clipped_header.top() + 19.0),
+            let meta_font = FontId::proportional(10.0);
+            let meta = ellipsize(
+                painter,
+                &format!("{}  ·  {:.1} dB", track.kind.label(), track.gain_db),
+                meta_font.clone(),
+                (name_clip.width() - 2.0).max(10.0),
+            );
+            painter.with_clip_rect(name_clip).text(
+                pos2(clipped_header.left() + 11.0, clipped_header.top() + 21.0),
                 Align2::LEFT_TOP,
-                format!("{}  ·  {:.1} dB", track.kind.label(), track.gain_db),
-                FontId::proportional(9.0),
+                meta,
+                meta_font,
                 TEXT_DIM,
             );
             self.paint_header_badges(painter, clipped_header, track);
             // Compact pan indicator, matching the reference layout.
-            let pan_y = clipped_header.bottom() - 12.0;
-            let pan_left = clipped_header.left() + 24.0;
+            let pan_y = clipped_header.bottom() - 11.0;
+            let pan_left = clipped_header.left() + 26.0;
             let pan_right = clipped_header.right() - 10.0;
             if pan_right > pan_left {
                 painter.line_segment(
@@ -899,9 +917,9 @@ impl<'a> TimelineWidget<'a> {
                 );
                 let pan_x =
                     pan_left + (pan_right - pan_left) * (track.pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
-                painter.circle_filled(pos2(pan_x, pan_y), 2.0, TEXT_DIM);
+                painter.circle_filled(pos2(pan_x, pan_y), 2.3, TEXT_DIM);
                 painter.text(
-                    pos2(clipped_header.left() + 10.0, pan_y),
+                    pos2(clipped_header.left() + 11.0, pan_y),
                     Align2::LEFT_CENTER,
                     if track.pan.abs() < 0.01 {
                         "C".to_string()
@@ -910,7 +928,7 @@ impl<'a> TimelineWidget<'a> {
                     } else {
                         format!("R{:.0}", track.pan * 100.0)
                     },
-                    FontId::monospace(8.0),
+                    FontId::monospace(10.0),
                     TEXT_DIM,
                 );
             }
@@ -962,7 +980,7 @@ impl<'a> TimelineWidget<'a> {
             paint_icon(
                 painter,
                 icon,
-                Rect::from_center_size(rect.center(), vec2(10.0, 10.0)),
+                Rect::from_center_size(rect.center(), vec2(12.0, 12.0)),
                 if *is_active { Color32::BLACK } else { TEXT_DIM },
             );
         }
@@ -1017,7 +1035,7 @@ impl<'a> TimelineWidget<'a> {
             pos2(clip_rect.left() + 5.0, clip_rect.top() + 3.0),
             Align2::LEFT_TOP,
             &clip.name,
-            FontId::proportional(10.0),
+            FontId::proportional(10.5),
             Color32::from_rgb(245, 236, 210),
         );
 
@@ -1100,7 +1118,7 @@ impl<'a> TimelineWidget<'a> {
             pos2(clip_rect.left() + 5.0, clip_rect.top() + 3.0),
             Align2::LEFT_TOP,
             &clip.name,
-            FontId::proportional(9.0),
+            FontId::proportional(10.5),
             Color32::from_rgb(240, 245, 252),
         );
 
@@ -1194,7 +1212,7 @@ impl<'a> TimelineWidget<'a> {
             area.center(),
             Align2::CENTER_CENTER,
             "VIDEO",
-            FontId::proportional(10.0),
+            FontId::proportional(11.0),
             Color32::from_white_alpha(120),
         );
     }
@@ -1302,10 +1320,10 @@ fn header_badge_rect(header_rect: Rect, index: usize) -> (HeaderBadge, Rect) {
         1 => HeaderBadge::Solo,
         _ => HeaderBadge::Arm,
     };
-    let x = header_rect.right() - 10.0 - (2 - index) as f32 * 22.0;
+    let x = header_rect.right() - 8.0 - (2 - index) as f32 * 23.0;
     (
         badge,
-        Rect::from_min_size(pos2(x - 18.0, header_rect.top() + 8.0), vec2(18.0, 16.0)),
+        Rect::from_min_size(pos2(x - 20.0, header_rect.top() + 6.0), vec2(20.0, 18.0)),
     )
 }
 
@@ -1321,5 +1339,39 @@ fn shade(color: [u8; 3], factor: f32) -> Color32 {
 impl TimelineState {
     pub fn new() -> Self {
         Self::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_at_keeps_anchor_time_stable() {
+        let mut state = TimelineState {
+            pixels_per_second: 100.0,
+            scroll_seconds: 5.0,
+            ..Default::default()
+        };
+        let anchor = 8.0;
+        let before = (anchor - state.scroll_seconds) * state.pixels_per_second as f64;
+
+        state.zoom_at(2.0, anchor);
+
+        let after = (anchor - state.scroll_seconds) * state.pixels_per_second as f64;
+        assert!((state.pixels_per_second - 200.0).abs() < f32::EPSILON);
+        assert!((before - after).abs() < 0.01);
+    }
+
+    #[test]
+    fn zoom_at_clamps_to_supported_range() {
+        let mut state = TimelineState {
+            pixels_per_second: 80.0,
+            ..Default::default()
+        };
+        state.zoom_at(1_000.0, 0.0);
+        assert_eq!(state.pixels_per_second, MAX_PIXELS_PER_SECOND);
+        state.zoom_at(0.000_001, 0.0);
+        assert_eq!(state.pixels_per_second, MIN_PIXELS_PER_SECOND);
     }
 }

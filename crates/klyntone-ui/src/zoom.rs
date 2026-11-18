@@ -56,7 +56,7 @@ pub fn zoom_slider_sized(ui: &mut Ui, value: &mut f32, min: f32, max: f32, width
         pos2(track.left() + 2.0, rect.bottom() - 1.0),
         Align2::LEFT_BOTTOM,
         format!("{min:.0}"),
-        FontId::monospace(7.0),
+        FontId::monospace(8.0),
         TEXT_DIM,
     );
     painter.text(
@@ -67,7 +67,7 @@ pub fn zoom_slider_sized(ui: &mut Ui, value: &mut f32, min: f32, max: f32, width
         } else {
             format!("{max:.0}")
         },
-        FontId::monospace(7.0),
+        FontId::monospace(8.0),
         TEXT_DIM,
     );
     // Handle.

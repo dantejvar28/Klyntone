@@ -152,15 +152,15 @@ pub fn master_volume(
     peaks: (f32, f32),
     speaker: &TextureHandle,
 ) -> Response {
-    let desired = vec2(172.0, 24.0);
+    let desired = vec2(190.0, 26.0);
     let (rect, mut response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
     let painter = ui.painter().with_clip_rect(ui.clip_rect());
 
     let icon_rect =
-        Rect::from_center_size(pos2(rect.left() + 7.0, rect.center().y), vec2(13.0, 13.0));
+        Rect::from_center_size(pos2(rect.left() + 8.0, rect.center().y), vec2(14.0, 14.0));
     let pill = Rect::from_min_size(
-        pos2(rect.left() + 19.0, rect.center().y - 5.5),
-        vec2(100.0, 11.0),
+        pos2(rect.left() + 22.0, rect.center().y - 6.0),
+        vec2(108.0, 12.0),
     );
     let value_rect = Rect::from_min_max(
         pos2(pill.right() + 6.0, rect.top()),
@@ -186,7 +186,7 @@ pub fn master_volume(
     let amount = ((gain - MIN_GAIN_DB) / (MAX_GAIN_DB - MIN_GAIN_DB)).clamp(0.0, 1.0);
 
     // Tiny peak meter above the pill.
-    let meter = Rect::from_min_size(pos2(pill.left(), rect.top() + 3.0), vec2(pill.width(), 2.0));
+    let meter = Rect::from_min_size(pos2(pill.left(), rect.top() + 4.0), vec2(pill.width(), 2.0));
     painter.rect_filled(meter, CornerRadius::same(1), Color32::from_rgb(41, 58, 70));
     let peak = peaks.0.max(peaks.1).max(1e-6);
     let peak_db = 20.0 * peak.log10();
@@ -234,12 +234,12 @@ pub fn master_volume(
     let handle_x = pill.left() + pill.width() * amount;
     painter.circle_filled(
         pos2(handle_x, pill.center().y),
-        4.2,
+        4.5,
         Color32::from_black_alpha(90),
     );
     painter.circle_filled(
         pos2(handle_x, pill.center().y),
-        3.4,
+        3.7,
         Color32::from_rgb(234, 250, 255),
     );
 
@@ -247,7 +247,7 @@ pub fn master_volume(
         value_rect.center(),
         egui::Align2::CENTER_CENTER,
         format!("{gain:+.1} dB"),
-        egui::FontId::monospace(9.0),
+        egui::FontId::monospace(10.0),
         Color32::from_rgb(164, 213, 226),
     );
 

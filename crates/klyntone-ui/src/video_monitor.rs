@@ -113,7 +113,7 @@ impl VideoMonitor {
             bar.center(),
             Align2::CENTER_CENTER,
             timecode,
-            FontId::monospace(12.0),
+            FontId::monospace(13.0),
             TEXT,
         );
 
@@ -126,7 +126,7 @@ impl VideoMonitor {
                 pos2(rect.right() - 8.0, rect.top() + 8.0),
                 Align2::RIGHT_TOP,
                 format!("{width}×{height}"),
-                FontId::monospace(10.0),
+                FontId::monospace(11.0),
                 Color32::from_white_alpha(170),
             );
         }
@@ -212,21 +212,21 @@ impl VideoMonitor {
             pos2(center.x, center.y - radius * 1.55),
             Align2::CENTER_CENTER,
             "Importá un video para previsualizarlo",
-            FontId::proportional(10.0),
+            FontId::proportional(11.0),
             TEXT_DIM,
         );
         painter.text(
             pos2(center.x, rect.bottom() - 18.0),
             Align2::CENTER_CENTER,
             "MONITOR DE VIDEO",
-            FontId::proportional(9.0),
+            FontId::proportional(10.0),
             TEXT_DIM,
         );
         painter.text(
             pos2(rect.left() + 10.0, rect.top() + 8.0),
             Align2::LEFT_TOP,
             "KLYNTONE",
-            FontId::proportional(9.0),
+            FontId::proportional(10.0),
             TEXT_DIM,
         );
     }

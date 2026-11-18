@@ -950,14 +950,14 @@ impl SampleEditor {
             pos2(rect.left() + 8.0, rect.bottom() - 6.0),
             Align2::LEFT_BOTTOM,
             info,
-            FontId::monospace(9.0),
+            FontId::monospace(10.0),
             TEXT_DIM,
         );
         painter.text(
             pos2(rect.right() - 8.0, rect.top() + 6.0),
             Align2::RIGHT_TOP,
             format!("zoom {:.2}×", self.pixels_per_frame),
-            FontId::monospace(9.0),
+            FontId::monospace(10.0),
             TEXT_DIM,
         );
 

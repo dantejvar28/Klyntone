@@ -1757,10 +1757,10 @@ impl KlyntoneApp {
         let has_recovery = self.recovery_available.is_some();
         let video_position = self.monitor.position;
         let mut test_tone = self.settings.test_tone;
-        let check = |text: &str| RichText::new(text).size(10.0).color(theme::TEXT_DIM);
+        let check = |text: &str| RichText::new(text).size(11.0).color(theme::TEXT_DIM);
 
         egui::Panel::top("menu_bar")
-            .exact_size(20.0)
+            .exact_size(22.0)
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 let rect = ui.max_rect();
@@ -1778,10 +1778,10 @@ impl KlyntoneApp {
                 ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Button, FontId::proportional(11.0));
+                    .insert(TextStyle::Button, FontId::proportional(12.0));
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Body, FontId::proportional(11.0));
+                    .insert(TextStyle::Body, FontId::proportional(12.0));
                 ui.horizontal_centered(|ui| {
                     ui.add_space(4.0);
                     egui::MenuBar::new().ui(ui, |ui| {
@@ -1897,7 +1897,7 @@ impl KlyntoneApp {
                             ui.separator();
                             ui.checkbox(
                                 &mut test_tone,
-                                RichText::new("Tono de prueba 440 Hz").size(11.0),
+                                RichText::new("Tono de prueba 440 Hz").size(12.0),
                             );
                             ui.separator();
                             if ui.button("Ajustes…").clicked() {
@@ -1949,7 +1949,7 @@ impl KlyntoneApp {
         let logo_aspect = logo_size[0] as f32 / logo_size[1].max(1) as f32;
 
         egui::Panel::top("control_bar")
-            .exact_size(40.0)
+            .exact_size(42.0)
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 paint_control_bar_background(ui.painter(), ui.max_rect());
@@ -1957,33 +1957,33 @@ impl KlyntoneApp {
                 ui.spacing_mut().button_padding = egui::vec2(3.0, 2.0);
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Button, FontId::proportional(10.0));
+                    .insert(TextStyle::Button, FontId::proportional(11.0));
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Body, FontId::proportional(10.5));
+                    .insert(TextStyle::Body, FontId::proportional(11.5));
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Monospace, FontId::monospace(10.0));
+                    .insert(TextStyle::Monospace, FontId::monospace(11.0));
                 ui.horizontal_centered(|ui| {
                     ui.add_space(6.0);
-                    let logo_height = 16.0;
+                    let logo_height = 18.0;
                     let (logo_rect, _) = ui.allocate_exact_size(
                         egui::vec2(logo_height * logo_aspect, logo_height),
                         Sense::hover(),
                     );
                     paint_icon(ui.painter(), &self.icons.logo, logo_rect, Color32::WHITE);
                     ui.add_space(5.0);
-                    Self::paint_vertical_separator(ui, 20.0);
+                    Self::paint_vertical_separator(ui, 22.0);
                     ui.add_space(1.0);
                     ui.label(
                         RichText::new(format_timecode(playhead, sample_rate))
                             .monospace()
-                            .size(15.0)
+                            .size(16.0)
                             .strong()
                             .color(theme::TEXT),
                     );
                     ui.add_space(3.0);
-                    ui.label(RichText::new("BPM").size(8.0).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("BPM").size(9.0).color(theme::TEXT_DIM));
                     ui.add(
                         egui::DragValue::new(&mut bpm)
                             .speed(0.1)
@@ -1991,15 +1991,15 @@ impl KlyntoneApp {
                     );
                     ui.label(
                         RichText::new(format!("{time_sig_num}/{time_sig_den}"))
-                            .size(8.5)
+                            .size(9.0)
                             .color(theme::TEXT_DIM),
                     );
-                    ui.checkbox(&mut snap, RichText::new("Snap").size(9.0));
-                    ui.label(RichText::new("Zoom").size(8.5).color(theme::TEXT_DIM));
+                    ui.checkbox(&mut snap, RichText::new("Snap").size(10.0));
+                    ui.label(RichText::new("Zoom").size(9.0).color(theme::TEXT_DIM));
                     zoom_slider_sized(ui, &mut zoom, 2.0, 2000.0, 82.0);
                     ui.label(
                         RichText::new(format!("{zoom:.0} px/s"))
-                            .size(8.5)
+                            .size(9.0)
                             .color(theme::TEXT_DIM),
                     );
                     ui.add_space(2.0);
@@ -2012,7 +2012,7 @@ impl KlyntoneApp {
                     if icon_button_active(
                         ui,
                         play_icon,
-                        15.0,
+                        16.0,
                         theme::TEXT,
                         "Reproducir / pausar (Espacio)",
                         playing,
@@ -2025,7 +2025,7 @@ impl KlyntoneApp {
                     if icon_button(
                         ui,
                         &self.icons.stop,
-                        15.0,
+                        16.0,
                         theme::TEXT,
                         "Detener y volver al inicio",
                     )
@@ -2036,7 +2036,7 @@ impl KlyntoneApp {
                     if icon_button(
                         ui,
                         &self.icons.skip_start,
-                        15.0,
+                        16.0,
                         theme::TEXT_DIM,
                         "Ir al inicio",
                     )
@@ -2047,7 +2047,7 @@ impl KlyntoneApp {
                     if icon_button_active(
                         ui,
                         &self.icons.record,
-                        15.0,
+                        16.0,
                         Color32::from_rgb(235, 105, 105),
                         if self.recording {
                             "Detener grabación"
@@ -2217,8 +2217,8 @@ impl KlyntoneApp {
     fn show_inspector(&mut self, ui: &mut egui::Ui) {
         egui::Panel::right("inspector")
             .resizable(true)
-            .default_size(190.0)
-            .min_size(150.0)
+            .default_size(200.0)
+            .min_size(160.0)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -3251,7 +3251,7 @@ impl KlyntoneApp {
 
     fn show_status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("status_bar")
-            .exact_size(20.0)
+            .exact_size(22.0)
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {

@@ -58,8 +58,11 @@ herramientas de restauración están operativos.
 - Control de volumen master interactivo: píldora con degradé azul→cian,
   medidor de picos, arrastre para fijar la ganancia y doble click para volver a
   0 dB; enlazado a `Project.master_gain_db` y al motor de audio.
+- Tipografía e iconos de encabezados de pista más grandes, con fondo degradado
+  tintado por color de pista y acento vertical.
 - Rail de zoom con base visible, topes y etiquetas 2/2k, handle arrastrable y
-  doble click para volver a 80 px/s.
+  doble click para volver a 80 px/s. La timeline también hace zoom con
+  Ctrl+scroll, anclado a la posición del puntero.
 - Botones de transporte con base, hover, estado presionado, estado activo y
   tooltips; todos usan el mismo tamaño. Evidencia: `docs/screenshots/ui-hover.png`.
 - Export CLI release verificado (WAV 48 kHz estéreo, 9 s).

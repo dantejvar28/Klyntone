@@ -317,7 +317,7 @@ impl PianoRoll {
                     pos2(x + 3.0, ruler.top() + 3.0),
                     Align2::LEFT_TOP,
                     format!("{}", beat / 4 + 1),
-                    FontId::monospace(9.0),
+                    FontId::monospace(10.0),
                     TEXT_DIM,
                 );
             }
@@ -357,7 +357,7 @@ impl PianoRoll {
                     pos2(keyboard.left() + 4.0, y),
                     Align2::LEFT_CENTER,
                     format!("C{}", pitch / 12 - 1),
-                    FontId::monospace(9.0),
+                    FontId::monospace(10.0),
                     Color32::from_rgb(40, 44, 52),
                 );
             }
@@ -501,7 +501,7 @@ impl PianoRoll {
                 pos2(rect.right() - 8.0, ruler.top() + 3.0),
                 Align2::RIGHT_TOP,
                 format!("{:.2} beats · nota {}", beat, pitch),
-                FontId::monospace(9.0),
+                FontId::monospace(10.0),
                 TEXT_DIM,
             );
         }
