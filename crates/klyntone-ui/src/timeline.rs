@@ -814,7 +814,10 @@ impl<'a> TimelineWidget<'a> {
 
         // Hover time indicator.
         if let Some(pointer) = painter.ctx().pointer_hover_pos() {
-            if pointer.x > lanes_rect.left() && pointer.y < ruler_rect.bottom() {
+            if pointer.x > lanes_rect.left()
+                && pointer.y >= ruler_rect.top()
+                && pointer.y < ruler_rect.bottom()
+            {
                 let hover_seconds = self.state.scroll_seconds
                     + ((pointer.x - lanes_rect.left()) / self.state.pixels_per_second.max(1.0))
                         as f64;

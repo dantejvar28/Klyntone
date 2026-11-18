@@ -51,7 +51,7 @@ NVIDIA GTX 1650, PipeWire 1.6.11.
 
 ### Evidencia
 
-- `docs/screenshots/f1-playback.png` (timecode 00:00:03.498, playhead y medidor activos).
+- `docs/screenshots/f1-playback.png` (timecode 00:00:03.045, playhead y medidor activos).
 - `cargo test --workspace` (todos los tests en verde).
 - `cargo run -p klyntone-app -- --play /tmp/klyntone-audio-demo.klyntone`.
 

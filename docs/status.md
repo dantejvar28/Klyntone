@@ -38,19 +38,26 @@ herramientas de restauración están operativos.
 - Sample editor: normalización, fades, EQ, compresor, gate, noise reduction,
   de-hum, de-click, time/pitch y loudness; aplica como nueva versión WAV.
 - Export: WAV 9 s 48 kHz estéreo, MP4 H.264 1080p + AAC.
+- 152 tests en total (workspace completo), 0 fallos, 6 ignorados.
+- Capturas de la UI tomadas en un workspace dedicado y en pantalla completa
+  (1920×1080) para que la app se vea entera, sin otras ventanas.
 - `cargo clippy --workspace --all-targets -- -D warnings` limpio.
 - `cargo fmt --all -- --check` limpio.
 - `cargo build --release --locked` y paquete `klyntone-git-0.1.0-1-x86_64.pkg.tar.zst`
   generados.
 - Autosave cada 30 s y recuperación desde el menú Archivo (probado con
   `KLYNTONE_AUTOSAVE_SECS=1`).
-- Iconos vectoriales de transporte y pistas (SVG + PNG 96×96) generados con
-  Inkscape/MCP; reemplazan los glifos de texto. Evidencia:
+- Iconos vectoriales de transporte, pistas, logo y volumen (SVG + PNG)
+  generados con Inkscape/MCP; reemplazan los glifos de texto. Evidencia:
   `docs/screenshots/icons.png`.
-- Rediseño visual inspirado en la referencia de `examples/`: barra superior única
-  (menú + transporte + tiempo + BPM + zoom + medidor), tema más oscuro y compacto,
-  cabeceras de pista de 145 px con pan, inspector de 190 px y monitor con fondo
-  de cuadros y círculos. Evidencia: `docs/screenshots/ui-modern.png`.
+- Rediseño visual inspirado en la referencia de `examples/`: fila de menú
+  superior normal, barra de controles con fondo degradado, logo y volumen master
+  con degradé, tiempo, BPM, zoom, transporte y medidor; tema más oscuro y
+  compacto, cabeceras de pista de 145 px con pan, inspector de 190 px y monitor
+  con fondo de cuadros y círculos. Evidencia: `docs/screenshots/ui-modern.png`.
+- Control de volumen master interactivo: píldora con degradé azul→cian,
+  medidor de picos, arrastre para fijar la ganancia y doble click para volver a
+  0 dB; enlazado a `Project.master_gain_db` y al motor de audio.
 - Rail de zoom con base visible, topes y etiquetas 2/2k, handle arrastrable y
   doble click para volver a 80 px/s.
 - Botones de transporte con base, hover, estado presionado, estado activo y

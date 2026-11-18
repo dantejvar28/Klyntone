@@ -18,8 +18,9 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
 
 ## Funciones actuales
 
-- **UI compacta**: barra superior única con menú, tiempo, BPM, snap, zoom,
-  transporte y medidor; tema oscuro y paneles ajustables.
+- **UI compacta**: fila de menú superior (`Archivo/Editar/Pista/Ver/Ayuda`) y
+  barra de controles con fondo degradado, logo degradado, volumen master con
+  píldora degradada y medidor; tema oscuro y paneles ajustables.
 - **Timeline multipista**: zoom con rail visible y topes, scroll, ruler, playhead,
   snap, selección, mover, recortar, dividir, fades, undo/redo.
 - **Audio**: import WAV/FLAC/MP3/OGG/M4A, reproducción multipista, mezclador,

@@ -7,6 +7,8 @@ use crate::theme::{ACCENT, BG_PANEL, GRID_FAINT, TEXT_DIM};
 
 /// Embedded vector icons, exported from `assets/icons/*.svg` with Inkscape.
 pub struct IconSet {
+    pub logo: TextureHandle,
+    pub volume: TextureHandle,
     pub play: TextureHandle,
     pub pause: TextureHandle,
     pub stop: TextureHandle,
@@ -21,6 +23,16 @@ pub struct IconSet {
 impl IconSet {
     pub fn load(ctx: &Context) -> Self {
         Self {
+            logo: load(
+                ctx,
+                "logo",
+                include_bytes!("../../../assets/icons/png/logo.png"),
+            ),
+            volume: load(
+                ctx,
+                "volume",
+                include_bytes!("../../../assets/icons/png/volume.png"),
+            ),
             play: load(
                 ctx,
                 "play",

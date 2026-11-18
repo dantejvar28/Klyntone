@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="422" height="57" viewBox="1 5.25 105.5 14.25">
+  <defs>
+    <linearGradient id="klyntone-logo" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.52" stop-color="#d3e6ef"/>
+      <stop offset="1" stop-color="#7fa6bb"/>
+    </linearGradient>
+  </defs>
+  <text x="0" y="18.6" font-family="DejaVu Sans" font-weight="bold" font-size="17.2"
+        letter-spacing="0.9" fill="url(#klyntone-logo)">KLYNTONE</text>
+</svg>

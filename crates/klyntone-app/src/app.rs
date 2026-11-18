@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, RichText, Sense, Stroke,
-    TextStyle, Vec2,
+    Align, Color32, CornerRadius, FontId, Frame, Layout, RichText, Sense, Stroke, TextStyle, Vec2,
 };
 use klyntone_audio::{
     AudioEngine, ClipMix, EngineConfig, EngineHandle, InputConfig, InputEngine, InputHandle,
@@ -25,7 +24,8 @@ use klyntone_plugin::{
 };
 use klyntone_ui::{
     IconSet, PianoRoll, SampleEditor, TimelineAction, TimelineState, TimelineWidget, VideoMonitor,
-    VideoPanelPosition, apply_theme, icon_button, icon_button_active, theme, zoom_slider_sized,
+    VideoPanelPosition, apply_theme, icon_button, icon_button_active, master_volume,
+    paint_horizontal_gradient, paint_icon, paint_vertical_gradient, theme, zoom_slider_sized,
 };
 
 use crate::master_fx::MasterPluginChain;
@@ -1749,207 +1749,261 @@ impl KlyntoneApp {
         }
     }
 
-    fn show_top_bar(&mut self, ui: &mut egui::Ui) {
+    fn show_menu_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let mut menu_action = None;
+        let mut action = None;
+        let can_undo = self.history.can_undo();
+        let can_redo = self.history.can_redo();
+        let has_recovery = self.recovery_available.is_some();
+        let video_position = self.monitor.position;
+        let mut test_tone = self.settings.test_tone;
+        let check = |text: &str| RichText::new(text).size(10.0).color(theme::TEXT_DIM);
+
+        egui::Panel::top("menu_bar")
+            .exact_size(20.0)
+            .frame(Frame::NONE.fill(theme::BG_DARKEST))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                paint_vertical_gradient(
+                    ui.painter(),
+                    rect,
+                    Color32::from_rgb(16, 19, 23),
+                    Color32::from_rgb(10, 12, 15),
+                );
+                ui.painter().line_segment(
+                    [rect.left_bottom(), rect.right_bottom()],
+                    Stroke::new(1.0, Color32::from_rgb(31, 38, 46)),
+                );
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
+                ui.style_mut()
+                    .text_styles
+                    .insert(TextStyle::Button, FontId::proportional(11.0));
+                ui.style_mut()
+                    .text_styles
+                    .insert(TextStyle::Body, FontId::proportional(11.0));
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(4.0);
+                    egui::MenuBar::new().ui(ui, |ui| {
+                        ui.menu_button(check("Archivo"), |ui| {
+                            if ui.button("Nuevo proyecto").clicked() {
+                                action = Some(MenuAction::New);
+                                ui.close();
+                            }
+                            if ui.button("Abrir…").clicked() {
+                                action = Some(MenuAction::Open);
+                                ui.close();
+                            }
+                            if ui.button("Guardar").clicked() {
+                                action = Some(MenuAction::Save);
+                                ui.close();
+                            }
+                            if ui.button("Guardar como…").clicked() {
+                                action = Some(MenuAction::SaveAs);
+                                ui.close();
+                            }
+                            if has_recovery && ui.button("Recuperar autosave").clicked() {
+                                action = Some(MenuAction::RecoverAutosave);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Importar audio…").clicked() {
+                                action = Some(MenuAction::ImportAudio);
+                                ui.close();
+                            }
+                            if ui.button("Importar video…").clicked() {
+                                action = Some(MenuAction::ImportVideo);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Exportar audio…").clicked() {
+                                action = Some(MenuAction::ExportAudio);
+                                ui.close();
+                            }
+                            if ui.button("Exportar video…").clicked() {
+                                action = Some(MenuAction::ExportVideo);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Salir").clicked() {
+                                action = Some(MenuAction::Quit);
+                                ui.close();
+                            }
+                        });
+                        ui.menu_button(check("Editar"), |ui| {
+                            if ui
+                                .add_enabled(can_undo, egui::Button::new("Deshacer"))
+                                .clicked()
+                            {
+                                action = Some(MenuAction::Undo);
+                                ui.close();
+                            }
+                            if ui
+                                .add_enabled(can_redo, egui::Button::new("Rehacer"))
+                                .clicked()
+                            {
+                                action = Some(MenuAction::Redo);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Dividir en el playhead").clicked() {
+                                action = Some(MenuAction::SplitAtPlayhead);
+                                ui.close();
+                            }
+                            if ui.button("Eliminar clip").clicked() {
+                                action = Some(MenuAction::DeleteClip);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Editor de muestra…").clicked() {
+                                action = Some(MenuAction::SampleEditor);
+                                ui.close();
+                            }
+                        });
+                        ui.menu_button(check("Pista"), |ui| {
+                            if ui.button("Añadir pista de audio").clicked() {
+                                action = Some(MenuAction::AddAudioTrack);
+                                ui.close();
+                            }
+                            if ui.button("Añadir pista de instrumento").clicked() {
+                                action = Some(MenuAction::AddInstrumentTrack);
+                                ui.close();
+                            }
+                            if ui.button("Añadir clip MIDI").clicked() {
+                                action = Some(MenuAction::AddMidiClip);
+                                ui.close();
+                            }
+                            if ui.button("Añadir pista de video").clicked() {
+                                action = Some(MenuAction::AddVideoTrack);
+                                ui.close();
+                            }
+                        });
+                        ui.menu_button(check("Ver"), |ui| {
+                            if ui.button("Ajustar zoom a la ventana").clicked() {
+                                action = Some(MenuAction::ZoomFit);
+                                ui.close();
+                            }
+                            ui.separator();
+                            ui.label("Monitor de video");
+                            for position in VideoPanelPosition::all() {
+                                if ui
+                                    .selectable_label(video_position == position, position.label())
+                                    .clicked()
+                                {
+                                    action = Some(MenuAction::SetVideoPanel(position));
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            ui.checkbox(
+                                &mut test_tone,
+                                RichText::new("Tono de prueba 440 Hz").size(11.0),
+                            );
+                            ui.separator();
+                            if ui.button("Ajustes…").clicked() {
+                                action = Some(MenuAction::Settings);
+                                ui.close();
+                            }
+                        });
+                        ui.menu_button(check("Ayuda"), |ui| {
+                            if ui.button("Acerca de Klyntone").clicked() {
+                                action = Some(MenuAction::About);
+                                ui.close();
+                            }
+                        });
+                    });
+                });
+            });
+
+        if test_tone != self.settings.test_tone {
+            self.settings.test_tone = test_tone;
+            if let Some(handle) = &self.handle {
+                handle.set_test_tone(test_tone);
+            }
+            self.settings.save();
+        }
+        if let Some(action) = action {
+            self.handle_menu_action(&ctx, action);
+        }
+    }
+
+    fn show_control_bar(&mut self, ui: &mut egui::Ui) {
         let mut transport_action = None;
         let playing = self.is_playing();
         let playhead = self.playhead_samples();
         let sample_rate = self.history.project().sample_rate;
         let mut bpm = self.history.project().tempo.bpm;
+        let (time_sig_num, time_sig_den) = {
+            let tempo = &self.history.project().tempo;
+            (tempo.time_sig_num, tempo.time_sig_den)
+        };
         let mut zoom = self.timeline.pixels_per_second;
         let mut snap = self.timeline.snap_enabled;
-        let mut test_tone = self.settings.test_tone;
-        let video_position = self.monitor.position;
-        let can_undo = self.history.can_undo();
-        let can_redo = self.history.can_redo();
-        let has_recovery = self.recovery_available.is_some();
+        let mut master_db = self.history.project().master_gain_db;
         let peaks = self
             .handle
             .as_ref()
             .map(EngineHandle::master_peak)
             .unwrap_or((0.0, 0.0));
+        let logo_size = self.icons.logo.size();
+        let logo_aspect = logo_size[0] as f32 / logo_size[1].max(1) as f32;
 
-        egui::Panel::top("top_bar")
-            .exact_size(42.0)
-            .frame(
-                Frame::NONE
-                    .fill(theme::BG_PANEL)
-                    .stroke(Stroke::new(1.0, theme::GRID_FAINT)),
-            )
+        egui::Panel::top("control_bar")
+            .exact_size(40.0)
+            .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
+                paint_control_bar_background(ui.painter(), ui.max_rect());
                 ui.spacing_mut().item_spacing.x = 6.0;
-                ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
+                ui.spacing_mut().button_padding = egui::vec2(3.0, 2.0);
                 ui.style_mut()
                     .text_styles
                     .insert(TextStyle::Button, FontId::proportional(10.0));
                 ui.style_mut()
                     .text_styles
                     .insert(TextStyle::Body, FontId::proportional(10.5));
+                ui.style_mut()
+                    .text_styles
+                    .insert(TextStyle::Monospace, FontId::monospace(10.0));
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        RichText::new("KLYNTONE")
-                            .size(10.5)
-                            .strong()
-                            .color(theme::TEXT),
+                    ui.add_space(6.0);
+                    let logo_height = 16.0;
+                    let (logo_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(logo_height * logo_aspect, logo_height),
+                        Sense::hover(),
                     );
-                    ui.add_space(2.0);
-                    ui.menu_button("Archivo", |ui| {
-                        if ui.button("Nuevo proyecto").clicked() {
-                            menu_action = Some(MenuAction::New);
-                            ui.close();
-                        }
-                        if ui.button("Abrir…").clicked() {
-                            menu_action = Some(MenuAction::Open);
-                            ui.close();
-                        }
-                        if ui.button("Guardar").clicked() {
-                            menu_action = Some(MenuAction::Save);
-                            ui.close();
-                        }
-                        if ui.button("Guardar como…").clicked() {
-                            menu_action = Some(MenuAction::SaveAs);
-                            ui.close();
-                        }
-                        if has_recovery && ui.button("Recuperar autosave").clicked() {
-                            menu_action = Some(MenuAction::RecoverAutosave);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Importar audio…").clicked() {
-                            menu_action = Some(MenuAction::ImportAudio);
-                            ui.close();
-                        }
-                        if ui.button("Importar video…").clicked() {
-                            menu_action = Some(MenuAction::ImportVideo);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Exportar audio…").clicked() {
-                            menu_action = Some(MenuAction::ExportAudio);
-                            ui.close();
-                        }
-                        if ui.button("Exportar video…").clicked() {
-                            menu_action = Some(MenuAction::ExportVideo);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Salir").clicked() {
-                            menu_action = Some(MenuAction::Quit);
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("Editar", |ui| {
-                        if ui
-                            .add_enabled(can_undo, egui::Button::new("Deshacer"))
-                            .clicked()
-                        {
-                            menu_action = Some(MenuAction::Undo);
-                            ui.close();
-                        }
-                        if ui
-                            .add_enabled(can_redo, egui::Button::new("Rehacer"))
-                            .clicked()
-                        {
-                            menu_action = Some(MenuAction::Redo);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Dividir en el playhead").clicked() {
-                            menu_action = Some(MenuAction::SplitAtPlayhead);
-                            ui.close();
-                        }
-                        if ui.button("Eliminar clip").clicked() {
-                            menu_action = Some(MenuAction::DeleteClip);
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Editor de muestra…").clicked() {
-                            menu_action = Some(MenuAction::SampleEditor);
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("Pista", |ui| {
-                        if ui.button("Añadir pista de audio").clicked() {
-                            menu_action = Some(MenuAction::AddAudioTrack);
-                            ui.close();
-                        }
-                        if ui.button("Añadir pista de instrumento").clicked() {
-                            menu_action = Some(MenuAction::AddInstrumentTrack);
-                            ui.close();
-                        }
-                        if ui.button("Añadir clip MIDI").clicked() {
-                            menu_action = Some(MenuAction::AddMidiClip);
-                            ui.close();
-                        }
-                        if ui.button("Añadir pista de video").clicked() {
-                            menu_action = Some(MenuAction::AddVideoTrack);
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("Ver", |ui| {
-                        if ui.button("Ajustar zoom a la ventana").clicked() {
-                            menu_action = Some(MenuAction::ZoomFit);
-                            ui.close();
-                        }
-                        ui.separator();
-                        ui.label("Monitor de video");
-                        for position in VideoPanelPosition::all() {
-                            if ui
-                                .selectable_label(video_position == position, position.label())
-                                .clicked()
-                            {
-                                menu_action = Some(MenuAction::SetVideoPanel(position));
-                                ui.close();
-                            }
-                        }
-                        ui.separator();
-                        ui.checkbox(
-                            &mut test_tone,
-                            RichText::new("Tono de prueba 440 Hz").size(10.0),
-                        );
-                        ui.separator();
-                        if ui.button("Ajustes…").clicked() {
-                            menu_action = Some(MenuAction::Settings);
-                            ui.close();
-                        }
-                    });
-                    ui.menu_button("Ayuda", |ui| {
-                        if ui.button("Acerca de Klyntone").clicked() {
-                            menu_action = Some(MenuAction::About);
-                            ui.close();
-                        }
-                    });
-                    ui.separator();
+                    paint_icon(ui.painter(), &self.icons.logo, logo_rect, Color32::WHITE);
+                    ui.add_space(5.0);
+                    Self::paint_vertical_separator(ui, 20.0);
+                    ui.add_space(1.0);
                     ui.label(
                         RichText::new(format_timecode(playhead, sample_rate))
                             .monospace()
-                            .size(14.0)
+                            .size(15.0)
+                            .strong()
                             .color(theme::TEXT),
                     );
-                    ui.add_space(2.0);
-                    ui.label(RichText::new("BPM").size(9.0).color(theme::TEXT_DIM));
+                    ui.add_space(3.0);
+                    ui.label(RichText::new("BPM").size(8.0).color(theme::TEXT_DIM));
                     ui.add(
                         egui::DragValue::new(&mut bpm)
                             .speed(0.1)
                             .range(20.0..=300.0),
                     );
                     ui.label(
-                        RichText::new(format!(
-                            "{}/{}",
-                            self.history.project().tempo.time_sig_num,
-                            self.history.project().tempo.time_sig_den
-                        ))
-                        .size(9.0)
-                        .color(theme::TEXT_DIM),
+                        RichText::new(format!("{time_sig_num}/{time_sig_den}"))
+                            .size(8.5)
+                            .color(theme::TEXT_DIM),
                     );
                     ui.checkbox(&mut snap, RichText::new("Snap").size(9.0));
-                    zoom_slider_sized(ui, &mut zoom, 2.0, 2000.0, 92.0);
+                    ui.label(RichText::new("Zoom").size(8.5).color(theme::TEXT_DIM));
+                    zoom_slider_sized(ui, &mut zoom, 2.0, 2000.0, 82.0);
                     ui.label(
                         RichText::new(format!("{zoom:.0} px/s"))
                             .size(8.5)
                             .color(theme::TEXT_DIM),
                     );
+                    ui.add_space(2.0);
+
                     let play_icon = if playing {
                         &self.icons.pause
                     } else {
@@ -2007,8 +2061,10 @@ impl KlyntoneApp {
                     {
                         transport_action = Some(TransportAction::ToggleRecord);
                     }
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        Self::paint_master_meter(ui, peaks);
+                        ui.add_space(7.0);
+                        master_volume(ui, &mut master_db, peaks, &self.icons.volume);
                     });
                 });
             });
@@ -2026,15 +2082,19 @@ impl KlyntoneApp {
             self.timeline.pixels_per_second = zoom;
             self.settings.timeline_zoom = zoom;
         }
-        if test_tone != self.settings.test_tone {
-            self.settings.test_tone = test_tone;
-            if let Some(handle) = &self.handle {
-                handle.set_test_tone(test_tone);
+        if (master_db - self.history.project().master_gain_db).abs() > 0.001 {
+            let value = master_db.clamp(-60.0, 6.0);
+            if self
+                .history
+                .edit("Ajustar volumen master", |project| {
+                    project.master_gain_db = value;
+                    Ok(())
+                })
+                .is_ok()
+                && let Some(handle) = &self.handle
+            {
+                handle.set_master_gain_db(value);
             }
-            self.settings.save();
-        }
-        if let Some(action) = menu_action {
-            self.handle_menu_action(&ctx, action);
         }
         if let Some(action) = transport_action {
             match action {
@@ -2049,6 +2109,12 @@ impl KlyntoneApp {
                 TransportAction::ToggleRecord => self.toggle_record(),
             }
         }
+    }
+
+    fn paint_vertical_separator(ui: &mut egui::Ui, height: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, height), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(53, 68, 82));
     }
 
     fn handle_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
@@ -2103,36 +2169,6 @@ impl KlyntoneApp {
             MenuAction::About => self.show_about = true,
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
-    }
-
-    fn paint_master_meter(ui: &mut egui::Ui, peaks: (f32, f32)) {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(96.0, 18.0), Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(4), theme::BG_DARKEST);
-        let db = 20.0 * peaks.0.max(peaks.1).max(1e-6).log10();
-        let bar = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 4.0, rect.center().y - 2.0),
-            Vec2::new(54.0, 4.0),
-        );
-        painter.rect_filled(bar, CornerRadius::same(2), theme::BG_PANEL);
-        let amount = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-        let filled =
-            egui::Rect::from_min_size(bar.min, Vec2::new(bar.width() * amount, bar.height()));
-        let color = if db > -6.0 {
-            Color32::from_rgb(220, 90, 80)
-        } else if db > -18.0 {
-            Color32::from_rgb(220, 180, 80)
-        } else {
-            Color32::from_rgb(90, 190, 130)
-        };
-        painter.rect_filled(filled, CornerRadius::same(2), color);
-        painter.text(
-            egui::pos2(rect.right() - 3.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            format!("{db:.0} dB"),
-            FontId::monospace(8.5),
-            theme::TEXT_DIM,
-        );
     }
 
     fn show_video_panel(&mut self, ui: &mut egui::Ui) {
@@ -3545,7 +3581,8 @@ impl eframe::App for KlyntoneApp {
         self.handle_shortcuts(&ctx);
         self.update_video_frame(&ctx);
 
-        self.show_top_bar(ui);
+        self.show_menu_bar(ui);
+        self.show_control_bar(ui);
         self.show_status_bar(ui);
         self.show_video_panel(ui);
         self.show_inspector(ui);
@@ -3591,6 +3628,30 @@ impl eframe::App for KlyntoneApp {
         self.settings.timeline_zoom = self.timeline.pixels_per_second;
         self.settings.save();
     }
+}
+
+fn paint_control_bar_background(painter: &egui::Painter, rect: egui::Rect) {
+    paint_horizontal_gradient(
+        painter,
+        rect,
+        &[
+            (0.0, Color32::from_rgb(30, 42, 53)),
+            (0.26, Color32::from_rgb(23, 31, 40)),
+            (0.58, Color32::from_rgb(28, 43, 55)),
+            (0.82, Color32::from_rgb(34, 54, 67)),
+            (1.0, Color32::from_rgb(19, 24, 30)),
+        ],
+    );
+    paint_vertical_gradient(
+        painter,
+        rect,
+        Color32::from_white_alpha(4),
+        Color32::from_black_alpha(26),
+    );
+    painter.line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(1.0, Color32::from_rgb(45, 61, 73)),
+    );
 }
 
 fn input_label(input: &InputSource) -> String {
