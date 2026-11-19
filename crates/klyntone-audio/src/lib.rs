@@ -115,10 +115,10 @@ pub use input::{
     InputConfig, InputEngine, InputHandle, InputStatus, MonitorConsumer, RecordingResult,
 };
 pub use mix::{
-    ClipMix, MAX_GAIN_DB, MIN_GAIN_DB, MixSnapshot, TrackMix, db_to_linear, linear_to_db,
-    render_block,
+    ClipMix, MAX_GAIN_DB, MIN_GAIN_DB, MixSnapshot, TrackMix, apply_master_stage, db_to_linear,
+    linear_to_db, pan_gains, render_block, render_track_source,
 };
-pub use processor::MasterProcessor;
+pub use processor::{MasterProcessor, ProjectProcessor};
 
 /// Requested output configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

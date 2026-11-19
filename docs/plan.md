@@ -104,23 +104,44 @@ crates/
 - [x] VST2 (Edirol Orchestra y otros). Host verificado con Zyn; Edirol no instalado.
 - [x] Host LV2 en Master FX (ZynChorus verificado) con URID/options.
 - [x] Catálogo de plugins open source con instalación por paquetes y “Instalar todos”.
-- [ ] Inserts LV2 por pista, parámetros, estado, automatización, PDC.
-- [ ] Panel genérico embebido y editores nativos.
+- [x] Rack por pista con inserts built-in/externos, buses y strip Master.
+- [x] Instrumento VST2 y VST3 por pista con playback MIDI en tiempo real (VST2 verificado).
+- [x] Panel de configuración built-in con perillas virtuales y parámetros en vivo.
+- [x] Editores nativos VST2/VST3 sobre la misma instancia que procesa audio.
+- [x] Inserts VST2/VST3/LV2 por pista, en buses y en Master.
+- [ ] Estado/presets de plugins, automatización y PDC.
+- [x] Panel genérico de parámetros para VST2/VST3/LV2 con persistencia en el proyecto.
 
 ### F5 — MIDI y VSTi (parcial)
 
 - [x] Instrument tracks, piano roll.
 - [x] Catálogo/descarga de VSCO 2 CE, Sonatina y VPO; sfizz recomendado.
-- [ ] Plantilla/demo orquestal y playback MIDI en tiempo real.
+- [x] Instrumento VST2/VST3 por pista, playback MIDI en tiempo real y bounce offline (VST2 verificado).
+- [ ] Plantilla/demo orquestal y edición/automatización MIDI avanzada.
 - [ ] Entrada MIDI, grabación, cuantización.
 - [ ] Transporte a plugins.
 
 ### F6 — Restauración y avanzado (parcial)
 
 - [x] Reducción de ruido, de-hum, de-click.
-- [ ] Reparación espectral.
+- [x] Reparación espectral como insert offline (`spectral_repair`).
 - [x] Time-stretch/pitch con Rubber Band.
 - [x] Loudness EBU R128 (ffmpeg loudnorm).
+
+### F8 — Mixer, racks y dock (en curso)
+
+- [x] Inserts built-in y externos por pista.
+- [x] Buses con routing Master/Bus, inserts, gain/pan y detección de ciclos.
+- [x] Strip Master con gain, medidor e inserts.
+- [x] Piano roll dockeable y flotante con tabs Video/Piano roll mutuamente excluyentes.
+- [x] Efectos nativos P0 (14) con perillas virtuales y parámetros en vivo.
+- [x] Efectos nativos P1/P2 (12): de-esser, stereo imager, tremolo, bitcrusher,
+  pitch shifter, time stretch, noise reduction, tuner, spectral repair, amp sim,
+  formant shifter y de-click.
+- [x] Analizadores en vivo para spectrum, peak/RMS/LUFS y tuner.
+- [x] Editores nativos VST2/VST3 y medidores por pista/bus.
+- [x] Export offline con el rack completo (inserts, buses, VSTi y Master).
+- [ ] PDC y automatización.
 
 ### F7 — Empaquetado (en curso)
 

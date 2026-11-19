@@ -1393,18 +1393,21 @@ dependencies = [
  "egui",
  "klyntone-audio",
  "klyntone-core",
+ "klyntone-dsp",
  "klyntone-media",
  "klyntone-plugin",
  "klyntone-plugin-lv2",
  "klyntone-plugin-vst2",
  "klyntone-ui",
  "rfd",
+ "rtrb 0.4.1",
  "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",
  "uuid",
  "vst3-host",
+ "x11rb",
 ]
 
 [[package]]

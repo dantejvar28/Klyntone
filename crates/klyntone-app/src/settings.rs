@@ -3,6 +3,22 @@ use std::path::PathBuf;
 use klyntone_ui::VideoPanelPosition;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PianoRollMode {
+    #[default]
+    Dock,
+    Floating,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BottomDockTab {
+    #[default]
+    Video,
+    PianoRoll,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -15,6 +31,8 @@ pub struct Settings {
     pub input_latency_ms: f32,
     pub video_panel: VideoPanelPosition,
     pub video_panel_size: f32,
+    pub piano_roll_mode: PianoRollMode,
+    pub bottom_dock_tab: BottomDockTab,
     pub timeline_zoom: f32,
     pub last_project: Option<PathBuf>,
     pub test_tone: bool,
@@ -33,6 +51,8 @@ impl Default for Settings {
             input_latency_ms: 0.0,
             video_panel: VideoPanelPosition::Bottom,
             video_panel_size: 320.0,
+            piano_roll_mode: PianoRollMode::Dock,
+            bottom_dock_tab: BottomDockTab::Video,
             timeline_zoom: 80.0,
             last_project: None,
             test_tone: false,

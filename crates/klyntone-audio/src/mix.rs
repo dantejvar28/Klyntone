@@ -167,6 +167,24 @@ pub fn render_block(snapshot: &MixSnapshot, playhead: i64, out: &mut [f32], chan
     }
 }
 
+/// Applies the snapshot master gain and the output soft limiter to an
+/// interleaved stereo block produced by [`crate::ProjectProcessor`].
+///
+/// The realtime callback applies the same stage after plugins, so offline
+/// renders and playback share the final gain/limiting behaviour.
+pub fn apply_master_stage(snapshot: &MixSnapshot, out: &mut [f32], frames: usize) {
+    let master = db_to_linear(snapshot.master_gain_db);
+    for frame in 0..frames {
+        let left = frame * 2;
+        let right = left + 1;
+        if right >= out.len() {
+            break;
+        }
+        out[left] = soft_limit(out[left] * master);
+        out[right] = soft_limit(out[right] * master);
+    }
+}
+
 /// Mix `frames` frames of unmastered stereo into `out` (`frames * 2` floats).
 ///
 /// Track gain/pan and clip gain are evaluated once per block rather than once
@@ -176,68 +194,103 @@ pub(crate) fn mix_block(snapshot: &MixSnapshot, playhead: i64, frames: usize, ou
     let out = &mut out[..frames * 2];
     out.fill(0.0);
 
-    let playhead_i = playhead as i128;
-    let block_end_i = playhead_i + frames as i128;
-
     for track in &snapshot.tracks {
         if track.muted {
             continue;
         }
-
         let track_gain = db_to_linear(track.gain_db);
         if track_gain == 0.0 {
             continue;
         }
         let (pan_left, pan_right) = pan_gains(track.pan);
+        render_track_clips(
+            track,
+            playhead,
+            frames,
+            out,
+            track_gain * pan_left,
+            track_gain * pan_right,
+        );
+    }
+}
 
-        for clip in &track.clips {
-            if clip.duration <= 0 {
+/// Render one track's clips into `out` without track gain or pan.
+///
+/// Used by the application's per-track insert processor. Clip gain and fades
+/// are still applied. Buses and muted tracks produce silence.
+pub fn render_track_source(
+    snapshot: &MixSnapshot,
+    track_index: usize,
+    playhead: i64,
+    frames: usize,
+    out: &mut [f32],
+) -> bool {
+    let out = &mut out[..frames * 2];
+    out.fill(0.0);
+    let Some(track) = snapshot.tracks.get(track_index) else {
+        return false;
+    };
+    if track.muted || track.clips.is_empty() {
+        return false;
+    }
+    render_track_clips(track, playhead, frames, out, 1.0, 1.0);
+    true
+}
+
+fn render_track_clips(
+    track: &TrackMix,
+    playhead: i64,
+    frames: usize,
+    out: &mut [f32],
+    gain_left: f32,
+    gain_right: f32,
+) {
+    let playhead_i = playhead as i128;
+    let block_end_i = playhead_i + frames as i128;
+
+    for clip in &track.clips {
+        if clip.duration <= 0 {
+            continue;
+        }
+        let clip_gain = db_to_linear(clip.gain_db);
+        if clip_gain == 0.0 {
+            continue;
+        }
+
+        let clip_end_i = clip.start as i128 + clip.duration as i128;
+        let first_i = (clip.start as i128).max(playhead_i);
+        let last_i = clip_end_i.min(block_end_i);
+        if first_i >= last_i {
+            continue;
+        }
+
+        let first_frame = (first_i - playhead_i) as usize;
+        let last_frame = (last_i - playhead_i) as usize;
+
+        for frame in first_frame..last_frame {
+            let position_i = playhead_i + frame as i128 - clip.start as i128;
+            let position = position_i as i64;
+            let source_i = clip.offset as i128 + position_i;
+            if source_i < 0 || source_i > i64::MAX as i128 {
                 continue;
             }
-            let clip_gain = track_gain * db_to_linear(clip.gain_db);
-            if clip_gain == 0.0 {
+
+            let envelope = clip_envelope(clip, position);
+            if envelope <= 0.0 {
                 continue;
             }
 
-            // Visible frame range of this clip inside the block, computed with
-            // i128 so extreme timeline values cannot overflow.
-            let clip_end_i = clip.start as i128 + clip.duration as i128;
-            let first_i = (clip.start as i128).max(playhead_i);
-            let last_i = clip_end_i.min(block_end_i);
-            if first_i >= last_i {
-                continue;
-            }
-
-            let first_frame = (first_i - playhead_i) as usize;
-            let last_frame = (last_i - playhead_i) as usize;
-
-            for frame in first_frame..last_frame {
-                let position_i = playhead_i + frame as i128 - clip.start as i128;
-                // first_i >= clip.start and last_i <= clip_end, so this is
-                // always in 0..duration and fits in an i64.
-                let position = position_i as i64;
-                let source_i = clip.offset as i128 + position_i;
-                if source_i < 0 || source_i > i64::MAX as i128 {
-                    continue;
-                }
-
-                let envelope = clip_envelope(clip, position);
-                if envelope <= 0.0 {
-                    continue;
-                }
-
-                let (clip_left, clip_right) = read_clip_frame(clip, source_i as i64);
-                let gain = clip_gain * envelope;
-                out[frame * 2] += clip_left * gain * pan_left;
-                out[frame * 2 + 1] += clip_right * gain * pan_right;
-            }
+            let (clip_left, clip_right) = read_clip_frame(clip, source_i as i64);
+            let gain = clip_gain * envelope;
+            out[frame * 2] += clip_left * gain * gain_left;
+            out[frame * 2 + 1] += clip_right * gain * gain_right;
         }
     }
 }
 
 /// Calculate the per-channel constant-power pan gains.
 #[inline]
-pub(crate) fn pan_gains(pan: f32) -> (f32, f32) {
+pub fn pan_gains(pan: f32) -> (f32, f32) {
     let pan = if pan.is_finite() {
         pan.clamp(-1.0, 1.0)
     } else {

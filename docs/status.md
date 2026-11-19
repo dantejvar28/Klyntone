@@ -1,14 +1,16 @@
 # Estado del proyecto
 
-Actualizado: 2026-11-17
+Actualizado: 2026-11-18
 
 ## Resumen
 
 Klyntone ya cubre el flujo principal completo: importar video/audio, editar en
 timeline, grabar, procesar, reproducir con video sincronizado y exportar audio o
-video. Los plugins VST3/VST2 funcionan como procesamiento offline y como cadena
-maestra en tiempo real. La grabación, el sample editor, el piano roll y las
-herramientas de restauración están operativos.
+video. El mixer tiene racks por pista, buses y Master; los 26 efectos built-in y
+los plugins VST2/VST3/LV2 procesan en tiempo real. VST2/VST3 pueden abrir su
+editor nativo sobre la instancia que está sonando, y las pistas de instrumento
+reproducen clips MIDI con VSTi. La grabación, el sample editor, el piano roll y
+las herramientas de restauración están operativos.
 
 ## Fases
 
@@ -18,27 +20,37 @@ herramientas de restauración están operativos.
 | F1 Timeline | ✅ | Import, peaks, playback, proyecto, export WAV |
 | F2 Edición/grabación | ✅ | Rec 1-2 entradas, monitoreo, sample editor, EQ/comp/res/gate |
 | F3 Video | ✅ | Filmstrip, monitor embebido, sync, mux y export de audio |
-| F4 Plugins | 🚧 | VST3/VST2 offline y master FX; CLAP sin plugin; falta automatización/PDC/track inserts |
-| F5 MIDI/VSTi | 🚧 | Piano roll y render VST2 offline; falta grabación MIDI y tiempo real |
-| F6 Restauración | 🚧 | Noise reduction, de-hum, de-click, rubberband, loudness; falta reparación espectral |
+| F4 Plugins | 🚧 | Racks por pista/bus/Master, VST2/VST3/LV2, editores nativos; falta estado/presets, automatización y PDC |
+| F5 MIDI/VSTi | 🚧 | Piano roll, playback VST2/VST3 en tiempo real y bounce; falta entrada/grabación MIDI |
+| F6 Restauración | 🚧 | Noise reduction, de-hum, de-click, reparación espectral offline, rubberband y loudness |
 | F7 Empaquetado | 🚧 | PKGBUILD validado, desktop/icono, AppDir; falta AppImage autocontenido y presets |
 
 ## Verificado en esta sesión
 
-- 60 tests de audio (incluye input/monitoreo/grabación y master processor).
-- 19+ tests de DSP (EQ, compresión, gate, noise reduction, de-hum, de-click).
+- 210 tests del workspace, 0 fallos, 6 ignorados.
+- 55 tests de DSP que cubren los 26 efectos built-in (P0/P1/P2), silencio,
+  valores extremos, NaN, latencias y comportamiento de cada familia.
 - 8 tests de media + time-stretch/loudness.
 - 16 tests de VST2 (mock + Zyn real).
 - VST3 SPAN carga, procesa, guarda estado y funciona a través de yabridge.
-- Master FX en tiempo real: ZynChorus cargado en el callback, reproducción sin
-  crash, medidor activo.
-- VSTi offline: ZynAddSubFX renderiza un acorde C4/E4/G4/C5 a WAV 48 kHz estéreo
-  (pico -16.8 dB).
+- Inserts por pista, buses y Master en tiempo real: cadenas built-in y
+  VST2/VST3/LV2, routing con detección de ciclos y medidores por canal.
+- Editores nativos: SPAN VST3 (yabridge) abre su GUI X11 y comparte la instancia
+  que procesa audio. Evidencia: `docs/screenshots/native-editor-vst3.png`.
+- Panel genérico de parámetros: VST2/VST3/LV2 exponen sus controles como perillas,
+  se aplican en vivo y se guardan en `EffectSlot.params`. Evidencia:
+  `docs/screenshots/generic-parameters.png`.
+- VST2 nativo implementado con ventana X11 propia; ZynChorus no declara editor,
+  por lo que la ruta visual se validó con VST3.
+- Bounce VSTi: ZynAddSubFX renderiza un acorde C4/E4/G4/C5 a WAV 48 kHz estéreo
+  (pico -16.8 dB); el mismo instrumento también suena en tiempo real.
 - Grabación: 3.008 s desde la entrada por defecto, clip añadido a la timeline.
 - Sample editor: normalización, fades, EQ, compresor, gate, noise reduction,
   de-hum, de-click, time/pitch y loudness; aplica como nueva versión WAV.
-- Export: WAV 9 s 48 kHz estéreo, MP4 H.264 1080p + AAC.
-- 160 tests en total (workspace completo), 0 fallos, 6 ignorados.
+- Export: WAV 9 s 48 kHz estéreo, MP4 H.264 1080p + AAC. El render offline usa
+  el mismo `ProjectProcessor` que el playback (inserts, buses, VSTi y Master).
+- Export verificado con proyecto built-in, con ZynChorus VST2 y con ZynAddSubFX
+  VSTi (WAV con señal no silenciosa).
 - Capturas de la UI tomadas en un workspace dedicado y en pantalla completa
   (1920×1080) para que la app se vea entera, sin otras ventanas.
 - `cargo clippy --workspace --all-targets -- -D warnings` limpio.
@@ -72,12 +84,37 @@ herramientas de restauración están operativos.
 - Botones de transporte con base, hover, estado presionado, estado activo y
   tooltips; todos usan el mismo tamaño. Evidencia: `docs/screenshots/ui-hover.png`.
 - Export CLI release verificado (WAV 48 kHz estéreo, 9 s).
+- **Rack de mezcla**: inserts por pista (built-in y VST2/VST3/LV2), buses con
+  routing y detección de ciclos, strip Master con medidor e inserts. El audio
+  del proyecto se renderiza por pista antes de sumar al bus/master y cada canal
+  publica su medidor de picos. Evidencia: `docs/screenshots/mixer.png`.
+- **Efectos nativos P0**: EQ paramétrico, compresor, limiter, gate, reverb,
+  delay, saturación, distorsión, chorus, flanger, phaser, gain, spectrum y
+  meter. UI con perillas virtuales, bypass, reset y parámetros en vivo.
+  Evidencia: `docs/screenshots/fx-knobs.png`.
+- **Efectos nativos P1/P2**: de-esser, stereo imager, tremolo/auto-pan,
+  bitcrusher, pitch shifter, time stretch, noise reduction, tuner, spectral
+  repair, amp sim, formant shifter y de-click, con latencias declaradas y
+  parámetros propios.
+- **Analizadores**: spectrum en vivo, peak/RMS/LUFS y tuner dentro del editor
+  de cada efecto. Evidencia: `docs/screenshots/analyzer.png`.
+- **Instrumentos en tiempo real**: playback VST2/VST3 con envío MIDI por bloque,
+  programa inicial y bounce offline; ZynAddSubFX verificado.
+- **Instrumentos**: slot de instrumento por pista con playback VST2 y VST3;
+  VST2 verificado con ZynAddSubFX y notes MIDI en tiempo real.
+- **Piano roll**: modo dock inferior y flotante; tabs Video/Piano roll
+  mutuamente excluyentes, altura persistida. Evidencia:
+  `docs/screenshots/piano-roll-dock.png`.
+- **Calidad**: `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets -- -D warnings` y
+  `cargo test --workspace` limpios tras la integración.
 - **Botón + de pistas**: fijo al pie de la columna de encabezados, con menú de
   audio/instrumento/video/bus, checkbox para insertar después de la seleccionada
   y atajo `Ctrl+T`. El estado vacío ofrece agregar la primera pista.
-- **Host LV2**: descubrimiento existente, carga de efectos LV2 en Master FX,
-  puertos de audio/control, URID map/unmap y feature `options` para plugins
-  como ZynChorus. Probado con `ZynChorus.lv2` en master (render y proceso).
+- **Host LV2**: descubrimiento existente, carga de efectos LV2 en racks de
+  pista, buses y Master FX, puertos de audio/control, URID map/unmap y feature
+  `options` para plugins como ZynChorus. Probado con `ZynChorus.lv2` en master y
+  como insert, con panel genérico de 10 controles editables en vivo.
 - **Catálogo open source**: ventana `Ayuda > Plugins recomendados`, filtros por
   categoría/formato, detección de plugins instalados, comando `pacman` para
   instalación individual, botón “Instalar todos” y opción de incluir orquestas.
@@ -93,23 +130,25 @@ herramientas de restauración están operativos.
 - Edirol Orchestra no está instalado en el prefix Wine; el camino VST2 está
   probado con ZynAddSubFX/ZynChorus y un mock.
 - CLAP compila y tiene probe, pero no hay plugin CLAP instalado para probar.
-- LV2 está soportado en Master FX; los inserts LV2 por pista, la persistencia
-  de estado y el panel genérico de parámetros siguen pendientes.
-- La cadena maestra es en tiempo real; los inserts por pista y la automatización
-  de parámetros todavía no están implementados.
-- El render VSTi es offline (bounce a audio), no playback MIDI en tiempo real.
-  Las orquestas descargadas ya se pueden usar con sfizz, pero el playback
-  orquestal en vivo depende de F5.
-- La UI de parámetros de plugins es una lista + master rack; falta el panel
-  genérico de parámetros y la automatización.
-- El render VSTi es offline; no hay entrada MIDI ni transporte MIDI en tiempo real.
+- LV2 está soportado en Master FX y en racks de pista/bus; el panel genérico
+  edita sus controles, pero la persistencia de estado del plugin sigue pendiente.
+- Los editores nativos VST2 usan X11/XWayland; un plugin sin `effFlagsHasEditor`
+  no tiene ventana y cae al panel genérico. VST2 con editor no se pudo validar
+  visualmente porque los Zyn instalados no declaran GUI; VST3 sí se verificó.
+- No hay persistencia de estado/presets de plugins, automatización ni
+  compensación de latencia (PDC). El panel genérico de VST2 usa valores
+  normalizados 0..1 porque el wrapper no expone rangos con unidades.
+- Time Stretch, Spectral Repair y De-Click son inserts orientados a bloques:
+  procesan audio real y declaran su latencia, pero no son un estiramiento
+  continuo ni una reparación espectral con contexto futuro arbitrario.
+- El tuner devuelve nombres de nota sin octava y analiza una suma mono.
 - El AppImage todavía no bundlea todas las dependencias del sistema.
-- F6: reparación espectral queda pendiente.
+- No hay entrada/grabación MIDI ni cuantización; el playback VSTi sí es en
+  tiempo real.
 
 ## Próximos pasos
 
-1. F4: inserts por pista, panel genérico de parámetros, estado/automatización y
-   PDC.
-2. F5: entrada MIDI, grabación y transporte en tiempo real a VSTi.
-3. F6: reparación espectral.
-4. F7: AppImage autocontenido, presets y pulido final.
+1. F4: estado/presets de plugins, automatización y PDC.
+2. F5: entrada MIDI, grabación y cuantización.
+3. F7: AppImage autocontenido, presets y pulido final.
+4. Validar el editor nativo VST2 con un plugin que declare GUI.

@@ -20,7 +20,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::input::MonitorConsumer;
 use crate::mix::{MAX_GAIN_DB, MIN_GAIN_DB, db_to_linear, mix_block, soft_limit};
-use crate::processor::MasterProcessor;
+use crate::processor::{MasterProcessor, ProjectProcessor};
 use crate::tone::ToneGenerator;
 use crate::{AudioError, EngineConfig, EngineStatus, MixSnapshot};
 
@@ -167,7 +167,28 @@ impl AudioEngine {
     pub fn start_with_processor(
         config: EngineConfig,
         monitor: Option<MonitorConsumer>,
+        processor: Option<Box<dyn MasterProcessor>>,
+    ) -> Result<(Self, EngineHandle), AudioError> {
+        Self::start_with_processors(config, monitor, processor, None)
+    }
+
+    /// Opens the output device with a complete project processor.
+    ///
+    /// The processor is responsible for rendering tracks, buses and inserts.
+    /// The engine still applies the live master gain and soft limiter.
+    pub fn start_with_project_processor(
+        config: EngineConfig,
+        monitor: Option<MonitorConsumer>,
+        processor: Option<Box<dyn ProjectProcessor>>,
+    ) -> Result<(Self, EngineHandle), AudioError> {
+        Self::start_with_processors(config, monitor, None, processor)
+    }
+
+    fn start_with_processors(
+        config: EngineConfig,
+        monitor: Option<MonitorConsumer>,
         mut processor: Option<Box<dyn MasterProcessor>>,
+        mut project_processor: Option<Box<dyn ProjectProcessor>>,
     ) -> Result<(Self, EngineHandle), AudioError> {
         let host = checked_default_host().ok_or(AudioError::NoOutputDevice)?;
         let device = host
@@ -190,6 +211,7 @@ impl AudioEngine {
                 shared.clone(),
                 plan_monitor,
                 processor.take(),
+                project_processor.take(),
             ) {
                 Ok((stream, producer)) => {
                     if let Err(error) = stream.play() {
@@ -517,6 +539,7 @@ struct CallbackState {
     commands: Consumer<QueuedCommand>,
     monitor: Option<MonitorConsumer>,
     processor: Option<Box<dyn MasterProcessor>>,
+    project_processor: Option<Box<dyn ProjectProcessor>>,
     tone: ToneGenerator,
     channels: usize,
     last_sequence: u64,
@@ -545,6 +568,7 @@ impl CallbackState {
         Self::new_with_processor(shared, commands, channels, sample_rate, monitor, None)
     }
 
+    #[cfg(test)]
     fn new_with_processor(
         shared: Arc<SharedState>,
         commands: Consumer<QueuedCommand>,
@@ -553,11 +577,32 @@ impl CallbackState {
         monitor: Option<MonitorConsumer>,
         processor: Option<Box<dyn MasterProcessor>>,
     ) -> Self {
+        Self::new_with_processors(
+            shared,
+            commands,
+            channels,
+            sample_rate,
+            monitor,
+            processor,
+            None,
+        )
+    }
+
+    fn new_with_processors(
+        shared: Arc<SharedState>,
+        commands: Consumer<QueuedCommand>,
+        channels: usize,
+        sample_rate: u32,
+        monitor: Option<MonitorConsumer>,
+        processor: Option<Box<dyn MasterProcessor>>,
+        project_processor: Option<Box<dyn ProjectProcessor>>,
+    ) -> Self {
         Self {
             shared,
             commands,
             monitor,
             processor,
+            project_processor,
             tone: ToneGenerator::new(sample_rate),
             channels,
             last_sequence: 0,
@@ -633,12 +678,28 @@ impl CallbackState {
             let tone = &mut self.tone;
 
             match snapshot.as_ref() {
-                Some(snapshot) => mix_block(
-                    snapshot,
-                    position.saturating_add(frame as i64),
-                    block,
-                    scratch,
-                ),
+                Some(snapshot) => {
+                    if let Some(project_processor) = self.project_processor.as_mut() {
+                        if project_processor
+                            .process(
+                                snapshot,
+                                position.saturating_add(frame as i64),
+                                scratch,
+                                block,
+                            )
+                            .is_err()
+                        {
+                            self.shared.processor_error.store(true, Ordering::Relaxed);
+                        }
+                    } else {
+                        mix_block(
+                            snapshot,
+                            position.saturating_add(frame as i64),
+                            block,
+                            scratch,
+                        );
+                    }
+                }
                 None => scratch.fill(0.0),
             }
 
@@ -725,15 +786,17 @@ fn open_output_stream(
     shared: Arc<SharedState>,
     monitor: Option<MonitorConsumer>,
     processor: Option<Box<dyn MasterProcessor>>,
+    project_processor: Option<Box<dyn ProjectProcessor>>,
 ) -> Result<(cpal::Stream, Producer<QueuedCommand>), AudioError> {
     let (producer, consumer) = RingBuffer::new(COMMAND_CAPACITY);
-    let state = CallbackState::new_with_processor(
+    let state = CallbackState::new_with_processors(
         shared,
         consumer,
         plan.config.channels as usize,
         plan.config.sample_rate,
         monitor,
         processor,
+        project_processor,
     );
 
     let result = match plan.sample_format {

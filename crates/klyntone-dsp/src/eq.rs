@@ -81,6 +81,14 @@ impl ParametricEq {
         self.rebuild();
     }
 
+    /// Replaces the bands without requiring a new `Vec` allocation when the
+    /// internal band storage already has enough capacity.
+    pub fn update_bands(&mut self, bands: &[EqBand]) {
+        self.bands.clear();
+        self.bands.extend_from_slice(bands);
+        self.rebuild();
+    }
+
     pub fn set_band(&mut self, index: usize, band: EqBand) {
         if let Some(slot) = self.bands.get_mut(index) {
             *slot = band;
@@ -98,23 +106,37 @@ impl ParametricEq {
 
     fn rebuild(&mut self) {
         let channels = self.channels.max(1);
-        let mut filters = vec![Vec::with_capacity(self.bands.len()); channels];
-        for band in &self.bands {
-            if !band.enabled {
-                continue;
-            }
-            let coeffs = BiquadCoefficients::new(
-                band.kind,
-                self.sample_rate,
-                band.frequency,
-                band.q,
-                band.gain_db,
-            );
-            for channel in &mut filters {
-                channel.push(Biquad::new(coeffs));
-            }
+        if self.filters.len() != channels {
+            self.filters = (0..channels)
+                .map(|_| Vec::with_capacity(self.bands.len()))
+                .collect();
         }
-        self.filters = filters;
+
+        // Update filters in place. This keeps processing allocation-free once
+        // the object has been prepared and preserves the filter state when a
+        // parameter changes.
+        for channel in &mut self.filters {
+            let mut filter_index = 0;
+            for band in &self.bands {
+                if !band.enabled {
+                    continue;
+                }
+                let coeffs = BiquadCoefficients::new(
+                    band.kind,
+                    self.sample_rate,
+                    band.frequency,
+                    band.q,
+                    band.gain_db,
+                );
+                if let Some(filter) = channel.get_mut(filter_index) {
+                    filter.set_coeffs(coeffs);
+                } else {
+                    channel.push(Biquad::new(coeffs));
+                }
+                filter_index += 1;
+            }
+            channel.truncate(filter_index);
+        }
     }
 
     pub fn process_interleaved(&mut self, buffer: &mut [f32]) {

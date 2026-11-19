@@ -4,12 +4,17 @@
 //! both for real-time playback and for offline processing.
 
 pub mod biquad;
+pub mod builtin;
 pub mod dynamics;
 pub mod eq;
 pub mod noise;
 pub mod process;
 
 pub use biquad::{Biquad, BiquadCoefficients, FilterKind};
+pub use builtin::{
+    BuiltinEffect, EffectCategory, EffectDescriptor, EffectPriority, ParamDescriptor, catalog,
+    create, descriptor,
+};
 pub use dynamics::{Compressor, Gate, Limiter};
 pub use eq::{EqBand, ParametricEq};
 pub use noise::NoiseReducer;

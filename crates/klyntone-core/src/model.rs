@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -194,6 +195,12 @@ pub struct EffectSlot {
     /// Optional sidecar file (relative to the project) containing the plugin state.
     #[serde(default)]
     pub state_path: Option<PathBuf>,
+    /// Built-in effect identifier. `None` for external plugins.
+    #[serde(default)]
+    pub builtin: Option<String>,
+    /// Normalized parameter values for the generic/built-in editor.
+    #[serde(default)]
+    pub params: BTreeMap<u32, f32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -318,6 +325,12 @@ pub struct Track {
     pub midi_clips: Vec<MidiClip>,
     #[serde(default)]
     pub effects: Vec<EffectSlot>,
+    /// Instrument plugin for instrument tracks.
+    #[serde(default)]
+    pub instrument: Option<EffectSlot>,
+    /// Audio output destination. `None` is the master bus.
+    #[serde(default)]
+    pub output: Option<TrackId>,
 }
 
 impl Track {
@@ -337,6 +350,8 @@ impl Track {
             clips: Vec::new(),
             midi_clips: Vec::new(),
             effects: Vec::new(),
+            instrument: None,
+            output: None,
         }
     }
 
@@ -452,6 +467,83 @@ impl Project {
 
     pub fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
         self.tracks.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Returns true if routing `track` to `output` would create a cycle.
+    pub fn would_create_route_cycle(&self, track: TrackId, output: Option<TrackId>) -> bool {
+        let mut current = output;
+        while let Some(id) = current {
+            if id == track {
+                return true;
+            }
+            current = self.track(id).and_then(|candidate| candidate.output);
+        }
+        false
+    }
+
+    /// Validates and applies an audio output route.
+    pub fn set_track_output(
+        &mut self,
+        track: TrackId,
+        output: Option<TrackId>,
+    ) -> ProjectResult<()> {
+        let Some(source) = self.track(track) else {
+            return Err(ProjectError::TrackNotFound(track));
+        };
+        if source.kind == TrackKind::Video {
+            return Err(ProjectError::InvalidEdit(
+                "las pistas de video no tienen salida de audio",
+            ));
+        }
+        if let Some(destination) = output {
+            let Some(target) = self.track(destination) else {
+                return Err(ProjectError::TrackNotFound(destination));
+            };
+            if target.kind != TrackKind::Bus {
+                return Err(ProjectError::InvalidEdit(
+                    "la salida de audio debe ser un bus",
+                ));
+            }
+            if self.would_create_route_cycle(track, output) {
+                return Err(ProjectError::InvalidEdit("routing circular"));
+            }
+        }
+        if let Some(source) = self.track_mut(track) {
+            source.output = output;
+        }
+        Ok(())
+    }
+
+    /// Audio tracks/buses in a stable topological order (leaves first).
+    pub fn audio_tracks_in_order(&self) -> Vec<TrackId> {
+        fn visit(
+            project: &Project,
+            id: TrackId,
+            visiting: &mut Vec<TrackId>,
+            done: &mut Vec<TrackId>,
+        ) {
+            if done.contains(&id) || visiting.contains(&id) {
+                return;
+            }
+            visiting.push(id);
+            let output = project.track(id).and_then(|track| track.output);
+            if let Some(output) = output {
+                visit(project, output, visiting, done);
+            }
+            visiting.retain(|candidate| *candidate != id);
+            done.push(id);
+        }
+
+        let mut done = Vec::new();
+        for track in &self.tracks {
+            if matches!(
+                track.kind,
+                TrackKind::Audio | TrackKind::Instrument | TrackKind::Bus
+            ) {
+                visit(self, track.id, &mut Vec::new(), &mut done);
+            }
+        }
+        done
     }
 
     pub fn track_index(&self, id: TrackId) -> Option<usize> {
@@ -663,6 +755,67 @@ impl Project {
 
     pub fn track_is_audible(&self, track: &Track) -> bool {
         !track.muted && (!self.any_solo() || track.solo)
+    }
+
+    /// Tracks that must be rendered when solo is considered.
+    ///
+    /// Soloing a track keeps its routing ancestors (the buses it feeds) alive,
+    /// while soloing a bus also keeps every track routed into it. Muted tracks
+    /// are still returned here; callers combine this set with [`Track::muted`].
+    pub fn mix_audible_tracks(&self) -> HashSet<TrackId> {
+        let candidates: Vec<&Track> = self
+            .tracks
+            .iter()
+            .filter(|track| {
+                matches!(
+                    track.kind,
+                    TrackKind::Audio | TrackKind::Instrument | TrackKind::Bus
+                )
+            })
+            .collect();
+        if !self.any_solo() {
+            return candidates.into_iter().map(|track| track.id).collect();
+        }
+
+        let mut keep: HashSet<TrackId> = candidates
+            .iter()
+            .filter(|track| track.solo)
+            .map(|track| track.id)
+            .collect();
+        let soloed_buses: HashSet<TrackId> = candidates
+            .iter()
+            .filter(|track| track.solo && track.kind == TrackKind::Bus)
+            .map(|track| track.id)
+            .collect();
+
+        // Soloing a bus makes everything routed into it audible.
+        for track in &candidates {
+            let mut current = track.output;
+            while let Some(id) = current {
+                if soloed_buses.contains(&id) {
+                    keep.insert(track.id);
+                    break;
+                }
+                current = self.track(id).and_then(|candidate| candidate.output);
+            }
+        }
+
+        // Keep every bus that receives audio from a kept track.
+        loop {
+            let mut changed = false;
+            let current: Vec<TrackId> = keep.iter().copied().collect();
+            for id in current {
+                if let Some(output) = self.track(id).and_then(|track| track.output)
+                    && keep.insert(output)
+                {
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        keep
     }
 
     pub fn validate(&self) -> ProjectResult<()> {
@@ -913,5 +1066,98 @@ mod tests {
         project.track_mut(track).unwrap().solo = true;
         assert!(project.any_solo());
         assert!(project.track_is_audible(project.track(track).unwrap()));
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn new_track_defaults_to_master_and_no_instrument() {
+        let track = Track::new(TrackKind::Audio, "Audio");
+        assert_eq!(track.output, None);
+        assert!(track.instrument.is_none());
+        assert!(track.effects.is_empty());
+    }
+
+    #[test]
+    fn bus_routing_rejects_cycles_and_non_buses() {
+        let mut project = Project::new("routing", 48_000);
+        let audio = project.add_track(TrackKind::Audio, "Audio");
+        let bus_a = project.add_track(TrackKind::Bus, "Bus A");
+        let bus_b = project.add_track(TrackKind::Bus, "Bus B");
+
+        project.set_track_output(audio, Some(bus_a)).unwrap();
+        project.set_track_output(bus_a, Some(bus_b)).unwrap();
+
+        assert!(
+            project.set_track_output(bus_b, Some(bus_a)).is_err(),
+            "bus A -> bus B -> bus A must be rejected"
+        );
+        assert!(
+            project.set_track_output(audio, Some(audio)).is_err(),
+            "a track cannot route to itself"
+        );
+        assert!(project.set_track_output(audio, Some(bus_a)).is_ok());
+    }
+
+    #[test]
+    fn audio_order_places_buses_before_their_children() {
+        let mut project = Project::new("routing", 48_000);
+        let bus = project.add_track(TrackKind::Bus, "Bus");
+        let audio = project.add_track(TrackKind::Audio, "Audio");
+        project.set_track_output(audio, Some(bus)).unwrap();
+
+        let order = project.audio_tracks_in_order();
+        let bus_pos = order.iter().position(|id| *id == bus).unwrap();
+        let audio_pos = order.iter().position(|id| *id == audio).unwrap();
+        assert!(bus_pos < audio_pos);
+    }
+
+    #[test]
+    fn bus_solo_keeps_its_children_audible() {
+        let mut project = Project::new("solo", 48_000);
+        let bus = project.add_track(TrackKind::Bus, "Bus");
+        let first = project.add_track(TrackKind::Audio, "A");
+        let second = project.add_track(TrackKind::Audio, "B");
+        project.set_track_output(first, Some(bus)).unwrap();
+        project.set_track_output(second, Some(bus)).unwrap();
+        project.track_mut(bus).unwrap().solo = true;
+
+        let audible = project.mix_audible_tracks();
+        assert!(audible.contains(&bus));
+        assert!(audible.contains(&first));
+        assert!(audible.contains(&second));
+    }
+
+    #[test]
+    fn track_solo_keeps_its_bus_but_not_siblings() {
+        let mut project = Project::new("solo", 48_000);
+        let bus = project.add_track(TrackKind::Bus, "Bus");
+        let first = project.add_track(TrackKind::Audio, "A");
+        let second = project.add_track(TrackKind::Audio, "B");
+        project.set_track_output(first, Some(bus)).unwrap();
+        project.set_track_output(second, Some(bus)).unwrap();
+        project.track_mut(first).unwrap().solo = true;
+
+        let audible = project.mix_audible_tracks();
+        assert!(audible.contains(&bus));
+        assert!(audible.contains(&first));
+        assert!(!audible.contains(&second));
+    }
+
+    #[test]
+    fn legacy_effect_slots_deserialize_with_defaults() {
+        let json = r#"{
+            "id": "00000000-0000-4000-8000-000000000001",
+            "name": "Legacy",
+            "format": "builtin",
+            "path": ""
+        }"#;
+        let slot: EffectSlot = serde_json::from_str(json).unwrap();
+        assert!(slot.builtin.is_none());
+        assert!(slot.params.is_empty());
+        assert!(!slot.bypassed);
     }
 }

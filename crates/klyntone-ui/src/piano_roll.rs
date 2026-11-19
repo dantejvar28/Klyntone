@@ -45,6 +45,7 @@ pub struct PianoRoll {
     drag: Option<NoteDrag>,
     pending_apply: bool,
     pending_cancel: bool,
+    pending_dock: bool,
     default_duration: f64,
     snap: f64,
     status: String,
@@ -71,6 +72,7 @@ impl Default for PianoRoll {
             drag: None,
             pending_apply: false,
             pending_cancel: false,
+            pending_dock: false,
             default_duration: 1.0,
             snap: 0.25,
             status: "Click para añadir una nota · arrastrá para mover · borde derecho para durar"
@@ -105,6 +107,7 @@ impl PianoRoll {
         self.drag = None;
         self.pending_apply = false;
         self.pending_cancel = false;
+        self.pending_dock = false;
         self.scroll_beat = 0.0;
         self.scroll_pitch = 36.0;
         self.status =
@@ -140,40 +143,29 @@ impl PianoRoll {
         value
     }
 
+    pub fn take_dock_request(&mut self) -> bool {
+        let value = self.pending_dock;
+        self.pending_dock = false;
+        value
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
+        self.show_window(ctx);
+    }
+
+    /// Floating window wrapper. The docked editor uses [`Self::show_contents`].
+    pub fn show_window(&mut self, ctx: &egui::Context) {
         if !self.open {
             return;
         }
         let mut open = self.open;
-        let title = if self.title.is_empty() {
-            "Piano roll".to_string()
-        } else {
-            format!("Piano roll · {}", self.title)
-        };
+        let title = self.title();
         egui::Window::new(title)
             .open(&mut open)
             .default_size(vec2(980.0, 560.0))
             .min_size(vec2(700.0, 420.0))
             .show(ctx, |ui| {
-                self.show_toolbar(ui);
-                ui.separator();
-                self.show_grid(ui);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&self.status).small().color(TEXT_DIM));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} notas · {} BPM · {:.2} beats",
-                                self.notes.len(),
-                                self.bpm,
-                                self.duration_beats
-                            ))
-                            .small()
-                            .color(TEXT_DIM),
-                        );
-                    });
-                });
+                self.show_contents(ui, false);
             });
         if !open {
             self.pending_cancel = true;
@@ -181,7 +173,49 @@ impl PianoRoll {
         self.open = true;
     }
 
-    fn show_toolbar(&mut self, ui: &mut Ui) {
+    /// Renders the editor inside an existing dock panel.
+    pub fn show_docked(&mut self, ui: &mut Ui) {
+        if !self.open {
+            return;
+        }
+        self.show_contents(ui, true);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn title(&self) -> String {
+        if self.title.is_empty() {
+            "Piano roll".to_string()
+        } else {
+            format!("Piano roll · {}", self.title)
+        }
+    }
+
+    fn show_contents(&mut self, ui: &mut Ui, docked: bool) {
+        self.show_toolbar(ui, docked);
+        ui.separator();
+        self.show_grid(ui);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&self.status).small().color(TEXT_DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} notas · {} BPM · {:.2} beats",
+                        self.notes.len(),
+                        self.bpm,
+                        self.duration_beats
+                    ))
+                    .small()
+                    .color(TEXT_DIM),
+                );
+            });
+        });
+    }
+
+    fn show_toolbar(&mut self, ui: &mut Ui, docked: bool) {
         ui.horizontal_wrapped(|ui| {
             if ui.button("Aplicar").clicked() {
                 self.pending_apply = true;
@@ -201,6 +235,9 @@ impl PianoRoll {
                 .clicked()
             {
                 self.redo();
+            }
+            if !docked && ui.button("Dock inferior").clicked() {
+                self.pending_dock = true;
             }
             ui.separator();
             ui.label("Duración");

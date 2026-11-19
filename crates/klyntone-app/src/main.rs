@@ -1,6 +1,9 @@
 mod app;
 mod catalog;
 mod master_fx;
+mod native_editor;
+mod plugin_instances;
+mod project_processor;
 mod settings;
 
 use std::path::PathBuf;

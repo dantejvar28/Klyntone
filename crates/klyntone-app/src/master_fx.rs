@@ -1,19 +1,20 @@
-//! Real-time master plugin chain used by the application.
+//! Real-time plugin chain used by the application.
 //!
 //! Plugins are loaded on the control thread and then moved once into the audio
-//! callback. The chain is not shared and the callback is the only user, so the
+//! callback.  The chain is not shared and the callback is the only user, so the
 //! `Send` implementation below documents a one-way ownership transfer rather
-//! than concurrent access.
+//! than concurrent access.  External plugin instances themselves are shared
+//! with the UI through [`crate::plugin_instances`] so their native editors can
+//! talk to the running plugin.
 
+#[cfg(test)]
 use std::path::Path;
 
+use crate::plugin_instances::{
+    PluginInstances, SharedLv2, SharedPlugin, SharedVst2, SharedVst3, load_for_slot, vst3_buffers,
+};
 use klyntone_audio::MasterProcessor;
 use klyntone_core::{EffectSlot, PluginFormat};
-use klyntone_plugin_lv2::Lv2Plugin;
-use klyntone_plugin_vst2::Vst2Plugin;
-use vst3_host::Vst3Host;
-use vst3_host::audio::AudioBuffers;
-use vst3_host::plugin::ProcessMode;
 
 const BLOCK_SIZE: usize = 1024;
 
@@ -28,28 +29,67 @@ pub struct MasterPluginChain {
 unsafe impl Send for MasterPluginChain {}
 
 impl MasterPluginChain {
+    #[cfg(test)]
     pub fn new(effects: &[EffectSlot], sample_rate: u32) -> Result<Self, String> {
+        Self::new_with_instances(effects, sample_rate, None)
+    }
+
+    pub fn new_with_instances(
+        effects: &[EffectSlot],
+        sample_rate: u32,
+        instances: Option<&PluginInstances>,
+    ) -> Result<Self, String> {
         let mut chain = Self {
             effects: Vec::new(),
             latency: 0,
         };
         for slot in effects.iter().filter(|slot| !slot.bypassed) {
             let effect = match slot.format {
-                PluginFormat::Vst3 => MasterEffect::Vst3(Box::new(Vst3Effect::new(
-                    &slot.path,
-                    sample_rate,
-                    BLOCK_SIZE,
-                )?)),
-                PluginFormat::Vst2 => MasterEffect::Vst2(Box::new(Vst2Effect::new(
-                    &slot.path,
-                    sample_rate,
-                    BLOCK_SIZE,
-                )?)),
-                PluginFormat::Lv2 => MasterEffect::Lv2(Box::new(Lv2Effect::new(
-                    &slot.path,
-                    sample_rate,
-                    BLOCK_SIZE,
-                )?)),
+                PluginFormat::Vst3 => {
+                    let shared = match load_for_slot(
+                        slot.id,
+                        slot.format,
+                        &slot.path,
+                        &slot.params,
+                        sample_rate,
+                        BLOCK_SIZE,
+                        instances,
+                    )? {
+                        SharedPlugin::Vst3(plugin) => plugin,
+                        _ => unreachable!(),
+                    };
+                    MasterEffect::Vst3(Box::new(Vst3Effect::new(shared, sample_rate)?))
+                }
+                PluginFormat::Vst2 => {
+                    let shared = match load_for_slot(
+                        slot.id,
+                        slot.format,
+                        &slot.path,
+                        &slot.params,
+                        sample_rate,
+                        BLOCK_SIZE,
+                        instances,
+                    )? {
+                        SharedPlugin::Vst2(plugin) => plugin,
+                        _ => unreachable!(),
+                    };
+                    MasterEffect::Vst2(Box::new(Vst2Effect::new(shared)))
+                }
+                PluginFormat::Lv2 => {
+                    let shared = match load_for_slot(
+                        slot.id,
+                        slot.format,
+                        &slot.path,
+                        &slot.params,
+                        sample_rate,
+                        BLOCK_SIZE,
+                        instances,
+                    )? {
+                        SharedPlugin::Lv2(plugin) => plugin,
+                        _ => unreachable!(),
+                    };
+                    MasterEffect::Lv2(Box::new(Lv2Effect { shared }))
+                }
                 other => {
                     return Err(format!(
                         "formato {:?} no soportado en el master en tiempo real",
@@ -61,7 +101,7 @@ impl MasterPluginChain {
             tracing::info!(
                 plugin = %slot.name,
                 format = ?slot.format,
-                "master plugin loaded"
+                "plugin loaded"
             );
             chain.effects.push(effect);
         }
@@ -105,62 +145,27 @@ impl MasterEffect {
         match self {
             Self::Vst3(effect) => effect.latency,
             Self::Vst2(effect) => effect.latency,
-            Self::Lv2(effect) => effect.plugin.latency_samples(),
+            Self::Lv2(effect) => effect.shared.lock().latency_samples(),
         }
     }
 }
 
 struct Vst3Effect {
-    _host: Vst3Host,
-    plugin: vst3_host::Plugin,
-    buffers: AudioBuffers,
-    inputs: usize,
-    outputs: usize,
+    shared: std::sync::Arc<SharedVst3>,
+    buffers: vst3_host::audio::AudioBuffers,
     latency: usize,
 }
 
 impl Vst3Effect {
-    fn new(path: &Path, sample_rate: u32, block_size: usize) -> Result<Self, String> {
-        let mut host = Vst3Host::builder()
-            .sample_rate(sample_rate as f64)
-            .block_size(block_size)
-            .input_channels(2)
-            .output_channels(2)
-            .build()
-            .map_err(|error| format!("VST3 host: {error}"))?;
-        let mut plugin = host
-            .load_plugin(path)
-            .map_err(|error| format!("VST3 load {}: {error}", path.display()))?;
-        if plugin.info().audio_inputs == 0 {
-            return Err(format!(
-                "{} es un instrumento, no un efecto",
-                path.display()
-            ));
+    fn new(shared: std::sync::Arc<SharedVst3>, sample_rate: u32) -> Result<Self, String> {
+        if shared.inputs == 0 {
+            return Err("el plugin VST3 es un instrumento, no un efecto".to_string());
         }
-        let (inputs, outputs) = plugin
-            .audio_bus_layout()
-            .ok()
-            .and_then(|layout| {
-                Some((
-                    layout.inputs.first()?.channel_count.clamp(1, 2),
-                    layout.outputs.first()?.channel_count.clamp(1, 2),
-                ))
-            })
-            .unwrap_or((2, 2));
-        plugin
-            .set_process_mode(ProcessMode::Realtime)
-            .map_err(|error| format!("VST3 process mode: {error}"))?;
-        plugin
-            .start_processing()
-            .map_err(|error| format!("VST3 start: {error}"))?;
-        let latency = plugin.latency_samples() as usize;
-        let buffers = AudioBuffers::new(inputs, outputs, block_size, sample_rate as f64);
+        let latency = shared.latency;
+        let buffers = vst3_buffers(&shared, BLOCK_SIZE, sample_rate);
         Ok(Self {
-            _host: host,
-            plugin,
+            shared,
             buffers,
-            inputs,
-            outputs,
             latency,
         })
     }
@@ -181,7 +186,7 @@ impl Vst3Effect {
             } else {
                 0.0
             };
-            if self.inputs == 1 {
+            if self.shared.inputs == 1 {
                 self.buffers.inputs[0][index] = (left + right) * 0.5;
             } else {
                 self.buffers.inputs[0][index] = left;
@@ -191,12 +196,14 @@ impl Vst3Effect {
         for output in &mut self.buffers.outputs {
             output.fill(0.0);
         }
-        self.plugin
+        let mut plugin = self.shared.lock();
+        plugin
             .process_audio(&mut self.buffers)
             .map_err(|error| format!("VST3 process: {error}"))?;
+        drop(plugin);
         for index in 0..frames {
             let left = self.buffers.outputs[0][index];
-            let right = if self.outputs > 1 {
+            let right = if self.shared.outputs > 1 {
                 self.buffers.outputs[1][index]
             } else {
                 left
@@ -210,14 +217,12 @@ impl Vst3Effect {
 
 impl Drop for Vst3Effect {
     fn drop(&mut self) {
-        let _ = self.plugin.stop_processing();
+        let _ = self.shared.lock().stop_processing();
     }
 }
 
 struct Vst2Effect {
-    plugin: Vst2Plugin,
-    inputs: usize,
-    outputs: usize,
+    shared: std::sync::Arc<SharedVst2>,
     input_l: Vec<f32>,
     input_r: Vec<f32>,
     output_l: Vec<f32>,
@@ -226,39 +231,20 @@ struct Vst2Effect {
 }
 
 impl Vst2Effect {
-    fn new(path: &Path, sample_rate: u32, block_size: usize) -> Result<Self, String> {
-        let mut plugin = Vst2Plugin::load(path)
-            .map_err(|error| format!("VST2 load {}: {error}", path.display()))?;
-        let info = plugin.info().clone();
-        if info.num_inputs <= 0 {
-            return Err(format!(
-                "{} es un instrumento, no un efecto",
-                path.display()
-            ));
+    fn new(shared: std::sync::Arc<SharedVst2>) -> Self {
+        let latency = shared.latency;
+        Self {
+            shared,
+            input_l: vec![0.0; BLOCK_SIZE],
+            input_r: vec![0.0; BLOCK_SIZE],
+            output_l: vec![0.0; BLOCK_SIZE],
+            output_r: vec![0.0; BLOCK_SIZE],
+            latency,
         }
-        plugin
-            .set_sample_rate(sample_rate as f32)
-            .map_err(|error| format!("VST2 sample rate: {error}"))?;
-        plugin
-            .set_block_size(block_size as i32)
-            .map_err(|error| format!("VST2 block size: {error}"))?;
-        plugin
-            .resume()
-            .map_err(|error| format!("VST2 resume: {error}"))?;
-        Ok(Self {
-            plugin,
-            inputs: info.num_inputs.clamp(1, 2) as usize,
-            outputs: info.num_outputs.clamp(1, 2) as usize,
-            input_l: vec![0.0; block_size],
-            input_r: vec![0.0; block_size],
-            output_l: vec![0.0; block_size],
-            output_r: vec![0.0; block_size],
-            latency: info.initial_delay.max(0) as usize,
-        })
     }
 
     fn process(&mut self, buffer: &mut [f32], frames: usize) -> Result<(), String> {
-        let frames = frames.min(self.input_l.len());
+        let frames = frames.min(BLOCK_SIZE);
         if frames == 0 {
             return Ok(());
         }
@@ -266,46 +252,45 @@ impl Vst2Effect {
             self.input_l[index] = buffer[index * 2];
             self.input_r[index] = buffer[index * 2 + 1];
         }
-        if self.outputs >= 2 {
-            let mut outputs: [&mut [f32]; 2] =
+        let inputs = self.shared.inputs;
+        let outputs = self.shared.outputs;
+        let mut plugin = self.shared.lock();
+        if outputs >= 2 {
+            let mut output: [&mut [f32]; 2] =
                 [&mut self.output_l[..frames], &mut self.output_r[..frames]];
-            if self.inputs >= 2 {
-                let inputs: [&[f32]; 2] = [&self.input_l[..frames], &self.input_r[..frames]];
-                self.plugin
-                    .process_replacing(&inputs, &mut outputs, frames)
+            if inputs >= 2 {
+                let input: [&[f32]; 2] = [&self.input_l[..frames], &self.input_r[..frames]];
+                plugin
+                    .process_replacing(&input, &mut output, frames)
                     .map_err(|error| format!("VST2 process: {error}"))?;
             } else {
-                let mono: Vec<f32> = self.input_l[..frames]
-                    .iter()
-                    .zip(self.input_r[..frames].iter())
-                    .map(|(l, r)| (l + r) * 0.5)
-                    .collect();
-                let inputs: [&[f32]; 1] = [&mono];
-                self.plugin
-                    .process_replacing(&inputs, &mut outputs, frames)
+                for index in 0..frames {
+                    self.input_l[index] = (self.input_l[index] + self.input_r[index]) * 0.5;
+                }
+                let input: [&[f32]; 1] = [&self.input_l[..frames]];
+                plugin
+                    .process_replacing(&input, &mut output, frames)
                     .map_err(|error| format!("VST2 process: {error}"))?;
             }
+        } else if inputs >= 2 {
+            let input: [&[f32]; 2] = [&self.input_l[..frames], &self.input_r[..frames]];
+            let mut output: [&mut [f32]; 1] = [&mut self.output_l[..frames]];
+            plugin
+                .process_replacing(&input, &mut output, frames)
+                .map_err(|error| format!("VST2 process: {error}"))?;
+            self.output_r[..frames].copy_from_slice(&self.output_l[..frames]);
         } else {
-            if self.inputs >= 2 {
-                let inputs: [&[f32]; 2] = [&self.input_l[..frames], &self.input_r[..frames]];
-                let mut outputs: [&mut [f32]; 1] = [&mut self.output_l[..frames]];
-                self.plugin
-                    .process_replacing(&inputs, &mut outputs, frames)
-                    .map_err(|error| format!("VST2 process: {error}"))?;
-            } else {
-                let mono: Vec<f32> = self.input_l[..frames]
-                    .iter()
-                    .zip(self.input_r[..frames].iter())
-                    .map(|(l, r)| (l + r) * 0.5)
-                    .collect();
-                let inputs: [&[f32]; 1] = [&mono];
-                let mut outputs: [&mut [f32]; 1] = [&mut self.output_l[..frames]];
-                self.plugin
-                    .process_replacing(&inputs, &mut outputs, frames)
-                    .map_err(|error| format!("VST2 process: {error}"))?;
+            for index in 0..frames {
+                self.input_l[index] = (self.input_l[index] + self.input_r[index]) * 0.5;
             }
+            let input: [&[f32]; 1] = [&self.input_l[..frames]];
+            let mut output: [&mut [f32]; 1] = [&mut self.output_l[..frames]];
+            plugin
+                .process_replacing(&input, &mut output, frames)
+                .map_err(|error| format!("VST2 process: {error}"))?;
             self.output_r[..frames].copy_from_slice(&self.output_l[..frames]);
         }
+        drop(plugin);
         for index in 0..frames {
             buffer[index * 2] = self.output_l[index];
             buffer[index * 2 + 1] = self.output_r[index];
@@ -316,26 +301,19 @@ impl Vst2Effect {
 
 impl Drop for Vst2Effect {
     fn drop(&mut self) {
-        let _ = self.plugin.suspend();
-        let _ = self.plugin.close();
+        let mut plugin = self.shared.lock();
+        let _ = plugin.suspend();
+        let _ = plugin.close();
     }
 }
 
 struct Lv2Effect {
-    plugin: Lv2Plugin,
+    shared: std::sync::Arc<SharedLv2>,
 }
 
 impl Lv2Effect {
-    fn new(path: &Path, sample_rate: u32, block_size: usize) -> Result<Self, String> {
-        let plugin = Lv2Plugin::load(path, sample_rate as f64, block_size)?;
-        if plugin.controls().is_empty() {
-            tracing::debug!(plugin = plugin.name(), "LV2 effect without controls");
-        }
-        Ok(Self { plugin })
-    }
-
     fn process(&mut self, buffer: &mut [f32], frames: usize) -> Result<(), String> {
-        self.plugin.process(buffer, frames)
+        self.shared.lock().process(buffer, frames)
     }
 }
 
@@ -358,6 +336,8 @@ mod tests {
             path: path.to_path_buf(),
             bypassed: false,
             state_path: None,
+            builtin: None,
+            params: std::collections::BTreeMap::new(),
         };
         let mut chain = MasterPluginChain::new(&[slot], 48_000).expect("load LV2 master");
         let mut buffer = vec![0.0f32; 512];

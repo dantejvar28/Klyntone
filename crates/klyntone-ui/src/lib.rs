@@ -6,6 +6,7 @@
 
 pub mod gradient;
 pub mod icons;
+pub mod knob;
 pub mod piano_roll;
 pub mod sample_editor;
 pub mod theme;
@@ -19,6 +20,7 @@ pub use gradient::{
 pub use icons::{
     IconSet, icon_button, icon_button_active, icon_button_framed, icon_label, paint_icon,
 };
+pub use knob::{Knob, knob_angle};
 pub use piano_roll::PianoRoll;
 pub use sample_editor::SampleEditor;
 pub use theme::apply_theme;

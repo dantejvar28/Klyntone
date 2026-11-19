@@ -23,8 +23,15 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
   píldora degradada y medidor; tema oscuro y paneles ajustables.
 - **Gestión de pistas**: botón `+` fijo al pie de los encabezados y menú para
   crear pistas de audio, instrumento, video o bus (`Ctrl+T` abre el menú).
-- **Plugins open source**: host LV2 para master FX y catálogo de plugins
-  recomendados con instalación por paquetes y descarga de orquestas.
+- **Racks de mezcla**: inserts por pista/bus y Master, instrumento por pista,
+  routing a buses con detección de ciclos, medidores por canal y strip Master.
+- **Efectos built-in**: 26 efectos nativos en tres prioridades (P0/P1/P2) con
+  perillas virtuales, bypass, reset, parámetros en vivo y analizadores de
+  spectrum, peak/RMS/LUFS y tuner.
+- **Plugins open source**: host VST2/VST3/LV2 con editores nativos VST2/VST3
+  compartiendo la instancia de audio, panel genérico de parámetros como fallback
+  y para LV2, catálogo recomendado con instalación por paquetes y descarga de
+  orquestas.
 - **Timeline multipista**: zoom con Ctrl+scroll anclado al puntero, rail visible
   y topes, scroll, ruler, playhead, snap, selección, mover, recortar, dividir,
   fades, undo/redo.
@@ -39,12 +46,14 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
   time-stretch/pitch con Rubber Band, cortar/copiar/pegar/borrar. Las ediciones
   se aplican como una nueva versión del audio.
 - **Plugins**:
-  - VST3 y VST2 como procesamiento offline por clip.
-  - Cadena **Master FX** en tiempo real (VST2/VST3) con bypass.
+  - Inserts VST2/VST3/LV2 por pista, bus y Master en tiempo real, con bypass,
+    reordenamiento, editores nativos VST2/VST3 y panel genérico de parámetros.
+  - Cadena completa de proyecto: clips → inserts → buses → Master FX.
   - CLAP compila y tiene probe, pero no hay plugin instalado para probar.
-  - Plugins de Windows vía yabridge.
-- **MIDI/VSTi**: pistas de instrumento, clips MIDI, piano roll (agregar, mover,
-  redimensionar, duplicar, borrar notas), render VST2 offline con ZynAddSubFX.
+  - Plugins de Windows vía yabridge (SPAN VST3 verificado).
+- **MIDI/VSTi**: pistas de instrumento, clips MIDI, piano roll dockeable o
+  flotante (agregar, mover, redimensionar, duplicar, borrar notas), playback
+  VST2/VST3 en tiempo real y bounce/export offline con ZynAddSubFX.
 - **Proyecto**: JSON versionado, autosave cada 30 s, recuperación de autosave,
   export por CLI.
 - **Empaquetado**: PKGBUILD validado (`.pkg.tar.zst`), AppDir y script de
@@ -94,11 +103,15 @@ yabridgectl add "$HOME/.wine/drive_c/Program Files/Common Files/VST3"
 yabridgectl sync
 ```
 
-En la pestaña **Plugins** podés:
+En la pestaña **Mezclador** podés:
 
-- seleccionar un efecto VST3/VST2 y aplicarlo al clip seleccionado (offline),
-- añadirlo al **Master FX** para procesamiento en tiempo real,
-- seleccionar un VST2 y renderizar un clip MIDI a audio (VSTi offline).
+- añadir efectos built-in o externos a cualquier pista, bus o al Master,
+- reordenarlos, hacer bypass o abrir su editor nativo (VST2/VST3),
+- asignar un VSTi a una pista de instrumento y reproducir sus clips MIDI,
+- enrutar la salida de una pista a un bus o al Master.
+
+El export WAV/MP4 usa el mismo rack que el playback: inserts, buses, VSTi y
+Master, con la ganancia y el limitador finales.
 
 Edirol Orchestra se cargaría por el mismo camino VST2 una vez instalado y
 puenteado con yabridge. El host fue probado con ZynAddSubFX y ZynChorus.

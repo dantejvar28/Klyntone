@@ -26,3 +26,32 @@ pub trait MasterProcessor: Send {
         "Master FX"
     }
 }
+
+/// A real-time processor that renders the complete project, including per-track
+/// inserts and buses.
+///
+/// Implementations are built on the control thread and moved once into the
+/// audio callback. They must not allocate, lock or block in [`Self::process`].
+pub trait ProjectProcessor: Send {
+    /// Renders `frames` interleaved stereo frames into `out`.
+    ///
+    /// The returned audio is pre-master: the engine still applies the live
+    /// master gain and output soft limiter after this call.
+    fn process(
+        &mut self,
+        snapshot: &crate::MixSnapshot,
+        playhead: i64,
+        out: &mut [f32],
+        frames: usize,
+    ) -> Result<(), String>;
+
+    /// Reported latency in samples. No automatic delay compensation is done.
+    fn latency_samples(&self) -> usize {
+        0
+    }
+
+    /// Human-readable name for diagnostics.
+    fn name(&self) -> &str {
+        "Project Processor"
+    }
+}
