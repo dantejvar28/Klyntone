@@ -6,6 +6,7 @@ members = [
     "crates/klyntone-dsp",
     "crates/klyntone-media",
     "crates/klyntone-plugin",
+    "crates/klyntone-plugin-lv2",
     "crates/klyntone-plugin-vst2",
     "crates/klyntone-ui",
     "crates/klyntone-app",

@@ -14,13 +14,15 @@ use klyntone_media::PeakPyramid;
 use crate::gradient::paint_vertical_gradient;
 use crate::icons::{IconSet, paint_icon};
 use crate::theme::{
-    ACCENT, ACCENT_WARM, BG_DARKEST, BG_PANEL, BG_RAISED, BG_RULER, BG_TRACK, BG_TRACK_ALT, GRID,
-    GRID_FAINT, PLAYHEAD, TEXT, TEXT_DIM,
+    ACCENT, ACCENT_WARM, BG_DARKEST, BG_HOVER, BG_PANEL, BG_RAISED, BG_RULER, BG_TRACK,
+    BG_TRACK_ALT, GRID, GRID_FAINT, PLAYHEAD, TEXT, TEXT_DIM,
 };
 
 const RULER_HEIGHT: f32 = 24.0;
 const HEADER_WIDTH: f32 = 210.0;
 const SCROLLBAR_HEIGHT: f32 = 14.0;
+const ADD_TRACK_FOOTER_HEIGHT: f32 = 58.0;
+const ADD_TRACK_BUTTON_SIZE: f32 = 42.0;
 const CLIP_EDGE_GRAB: f32 = 6.0;
 const MIN_PIXELS_PER_SECOND: f32 = 2.0;
 const MAX_PIXELS_PER_SECOND: f32 = 6000.0;
@@ -60,6 +62,10 @@ pub enum TimelineAction {
     OpenClip {
         track: TrackId,
         clip: ClipId,
+    },
+    AddTrack {
+        kind: TrackKind,
+        after_selected: bool,
     },
 }
 
@@ -105,6 +111,10 @@ pub struct TimelineState {
     drag: Option<DragState>,
     pub last_visible_seconds: f64,
     last_lane_left: f32,
+    /// Persisted checkbox state for the add-track popup.
+    pub add_after_selected: bool,
+    /// Set by the Ctrl+T shortcut to open the add-track popup.
+    pub open_add_menu: bool,
 }
 
 impl Default for TimelineState {
@@ -122,6 +132,8 @@ impl Default for TimelineState {
             drag: None,
             last_visible_seconds: 10.0,
             last_lane_left: HEADER_WIDTH,
+            add_after_selected: false,
+            open_add_menu: false,
         }
     }
 }
@@ -194,6 +206,15 @@ impl<'a> TimelineWidget<'a> {
             pos2(rect.left(), body_rect.top()),
             pos2(rect.left() + HEADER_WIDTH, body_rect.bottom()),
         );
+        let show_add_button = body_rect.height() > ADD_TRACK_FOOTER_HEIGHT + 24.0;
+        let add_footer_rect = Rect::from_min_max(
+            pos2(rect.left(), body_rect.bottom() - ADD_TRACK_FOOTER_HEIGHT),
+            pos2(rect.left() + HEADER_WIDTH, body_rect.bottom()),
+        );
+        let add_button_rect = Rect::from_center_size(
+            add_footer_rect.center(),
+            vec2(ADD_TRACK_BUTTON_SIZE, ADD_TRACK_BUTTON_SIZE),
+        );
 
         if lanes_rect.width() <= 10.0 || body_rect.height() <= 10.0 {
             return TimelineResponse { actions };
@@ -229,17 +250,23 @@ impl<'a> TimelineWidget<'a> {
         self.state.last_lane_left = lane_left;
 
         // ---------------------------------------------------------------- input
-        self.handle_input(
-            ui,
-            &response,
-            ruler_rect,
-            lanes_rect,
-            headers_rect,
-            body_rect,
-            sample_rate,
-            &x_to_time,
-            &mut actions,
-        );
+        let pointer_over_add_footer = ui
+            .ctx()
+            .pointer_hover_pos()
+            .is_some_and(|pointer| show_add_button && add_footer_rect.contains(pointer));
+        if !pointer_over_add_footer {
+            self.handle_input(
+                ui,
+                &response,
+                ruler_rect,
+                lanes_rect,
+                headers_rect,
+                body_rect,
+                sample_rate,
+                &x_to_time,
+                &mut actions,
+            );
+        }
 
         let scroll = self.state.scroll_seconds;
         let pps = self.state.pixels_per_second;
@@ -367,12 +394,146 @@ impl<'a> TimelineWidget<'a> {
         // -------------------------------------------------------------- empty UI
         if self.project.tracks.is_empty() {
             painter.text(
-                lanes_rect.center(),
+                pos2(lanes_rect.center().x, lanes_rect.center().y - 44.0),
                 Align2::CENTER_CENTER,
                 "Importá audio o video para comenzar",
                 FontId::proportional(16.0),
                 TEXT_DIM,
             );
+            let empty_button_rect = Rect::from_center_size(
+                pos2(lanes_rect.center().x, lanes_rect.center().y + 26.0),
+                vec2(250.0, 44.0),
+            );
+            let empty_response = ui.interact(
+                empty_button_rect,
+                ui.make_persistent_id("empty_add_track"),
+                Sense::click(),
+            );
+            let fill = if empty_response.is_pointer_button_down_on() {
+                ACCENT.gamma_multiply(0.55)
+            } else if empty_response.hovered() {
+                BG_HOVER
+            } else {
+                BG_RAISED
+            };
+            painter.rect_filled(empty_button_rect, CornerRadius::same(7), fill);
+            painter.rect_stroke(
+                empty_button_rect,
+                CornerRadius::same(7),
+                Stroke::new(
+                    1.0,
+                    if empty_response.hovered() {
+                        ACCENT
+                    } else {
+                        GRID
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            paint_icon(
+                &painter,
+                &self.icons.plus,
+                Rect::from_center_size(
+                    pos2(
+                        empty_button_rect.left() + 26.0,
+                        empty_button_rect.center().y,
+                    ),
+                    vec2(18.0, 18.0),
+                ),
+                TEXT,
+            );
+            painter.text(
+                pos2(
+                    empty_button_rect.left() + 46.0,
+                    empty_button_rect.center().y,
+                ),
+                Align2::LEFT_CENTER,
+                "Agregar pista de audio",
+                FontId::proportional(14.0),
+                TEXT,
+            );
+            if empty_response.clicked() {
+                actions.push(TimelineAction::AddTrack {
+                    kind: TrackKind::Audio,
+                    after_selected: false,
+                });
+            }
+        }
+
+        // --------------------------------------------------- add-track footer
+        if show_add_button {
+            let add_response = ui.interact(
+                add_button_rect,
+                ui.make_persistent_id("add_track_button"),
+                Sense::click(),
+            );
+            painter.rect_filled(add_footer_rect, CornerRadius::ZERO, BG_PANEL);
+            painter.line_segment(
+                [add_footer_rect.left_top(), add_footer_rect.right_top()],
+                Stroke::new(1.0, GRID_FAINT),
+            );
+            let fill = if add_response.is_pointer_button_down_on() {
+                ACCENT.gamma_multiply(0.55)
+            } else if add_response.hovered() {
+                BG_HOVER
+            } else {
+                BG_RAISED
+            };
+            painter.rect_filled(add_button_rect, CornerRadius::same(7), fill);
+            painter.rect_stroke(
+                add_button_rect,
+                CornerRadius::same(7),
+                Stroke::new(1.0, if add_response.hovered() { ACCENT } else { GRID }),
+                StrokeKind::Inside,
+            );
+            paint_icon(
+                &painter,
+                &self.icons.plus,
+                Rect::from_center_size(add_button_rect.center(), vec2(22.0, 22.0)),
+                TEXT,
+            );
+            add_response.clone().on_hover_text("Agregar pista (Ctrl+T)");
+
+            let add_clicked = add_response.clicked()
+                || (response.clicked()
+                    && response
+                        .interact_pointer_pos()
+                        .is_some_and(|pointer| add_button_rect.contains(pointer)));
+            if add_clicked {
+                self.state.open_add_menu = !self.state.open_add_menu;
+            }
+            if self.state.open_add_menu {
+                let mut after_selected = self.state.add_after_selected;
+                let mut chosen = None;
+                let menu = egui::Area::new(ui.make_persistent_id("add_track_menu"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(pos2(
+                        add_button_rect.right() + 8.0,
+                        add_button_rect.top() - 4.0,
+                    ))
+                    .pivot(egui::Align2::LEFT_BOTTOM)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::menu(ui.style()).show(ui, |ui| {
+                            chosen = add_track_menu_ui(ui, &mut after_selected);
+                        });
+                    });
+                self.state.add_after_selected = after_selected;
+                let menu_rect = menu.response.rect;
+                let clicked_outside = ui.ctx().input(|input| input.pointer.any_click())
+                    && ui.ctx().pointer_interact_pos().is_some_and(|pointer| {
+                        !menu_rect.contains(pointer) && !add_button_rect.contains(pointer)
+                    });
+                let escape = ui.ctx().input(|input| input.key_pressed(egui::Key::Escape));
+                if let Some(kind) = chosen {
+                    actions.push(TimelineAction::AddTrack {
+                        kind,
+                        after_selected,
+                    });
+                    self.state.open_add_menu = false;
+                } else if clicked_outside || escape {
+                    self.state.open_add_menu = false;
+                }
+            }
         }
 
         // ------------------------------------------------------------- footer
@@ -1316,6 +1477,30 @@ fn ellipsize(painter: &egui::Painter, text: &str, font: FontId, max_width: f32) 
     }
     result.push('…');
     result
+}
+
+fn add_track_menu_ui(ui: &mut Ui, after_selected: &mut bool) -> Option<TrackKind> {
+    ui.set_min_width(220.0);
+    let mut chosen = None;
+    if ui.button("Pista de audio").clicked() {
+        chosen = Some(TrackKind::Audio);
+        ui.close();
+    }
+    if ui.button("Pista de instrumento").clicked() {
+        chosen = Some(TrackKind::Instrument);
+        ui.close();
+    }
+    if ui.button("Pista de video").clicked() {
+        chosen = Some(TrackKind::Video);
+        ui.close();
+    }
+    if ui.button("Pista de bus").clicked() {
+        chosen = Some(TrackKind::Bus);
+        ui.close();
+    }
+    ui.separator();
+    ui.checkbox(after_selected, "Insertar después de la seleccionada");
+    chosen
 }
 
 fn header_badge_rect(header_rect: Rect, index: usize) -> (HeaderBadge, Rect) {

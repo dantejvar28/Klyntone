@@ -76,6 +76,7 @@ crates/
 
 ### F1 — Timeline y reproducción
 
+- [x] Botón `+` fijo en encabezados para agregar pistas (audio/instrumento/video/bus) y `Ctrl+T`.
 - [x] Importación de audio y video.
 - [x] Peaks y waveforms.
 - [x] Timeline con zoom, scroll, playhead, selección.
@@ -101,12 +102,16 @@ crates/
 
 - [x] VST3/CLAP. VST3 verificado; CLAP compila pero no hay plugin instalado.
 - [x] VST2 (Edirol Orchestra y otros). Host verificado con Zyn; Edirol no instalado.
-- [ ] Parámetros, estado, automatización, PDC.
+- [x] Host LV2 en Master FX (ZynChorus verificado) con URID/options.
+- [x] Catálogo de plugins open source con instalación por paquetes y “Instalar todos”.
+- [ ] Inserts LV2 por pista, parámetros, estado, automatización, PDC.
 - [ ] Panel genérico embebido y editores nativos.
 
 ### F5 — MIDI y VSTi (parcial)
 
 - [x] Instrument tracks, piano roll.
+- [x] Catálogo/descarga de VSCO 2 CE, Sonatina y VPO; sfizz recomendado.
+- [ ] Plantilla/demo orquestal y playback MIDI en tiempo real.
 - [ ] Entrada MIDI, grabación, cuantización.
 - [ ] Transporte a plugins.
 
@@ -120,5 +125,6 @@ crates/
 ### F7 — Empaquetado (en curso)
 
 - [x] PKGBUILD/AppImage. PKGBUILD validado; AppDir/script AppImage (falta appimagetool).
+- [x] `optdepends` de la suite open source, `lilv` en depends y script de orquestas instalado.
 - [x] Integración yabridge (scanner + VST3 SPAN).
 - [~] Recuperación de crash, presets, pulido. Autosave/recovery hecho; presets pendientes.

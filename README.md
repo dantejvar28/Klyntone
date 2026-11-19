@@ -21,6 +21,10 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
 - **UI compacta**: fila de menú superior (`Archivo/Editar/Pista/Ver/Ayuda`) y
   barra de controles con fondo degradado, logo degradado, volumen master con
   píldora degradada y medidor; tema oscuro y paneles ajustables.
+- **Gestión de pistas**: botón `+` fijo al pie de los encabezados y menú para
+  crear pistas de audio, instrumento, video o bus (`Ctrl+T` abre el menú).
+- **Plugins open source**: host LV2 para master FX y catálogo de plugins
+  recomendados con instalación por paquetes y descarga de orquestas.
 - **Timeline multipista**: zoom con Ctrl+scroll anclado al puntero, rail visible
   y topes, scroll, ruler, playhead, snap, selección, mover, recortar, dividir,
   fades, undo/redo.

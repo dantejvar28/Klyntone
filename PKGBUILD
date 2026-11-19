@@ -14,8 +14,30 @@ depends=(
   'wayland'
   'vulkan-icd-loader'
   'rubberband'
+  'lilv'
 )
 makedepends=('rust' 'cargo' 'pkgconf' 'clang' 'base-devel')
+optdepends=(
+  'polkit: instalar plugins desde el catálogo'
+  'curl: descargar librerías de orquesta'
+  'unzip: extraer librerías de orquesta'
+  'surge-xt-vst3: sintetizador Surge XT'
+  'dexed-vst3: sintetizador FM Dexed'
+  'ob-xf-vst3: sintetizador Oberheim OB-Xf'
+  'odin2-synthesizer-vst3: sintetizador Odin 2'
+  'cardinal-vst3: sintetizador modular Cardinal'
+  'sfizz-vst3: sampler SFZ para orquestas'
+  'drumgizmo-lv2: batería DrumGizmo'
+  'geonkick-vst3: percusión Geonkick'
+  'lsp-plugins-vst3: suite de efectos LSP'
+  'dragonfly-reverb-vst3: reverbs Dragonfly'
+  'zam-plugins-vst3: efectos ZamAudio'
+  'aida-x-vst3: modelos de amplificadores AIDA-X'
+  'master_me-vst3: mastering Master Me'
+  'calf: suite de efectos LV2'
+  'x42-plugins-lv2: utilidades LV2 x42'
+  'distrho-ports-vst3: efectos DISTRHO'
+)
 options=(!lto)
 source=()
 sha256sums=()
@@ -35,4 +57,6 @@ package() {
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 THIRD_PARTY_LICENSES.md \
     "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES.md"
+  install -Dm755 scripts/install_orchestra.sh \
+    "$pkgdir/usr/share/klyntone/scripts/install_orchestra.sh"
 }

@@ -38,7 +38,7 @@ herramientas de restauración están operativos.
 - Sample editor: normalización, fades, EQ, compresor, gate, noise reduction,
   de-hum, de-click, time/pitch y loudness; aplica como nueva versión WAV.
 - Export: WAV 9 s 48 kHz estéreo, MP4 H.264 1080p + AAC.
-- 152 tests en total (workspace completo), 0 fallos, 6 ignorados.
+- 160 tests en total (workspace completo), 0 fallos, 6 ignorados.
 - Capturas de la UI tomadas en un workspace dedicado y en pantalla completa
   (1920×1080) para que la app se vea entera, sin otras ventanas.
 - `cargo clippy --workspace --all-targets -- -D warnings` limpio.
@@ -72,15 +72,34 @@ herramientas de restauración están operativos.
 - Botones de transporte con base, hover, estado presionado, estado activo y
   tooltips; todos usan el mismo tamaño. Evidencia: `docs/screenshots/ui-hover.png`.
 - Export CLI release verificado (WAV 48 kHz estéreo, 9 s).
+- **Botón + de pistas**: fijo al pie de la columna de encabezados, con menú de
+  audio/instrumento/video/bus, checkbox para insertar después de la seleccionada
+  y atajo `Ctrl+T`. El estado vacío ofrece agregar la primera pista.
+- **Host LV2**: descubrimiento existente, carga de efectos LV2 en Master FX,
+  puertos de audio/control, URID map/unmap y feature `options` para plugins
+  como ZynChorus. Probado con `ZynChorus.lv2` en master (render y proceso).
+- **Catálogo open source**: ventana `Ayuda > Plugins recomendados`, filtros por
+  categoría/formato, detección de plugins instalados, comando `pacman` para
+  instalación individual, botón “Instalar todos” y opción de incluir orquestas.
+  Evidencia: `docs/screenshots/catalog.png`.
+- **Orquestas**: catálogo con VSCO 2 CE (CC0), Sonatina (CC Sampling Plus 1.0)
+  y Virtual Playing Orchestra; descarga de VSCO/Sonatina mediante
+  `scripts/install_orchestra.sh` y descarga externa de VPO.
+- **Empaquetado**: `PKGBUILD` incluye `lilv` como dependencia, script de
+  orquestas y `optdepends` para la suite de plugins recomendada.
 
 ## Limitaciones conocidas
 
 - Edirol Orchestra no está instalado en el prefix Wine; el camino VST2 está
   probado con ZynAddSubFX/ZynChorus y un mock.
 - CLAP compila y tiene probe, pero no hay plugin CLAP instalado para probar.
+- LV2 está soportado en Master FX; los inserts LV2 por pista, la persistencia
+  de estado y el panel genérico de parámetros siguen pendientes.
 - La cadena maestra es en tiempo real; los inserts por pista y la automatización
   de parámetros todavía no están implementados.
 - El render VSTi es offline (bounce a audio), no playback MIDI en tiempo real.
+  Las orquestas descargadas ya se pueden usar con sfizz, pero el playback
+  orquestal en vivo depende de F5.
 - La UI de parámetros de plugins es una lista + master rack; falta el panel
   genérico de parámetros y la automatización.
 - El render VSTi es offline; no hay entrada MIDI ni transporte MIDI en tiempo real.

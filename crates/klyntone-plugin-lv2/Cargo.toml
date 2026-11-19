@@ -1,0 +1,10 @@
+[package]
+name = "klyntone-plugin-lv2"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lilv = "0.3"
+lv2_raw = { version = "0.3", features = ["sys"] }
+tracing = { workspace = true }

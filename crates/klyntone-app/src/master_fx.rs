@@ -9,6 +9,7 @@ use std::path::Path;
 
 use klyntone_audio::MasterProcessor;
 use klyntone_core::{EffectSlot, PluginFormat};
+use klyntone_plugin_lv2::Lv2Plugin;
 use klyntone_plugin_vst2::Vst2Plugin;
 use vst3_host::Vst3Host;
 use vst3_host::audio::AudioBuffers;
@@ -40,6 +41,11 @@ impl MasterPluginChain {
                     BLOCK_SIZE,
                 )?)),
                 PluginFormat::Vst2 => MasterEffect::Vst2(Box::new(Vst2Effect::new(
+                    &slot.path,
+                    sample_rate,
+                    BLOCK_SIZE,
+                )?)),
+                PluginFormat::Lv2 => MasterEffect::Lv2(Box::new(Lv2Effect::new(
                     &slot.path,
                     sample_rate,
                     BLOCK_SIZE,
@@ -83,6 +89,7 @@ impl MasterProcessor for MasterPluginChain {
 enum MasterEffect {
     Vst3(Box<Vst3Effect>),
     Vst2(Box<Vst2Effect>),
+    Lv2(Box<Lv2Effect>),
 }
 
 impl MasterEffect {
@@ -90,6 +97,7 @@ impl MasterEffect {
         match self {
             Self::Vst3(effect) => effect.process(buffer, frames),
             Self::Vst2(effect) => effect.process(buffer, frames),
+            Self::Lv2(effect) => effect.process(buffer, frames),
         }
     }
 
@@ -97,6 +105,7 @@ impl MasterEffect {
         match self {
             Self::Vst3(effect) => effect.latency,
             Self::Vst2(effect) => effect.latency,
+            Self::Lv2(effect) => effect.plugin.latency_samples(),
         }
     }
 }
@@ -309,5 +318,52 @@ impl Drop for Vst2Effect {
     fn drop(&mut self) {
         let _ = self.plugin.suspend();
         let _ = self.plugin.close();
+    }
+}
+
+struct Lv2Effect {
+    plugin: Lv2Plugin,
+}
+
+impl Lv2Effect {
+    fn new(path: &Path, sample_rate: u32, block_size: usize) -> Result<Self, String> {
+        let plugin = Lv2Plugin::load(path, sample_rate as f64, block_size)?;
+        if plugin.controls().is_empty() {
+            tracing::debug!(plugin = plugin.name(), "LV2 effect without controls");
+        }
+        Ok(Self { plugin })
+    }
+
+    fn process(&mut self, buffer: &mut [f32], frames: usize) -> Result<(), String> {
+        self.plugin.process(buffer, frames)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use klyntone_audio::MasterProcessor;
+    use klyntone_core::PluginSlotId;
+
+    #[test]
+    fn lv2_master_effect_processes_when_available() {
+        let path = Path::new("/usr/lib/lv2/ZynChorus.lv2");
+        if !path.is_dir() {
+            return;
+        }
+        let slot = EffectSlot {
+            id: PluginSlotId::new(),
+            name: "ZynChorus".to_string(),
+            format: PluginFormat::Lv2,
+            path: path.to_path_buf(),
+            bypassed: false,
+            state_path: None,
+        };
+        let mut chain = MasterPluginChain::new(&[slot], 48_000).expect("load LV2 master");
+        let mut buffer = vec![0.0f32; 512];
+        buffer[0] = 0.1;
+        buffer[1] = 0.1;
+        chain.process(&mut buffer, 256).expect("process LV2 master");
+        assert!(buffer.iter().all(|sample| sample.is_finite()));
     }
 }

@@ -29,6 +29,7 @@ use klyntone_ui::{
     theme, zoom_slider_sized,
 };
 
+use crate::catalog::{self, CatalogEntry, CatalogFilter};
 use crate::master_fx::MasterPluginChain;
 use crate::settings::Settings;
 
@@ -36,6 +37,7 @@ type AudioCache = HashMap<AssetId, Arc<Vec<f32>>>;
 type ChannelMap = HashMap<AssetId, u16>;
 
 const STATUS_DURATION: Duration = Duration::from_secs(7);
+const ORCHESTRA_SCRIPT: &str = include_str!("../../../scripts/install_orchestra.sh");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InspectorTab {
@@ -70,13 +72,12 @@ enum MenuAction {
     SplitAtPlayhead,
     DeleteClip,
     SampleEditor,
-    AddAudioTrack,
-    AddInstrumentTrack,
+    AddTrack(TrackKind),
     AddMidiClip,
-    AddVideoTrack,
     ZoomFit,
     SetVideoPanel(VideoPanelPosition),
     Settings,
+    Catalog,
     About,
     Quit,
 }
@@ -350,6 +351,11 @@ pub struct KlyntoneApp {
     plugins: Vec<PluginInfo>,
     plugins_error: Option<String>,
     selected_plugin: Option<usize>,
+    catalog_filter: CatalogFilter,
+    catalog_include_orchestras: bool,
+    catalog_busy: bool,
+    catalog_status: String,
+    catalog_install_rx: Option<Receiver<Result<String, String>>>,
     plugin_render_rx: Option<Receiver<PluginRenderOutcome>>,
     plugin_render_in_flight: bool,
     vsti_render_rx: Option<Receiver<VstiRenderOutcome>>,
@@ -361,6 +367,7 @@ pub struct KlyntoneApp {
     project_path: Option<PathBuf>,
     inspector_tab: InspectorTab,
     show_settings: bool,
+    show_catalog_window: bool,
     show_about: bool,
     confirm_new: bool,
     status: String,
@@ -413,6 +420,11 @@ impl KlyntoneApp {
             plugins: Vec::new(),
             plugins_error: None,
             selected_plugin: None,
+            catalog_filter: CatalogFilter::All,
+            catalog_include_orchestras: false,
+            catalog_busy: false,
+            catalog_status: String::new(),
+            catalog_install_rx: None,
             plugin_render_rx: None,
             plugin_render_in_flight: false,
             vsti_render_rx: None,
@@ -424,6 +436,7 @@ impl KlyntoneApp {
             project_path: None,
             inspector_tab: InspectorTab::Inspector,
             show_settings: false,
+            show_catalog_window: false,
             show_about: false,
             confirm_new: false,
             status: "Listo. Importá audio o video para comenzar.".to_string(),
@@ -688,7 +701,10 @@ impl KlyntoneApp {
             .iter()
             .find(|plugin| {
                 plugin.name.to_lowercase().contains(&needle)
-                    && matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
+                    && matches!(
+                        plugin.format,
+                        PluginFormat::Vst2 | PluginFormat::Vst3 | PluginFormat::Lv2
+                    )
             })
             .or_else(|| {
                 self.plugins
@@ -741,7 +757,10 @@ impl KlyntoneApp {
             .find(|plugin| {
                 plugin.name.to_lowercase().contains(&needle)
                     && !plugin.is_instrument
-                    && matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
+                    && matches!(
+                        plugin.format,
+                        PluginFormat::Vst2 | PluginFormat::Vst3 | PluginFormat::Lv2
+                    )
             })
             .cloned();
         let Some(plugin) = plugin else {
@@ -1625,6 +1644,231 @@ impl KlyntoneApp {
         }
     }
 
+    fn poll_catalog_install(&mut self) {
+        let Some(rx) = &self.catalog_install_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(message)) => {
+                self.catalog_install_rx = None;
+                self.catalog_busy = false;
+                self.catalog_status = message;
+                self.rescan_plugins();
+            }
+            Ok(Err(error)) => {
+                self.catalog_install_rx = None;
+                self.catalog_busy = false;
+                self.catalog_status = error;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.catalog_install_rx = None;
+                self.catalog_busy = false;
+                self.catalog_status = "El instalador terminó inesperadamente".to_string();
+            }
+        }
+    }
+
+    fn start_catalog_install(&mut self, packages: Vec<String>, include_orchestras: bool) {
+        if self.catalog_busy {
+            return;
+        }
+        if packages.is_empty() && !include_orchestras {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.catalog_install_rx = Some(rx);
+        self.catalog_busy = true;
+        self.catalog_status = if include_orchestras {
+            "Instalando plugins y descargando orquestas…".to_string()
+        } else {
+            format!("Instalando {}…", packages.join(", "))
+        };
+        std::thread::spawn(move || {
+            let result = (|| -> Result<String, String> {
+                let mut messages = Vec::new();
+                if !packages.is_empty() {
+                    messages.push(catalog::install_packages(&packages)?);
+                }
+                if include_orchestras {
+                    for id in ["vsco2", "sonatina"] {
+                        messages.push(catalog::install_orchestra(ORCHESTRA_SCRIPT, id)?);
+                    }
+                }
+                Ok(messages.join(" · "))
+            })();
+            let _ = tx.send(result);
+        });
+    }
+
+    fn start_catalog_orchestra(&mut self, id: &'static str) {
+        if self.catalog_busy {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.catalog_install_rx = Some(rx);
+        self.catalog_busy = true;
+        self.catalog_status = format!("Preparando descarga de orquesta ({id})…");
+        std::thread::spawn(move || {
+            let _ = tx.send(catalog::install_orchestra(ORCHESTRA_SCRIPT, id));
+        });
+    }
+
+    fn catalog_entry_installed(&self, entry: &CatalogEntry) -> bool {
+        if entry.orchestra {
+            return catalog::is_orchestra_installed(entry.id);
+        }
+        entry.match_names.iter().any(|needle| {
+            let needle = needle.to_lowercase();
+            self.plugins
+                .iter()
+                .any(|plugin| plugin.name.to_lowercase().contains(&needle))
+        })
+    }
+
+    fn show_catalog(&mut self, ui: &mut egui::Ui) {
+        enum CatalogAction {
+            Packages(Vec<String>),
+            Orchestra(&'static str),
+            OpenUrl(&'static str),
+            OpenPath(std::path::PathBuf),
+            CopyCommand(String),
+        }
+
+        ui.label(
+            RichText::new("Plugins y librerías open source recomendados. No se empaquetan binarios de terceros.")
+                .small()
+                .color(theme::TEXT_DIM),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for filter in CatalogFilter::ALL {
+                if ui
+                    .selectable_label(self.catalog_filter == filter, filter.label())
+                    .clicked()
+                {
+                    self.catalog_filter = filter;
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let enabled = !self.catalog_busy;
+            if ui
+                .add_enabled(enabled, egui::Button::new("Instalar todos"))
+                .clicked()
+            {
+                let packages = catalog::ENTRIES
+                    .iter()
+                    .filter_map(|entry| entry.package.map(str::to_string))
+                    .collect();
+                self.start_catalog_install(packages, self.catalog_include_orchestras);
+            }
+            ui.add_enabled(
+                enabled,
+                egui::Checkbox::new(
+                    &mut self.catalog_include_orchestras,
+                    "Incluir orquestas (VSCO + Sonatina)",
+                ),
+            );
+            if self.catalog_busy {
+                ui.spinner();
+            }
+        });
+        if !self.catalog_status.is_empty() {
+            ui.label(
+                RichText::new(&self.catalog_status)
+                    .small()
+                    .color(theme::ACCENT_WARM),
+            );
+        }
+        let mut action = None;
+        egui::ScrollArea::vertical()
+            .max_height(430.0)
+            .show(ui, |ui| {
+                for entry in catalog::ENTRIES {
+                    let installed = self.catalog_entry_installed(entry);
+                    if !self.catalog_filter.matches(entry, installed) {
+                        continue;
+                    }
+                    ui.group(|ui| {
+                        ui.label(RichText::new(entry.name).strong());
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {} · {} · {}",
+                                entry.vendor,
+                                entry.category.label(),
+                                entry.format,
+                                entry.license
+                            ))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                        );
+                        ui.label(
+                            RichText::new(entry.description)
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            if installed {
+                                ui.label(
+                                    RichText::new("Instalado")
+                                        .small()
+                                        .color(Color32::from_rgb(100, 200, 140)),
+                                );
+                                if entry.orchestra && ui.small_button("Abrir carpeta").clicked() {
+                                    action = Some(CatalogAction::OpenPath(catalog::orchestra_dir(
+                                        entry.id,
+                                    )));
+                                }
+                            } else if let Some(package) = entry.package {
+                                if ui
+                                    .add_enabled(!self.catalog_busy, egui::Button::new("Instalar"))
+                                    .clicked()
+                                {
+                                    action =
+                                        Some(CatalogAction::Packages(vec![package.to_string()]));
+                                }
+                            } else if entry.orchestra
+                                && ui
+                                    .add_enabled(!self.catalog_busy, egui::Button::new("Descargar"))
+                                    .clicked()
+                            {
+                                action = Some(CatalogAction::Orchestra(entry.id));
+                            }
+                            if let Some(url) = entry.url
+                                && ui.small_button("Página").clicked()
+                            {
+                                action = Some(CatalogAction::OpenUrl(url));
+                            }
+                            if let Some(package) = entry.package
+                                && ui.small_button("Copiar comando").clicked()
+                            {
+                                action = Some(CatalogAction::CopyCommand(package.to_string()));
+                            }
+                            ui.label(RichText::new(entry.size).small().color(theme::TEXT_DIM));
+                        });
+                    });
+                }
+            });
+        match action {
+            Some(CatalogAction::Packages(packages)) => {
+                self.start_catalog_install(packages, false);
+            }
+            Some(CatalogAction::Orchestra(id)) => self.start_catalog_orchestra(id),
+            Some(CatalogAction::OpenUrl(url)) => {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+            Some(CatalogAction::OpenPath(path)) => {
+                let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+            }
+            Some(CatalogAction::CopyCommand(package)) => {
+                let command = catalog::pacman_command(&[package]);
+                ui.ctx().copy_text(command.clone());
+                self.catalog_status = format!("Comando copiado: {command}");
+            }
+            None => {}
+        }
+    }
+
     // ------------------------------------------------------------------- UI
 
     fn set_status(&mut self, message: impl Into<String>) {
@@ -1646,8 +1890,8 @@ impl KlyntoneApp {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
-        let (space, home, escape, delete, ctrl_s, ctrl_o, ctrl_z, ctrl_shift_z, ctrl_e, f) = ctx
-            .input(|i| {
+        let (space, home, escape, delete, ctrl_s, ctrl_o, ctrl_z, ctrl_shift_z, ctrl_e, ctrl_t, f) =
+            ctx.input(|i| {
                 (
                     i.key_pressed(egui::Key::Space),
                     i.key_pressed(egui::Key::Home),
@@ -1658,6 +1902,7 @@ impl KlyntoneApp {
                     i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z),
                     i.modifiers.command && i.modifiers.shift && i.key_pressed(egui::Key::Z),
                     i.modifiers.command && i.key_pressed(egui::Key::E),
+                    i.modifiers.command && i.key_pressed(egui::Key::T),
                     i.key_pressed(egui::Key::F),
                 )
             });
@@ -1687,6 +1932,9 @@ impl KlyntoneApp {
         }
         if ctrl_e {
             self.split_selected_at_playhead();
+        }
+        if ctrl_t {
+            self.timeline.open_add_menu = true;
         }
         if f {
             self.zoom_fit();
@@ -1863,19 +2111,24 @@ impl KlyntoneApp {
                         });
                         ui.menu_button(check("Pista"), |ui| {
                             if ui.button("Añadir pista de audio").clicked() {
-                                action = Some(MenuAction::AddAudioTrack);
+                                action = Some(MenuAction::AddTrack(TrackKind::Audio));
                                 ui.close();
                             }
                             if ui.button("Añadir pista de instrumento").clicked() {
-                                action = Some(MenuAction::AddInstrumentTrack);
-                                ui.close();
-                            }
-                            if ui.button("Añadir clip MIDI").clicked() {
-                                action = Some(MenuAction::AddMidiClip);
+                                action = Some(MenuAction::AddTrack(TrackKind::Instrument));
                                 ui.close();
                             }
                             if ui.button("Añadir pista de video").clicked() {
-                                action = Some(MenuAction::AddVideoTrack);
+                                action = Some(MenuAction::AddTrack(TrackKind::Video));
+                                ui.close();
+                            }
+                            if ui.button("Añadir pista de bus").clicked() {
+                                action = Some(MenuAction::AddTrack(TrackKind::Bus));
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Añadir clip MIDI").clicked() {
+                                action = Some(MenuAction::AddMidiClip);
                                 ui.close();
                             }
                         });
@@ -1907,6 +2160,11 @@ impl KlyntoneApp {
                             }
                         });
                         ui.menu_button(check("Ayuda"), |ui| {
+                            if ui.button("Plugins recomendados…").clicked() {
+                                action = Some(MenuAction::Catalog);
+                                ui.close();
+                            }
+                            ui.separator();
                             if ui.button("Acerca de Klyntone").clicked() {
                                 action = Some(MenuAction::About);
                                 ui.close();
@@ -2139,6 +2397,36 @@ impl KlyntoneApp {
             .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(53, 68, 82));
     }
 
+    fn add_track(&mut self, kind: TrackKind, after_selected: bool) {
+        let selected = if after_selected {
+            self.timeline.selected_track
+        } else {
+            None
+        };
+        let mut created = None;
+        let result = self.history.edit(
+            format!("Añadir pista de {}", kind.label().to_lowercase()),
+            |project| {
+                let id = project.add_track(kind, kind.label());
+                if let Some(selected) = selected
+                    && let Some(index) = project.track_index(selected)
+                {
+                    project.move_track(id, index + 1)?;
+                }
+                created = Some(id);
+                Ok(())
+            },
+        );
+        match result {
+            Ok(()) => {
+                self.timeline.selected_track = created;
+                self.rebuild_snapshot();
+                self.set_status(format!("Pista de {} añadida", kind.label().to_lowercase()));
+            }
+            Err(error) => self.set_status(format!("No se pudo añadir la pista: {error}")),
+        }
+    }
+
     fn handle_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
         match action {
             MenuAction::New => {
@@ -2161,26 +2449,8 @@ impl KlyntoneApp {
             MenuAction::SplitAtPlayhead => self.split_selected_at_playhead(),
             MenuAction::DeleteClip => self.delete_selected_clip(),
             MenuAction::SampleEditor => self.open_sample_editor(),
-            MenuAction::AddAudioTrack => {
-                let _ = self.history.edit("Añadir pista de audio", |project| {
-                    project.add_track(TrackKind::Audio, "Audio");
-                    Ok(())
-                });
-                self.rebuild_snapshot();
-            }
-            MenuAction::AddInstrumentTrack => {
-                let _ = self.history.edit("Añadir pista de instrumento", |project| {
-                    project.add_track(TrackKind::Instrument, "Instrumento");
-                    Ok(())
-                });
-            }
+            MenuAction::AddTrack(kind) => self.add_track(kind, false),
             MenuAction::AddMidiClip => self.add_midi_clip_at_playhead(),
-            MenuAction::AddVideoTrack => {
-                let _ = self.history.edit("Añadir pista de video", |project| {
-                    project.add_track(TrackKind::Video, "Video");
-                    Ok(())
-                });
-            }
             MenuAction::ZoomFit => self.zoom_fit(),
             MenuAction::SetVideoPanel(position) => {
                 self.monitor.position = position;
@@ -2188,6 +2458,7 @@ impl KlyntoneApp {
                 self.settings.save();
             }
             MenuAction::Settings => self.show_settings = true,
+            MenuAction::Catalog => self.show_catalog_window = true,
             MenuAction::About => self.show_about = true,
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -2613,7 +2884,38 @@ impl KlyntoneApp {
         });
     }
 
+    fn show_catalog_window(&mut self, ctx: &egui::Context) {
+        if !self.show_catalog_window {
+            return;
+        }
+        let mut open = self.show_catalog_window;
+        egui::Window::new("Catálogo de plugins open source")
+            .open(&mut open)
+            .default_size(egui::vec2(760.0, 560.0))
+            .min_size(egui::vec2(560.0, 360.0))
+            .show(ctx, |ui| {
+                self.show_catalog(ui);
+            });
+        self.show_catalog_window = open;
+        if self.catalog_busy {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
     fn show_plugins_tab(&mut self, ui: &mut egui::Ui) {
+        self.poll_catalog_install();
+        if self.catalog_busy {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Catálogo de plugins recomendados…").clicked() {
+                self.show_catalog_window = true;
+            }
+            if self.catalog_busy {
+                ui.spinner();
+            }
+        });
+        ui.separator();
         ui.horizontal(|ui| {
             if ui.button("Reescanear").clicked() {
                 self.rescan_plugins();
@@ -2674,7 +2976,10 @@ impl KlyntoneApp {
         if let Some(index) = self.selected_plugin
             && let Some(plugin) = self.plugins.get(index)
             && !plugin.is_instrument
-            && matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
+            && matches!(
+                plugin.format,
+                PluginFormat::Vst2 | PluginFormat::Vst3 | PluginFormat::Lv2
+            )
             && ui.button("Añadir plugin seleccionado al master").clicked()
         {
             master_action = Some(MasterAction::Add(plugin.clone()));
@@ -2814,6 +3119,10 @@ impl KlyntoneApp {
                     Ok(())
                 });
             }
+            TimelineAction::AddTrack {
+                kind,
+                after_selected,
+            } => self.add_track(kind, after_selected),
             TimelineAction::MoveClip {
                 track,
                 clip,
@@ -3681,6 +3990,7 @@ impl eframe::App for KlyntoneApp {
         self.show_timeline(ui);
 
         self.show_settings_window(&ctx);
+        self.show_catalog_window(&ctx);
         self.show_about_window(&ctx);
         self.show_confirm_new(&ctx);
         self.sample_editor.show(&ctx);

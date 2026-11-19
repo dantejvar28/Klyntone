@@ -25,6 +25,7 @@ pub struct IconSet {
     pub zoom_in: TextureHandle,
     pub snap: TextureHandle,
     pub gain: TextureHandle,
+    pub plus: TextureHandle,
 }
 
 impl IconSet {
@@ -119,6 +120,11 @@ impl IconSet {
                 ctx,
                 "gain",
                 include_bytes!("../../../assets/icons/png/gain.png"),
+            ),
+            plus: load(
+                ctx,
+                "plus",
+                include_bytes!("../../../assets/icons/png/plus.png"),
             ),
         }
     }

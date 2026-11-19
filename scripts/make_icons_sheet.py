@@ -31,6 +31,7 @@ ITEMS = [
     ("zoom-in", "Zoom +"),
     ("snap", "Snap"),
     ("gain", "Gain"),
+    ("plus", "Agregar pista"),
 ]
 
 
