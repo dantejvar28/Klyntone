@@ -109,8 +109,12 @@ crates/
 - [x] Panel de configuración built-in con perillas virtuales y parámetros en vivo.
 - [x] Editores nativos VST2/VST3 sobre la misma instancia que procesa audio.
 - [x] Inserts VST2/VST3/LV2 por pista, en buses y en Master.
-- [ ] Estado/presets de plugins, automatización y PDC.
+- [x] Estado de plugins VST2/VST3/LV2 en sidecars con checksum y escritura atómica.
+- [x] Automatización de parámetros de efectos, gain y pan por pista/bus.
+- [x] Compensación de latencia (PDC) para inserts, buses, instrumentos y Master.
 - [x] Panel genérico de parámetros para VST2/VST3/LV2 con persistencia en el proyecto.
+- [x] Presets de usuario para efectos built-in y estado de plugins externos.
+- [ ] Automatización sample-accurate y automatización de transporte.
 
 ### F5 — MIDI y VSTi (parcial)
 
@@ -118,8 +122,8 @@ crates/
 - [x] Catálogo/descarga de VSCO 2 CE, Sonatina y VPO; sfizz recomendado.
 - [x] Instrumento VST2/VST3 por pista, playback MIDI en tiempo real y bounce offline (VST2 verificado).
 - [ ] Plantilla/demo orquestal y edición/automatización MIDI avanzada.
-- [ ] Entrada MIDI, grabación, cuantización.
-- [ ] Transporte a plugins.
+- [x] Entrada MIDI ALSA, grabación de clips, cuantización y preview en vivo.
+- [ ] Transporte/clock MIDI y entrada JACK.
 
 ### F6 — Restauración y avanzado (parcial)
 
@@ -128,7 +132,7 @@ crates/
 - [x] Time-stretch/pitch con Rubber Band.
 - [x] Loudness EBU R128 (ffmpeg loudnorm).
 
-### F8 — Mixer, racks y dock (en curso)
+### F8 — Mixer, racks y dock (completo)
 
 - [x] Inserts built-in y externos por pista.
 - [x] Buses con routing Master/Bus, inserts, gain/pan y detección de ciclos.
@@ -141,11 +145,13 @@ crates/
 - [x] Analizadores en vivo para spectrum, peak/RMS/LUFS y tuner.
 - [x] Editores nativos VST2/VST3 y medidores por pista/bus.
 - [x] Export offline con el rack completo (inserts, buses, VSTi y Master).
-- [ ] PDC y automatización.
+- [x] PDC y automatización.
+- [x] Ventanas de editores de plugins flotantes (X11/EWMH + fallback Hyprland).
+- [x] Piano roll con geometría flotante persistida y layout estable.
 
 ### F7 — Empaquetado (en curso)
 
 - [x] PKGBUILD/AppImage. PKGBUILD validado; AppDir/script AppImage (falta appimagetool).
 - [x] `optdepends` de la suite open source, `lilv` en depends y script de orquestas instalado.
 - [x] Integración yabridge (scanner + VST3 SPAN).
-- [~] Recuperación de crash, presets, pulido. Autosave/recovery hecho; presets pendientes.
+- [x] Recuperación de crash, presets de usuario y pulido. Autosave/recovery y presets hechos.

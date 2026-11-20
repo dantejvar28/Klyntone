@@ -1,6 +1,6 @@
 # Estado del proyecto
 
-Actualizado: 2026-11-18
+Actualizado: 2026-11-20
 
 ## Resumen
 
@@ -20,14 +20,14 @@ las herramientas de restauración están operativos.
 | F1 Timeline | ✅ | Import, peaks, playback, proyecto, export WAV |
 | F2 Edición/grabación | ✅ | Rec 1-2 entradas, monitoreo, sample editor, EQ/comp/res/gate |
 | F3 Video | ✅ | Filmstrip, monitor embebido, sync, mux y export de audio |
-| F4 Plugins | 🚧 | Racks por pista/bus/Master, VST2/VST3/LV2, editores nativos; falta estado/presets, automatización y PDC |
-| F5 MIDI/VSTi | 🚧 | Piano roll, playback VST2/VST3 en tiempo real y bounce; falta entrada/grabación MIDI |
+| F4 Plugins | ✅ | Racks, VST2/VST3/LV2, editores nativos flotantes, estado, panel genérico, automatización y PDC |
+| F5 MIDI/VSTi | 🚧 | Piano roll, playback VST2/VST3, entrada ALSA, grabación y cuantización; falta clock/transporte MIDI |
 | F6 Restauración | 🚧 | Noise reduction, de-hum, de-click, reparación espectral offline, rubberband y loudness |
-| F7 Empaquetado | 🚧 | PKGBUILD validado, desktop/icono, AppDir; falta AppImage autocontenido y presets |
+| F7 Empaquetado | 🚧 | PKGBUILD validado, desktop/icono, AppDir; falta AppImage autocontenido |
 
 ## Verificado en esta sesión
 
-- 210 tests del workspace, 0 fallos, 6 ignorados.
+- 256 tests del workspace, 0 fallos, 6 ignorados.
 - 55 tests de DSP que cubren los 26 efectos built-in (P0/P1/P2), silencio,
   valores extremos, NaN, latencias y comportamiento de cada familia.
 - 8 tests de media + time-stretch/loudness.
@@ -99,11 +99,28 @@ las herramientas de restauración están operativos.
 - **Analizadores**: spectrum en vivo, peak/RMS/LUFS y tuner dentro del editor
   de cada efecto. Evidencia: `docs/screenshots/analyzer.png`.
 - **Instrumentos en tiempo real**: playback VST2/VST3 con envío MIDI por bloque,
-  programa inicial y bounce offline; ZynAddSubFX verificado.
-- **Instrumentos**: slot de instrumento por pista con playback VST2 y VST3;
-  VST2 verificado con ZynAddSubFX y notes MIDI en tiempo real.
+  programa inicial, preview MIDI en vivo y bounce offline; ZynAddSubFX verificado.
+- **Entrada MIDI**: motor ALSA sequencer con lista de puertos, preview al
+  instrumento seleccionado/armado, grabación de clips y cuantización. Probado de
+  punta a punta con `Midi Through`: nota C4 grabada en un clip MIDI. Evidencia:
+  `docs/screenshots/midi-recording.png`.
+- **Automatización**: lanes por parámetro, gain/pan de pista y bus con editor de
+  curvas, puntos arrastrables y actualización en vivo sin reconstruir el motor.
+  Evidencia: `docs/screenshots/automation.png`.
+- **PDC**: latencia declarada por insert/instrumento, delay lines por nodo para
+  alinear pistas y buses, latencia total reportada y recorte del render offline.
+- **Estado de plugins**: sidecars con magic/versión/checksum y escritura atómica;
+  VST2 chunks/programa/parámetros, VST3 `save_state`, LV2 controles + estado lilv.
+  Se guardan al guardar/autoguardar/salir y se restauran al abrir el proyecto.
+- **Presets de usuario**: guardar/cargar presets built-in en JSON y estados de
+  plugins externos como sidecars. Evidencia: `docs/screenshots/presets.png`.
+- **Ventanas de plugins**: editores X11 con hint `_NET_WM_WINDOW_TYPE_DIALOG`,
+  `WM_TRANSIENT_FOR`, clase común y fallback de flotado en Hyprland. Verificado
+  con SPAN VST3: abre flotante y centrado. Evidencia:
+  `docs/screenshots/native-editor-vst3.png`.
 - **Piano roll**: modo dock inferior y flotante; tabs Video/Piano roll
-  mutuamente excluyentes, altura persistida. Evidencia:
+  mutuamente excluyentes, altura y geometría flotante persistidas, layout estable
+  al hacer hover y botón de cuantización. Evidencia:
   `docs/screenshots/piano-roll-dock.png`.
 - **Calidad**: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings` y
@@ -130,25 +147,28 @@ las herramientas de restauración están operativos.
 - Edirol Orchestra no está instalado en el prefix Wine; el camino VST2 está
   probado con ZynAddSubFX/ZynChorus y un mock.
 - CLAP compila y tiene probe, pero no hay plugin CLAP instalado para probar.
-- LV2 está soportado en Master FX y en racks de pista/bus; el panel genérico
-  edita sus controles, pero la persistencia de estado del plugin sigue pendiente.
+- LV2 está soportado en Master FX y en racks de pista/bus; su estado guarda
+  controles y estado lilv, pero no copia archivos externos del plugin al proyecto.
 - Los editores nativos VST2 usan X11/XWayland; un plugin sin `effFlagsHasEditor`
-  no tiene ventana y cae al panel genérico. VST2 con editor no se pudo validar
-  visualmente porque los Zyn instalados no declaran GUI; VST3 sí se verificó.
-- No hay persistencia de estado/presets de plugins, automatización ni
-  compensación de latencia (PDC). El panel genérico de VST2 usa valores
-  normalizados 0..1 porque el wrapper no expone rangos con unidades.
+  no tiene ventana y cae al panel genérico. La ventana VST2 se validó con el
+  plugin mock de la suite de tests; no hay un VST2 comercial con GUI instalado.
+- El panel genérico de VST2 usa valores normalizados 0..1 porque el wrapper no
+  expone rangos con unidades. La automatización de VST2/LV2 se aplica por bloque,
+  no sample-accurate.
 - Time Stretch, Spectral Repair y De-Click son inserts orientados a bloques:
   procesan audio real y declaran su latencia, pero no son un estiramiento
   continuo ni una reparación espectral con contexto futuro arbitrario.
 - El tuner devuelve nombres de nota sin octava y analiza una suma mono.
 - El AppImage todavía no bundlea todas las dependencias del sistema.
-- No hay entrada/grabación MIDI ni cuantización; el playback VSTi sí es en
-  tiempo real.
+- La entrada MIDI usa ALSA sequencer; no hay JACK MIDI, reconexión automática por
+  hot-unplug ni clock/transporte MIDI. El preview en vivo suena mientras el
+  transporte está reproduciendo.
+- La compensación de latencia cubre inserts, buses, instrumentos y Master; la
+  latencia de entrada de grabación sigue siendo un ajuste manual.
 
 ## Próximos pasos
 
-1. F4: estado/presets de plugins, automatización y PDC.
-2. F5: entrada MIDI, grabación y cuantización.
-3. F7: AppImage autocontenido, presets y pulido final.
+1. F4: automatización sample-accurate y automatización de transporte.
+2. F5: clock/transporte MIDI y JACK.
+3. F7: AppImage autocontenido y pulido final.
 4. Validar el editor nativo VST2 con un plugin que declare GUI.

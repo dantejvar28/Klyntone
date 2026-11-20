@@ -1388,6 +1388,8 @@ checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 name = "klyntone-app"
 version = "0.1.0"
 dependencies = [
+ "alsa",
+ "arc-swap",
  "directories",
  "eframe",
  "egui",
@@ -1399,6 +1401,7 @@ dependencies = [
  "klyntone-plugin-lv2",
  "klyntone-plugin-vst2",
  "klyntone-ui",
+ "raw-window-handle",
  "rfd",
  "rtrb 0.4.1",
  "serde",

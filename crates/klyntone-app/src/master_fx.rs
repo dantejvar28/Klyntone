@@ -34,6 +34,17 @@ impl MasterPluginChain {
         Self::new_with_instances(effects, sample_rate, None)
     }
 
+    /// Applies an automation value to the external plugin in this chain.
+    ///
+    /// Project inserts build one `MasterPluginChain` per slot, so this normally
+    /// reaches a single effect. Master chains with several plugins are covered
+    /// by applying the same parameter id where supported.
+    pub fn set_parameter(&mut self, param: u32, value: f32) {
+        for effect in &mut self.effects {
+            effect.set_parameter(param, value);
+        }
+    }
+
     pub fn new_with_instances(
         effects: &[EffectSlot],
         sample_rate: u32,
@@ -146,6 +157,18 @@ impl MasterEffect {
             Self::Vst3(effect) => effect.latency,
             Self::Vst2(effect) => effect.latency,
             Self::Lv2(effect) => effect.shared.lock().latency_samples(),
+        }
+    }
+
+    fn set_parameter(&mut self, param: u32, value: f32) {
+        match self {
+            Self::Vst3(effect) => {
+                if let Err(error) = effect.shared.set_parameter(param, value) {
+                    tracing::debug!(%error, "VST3 automation parameter failed");
+                }
+            }
+            Self::Vst2(effect) => effect.shared.set_parameter(param, value),
+            Self::Lv2(effect) => effect.shared.lock().set_control(param as usize, value),
         }
     }
 }

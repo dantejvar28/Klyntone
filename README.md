@@ -1,7 +1,7 @@
 # Klyntone
 
 Editor de audio multipista para Linux con timeline de video integrada y host de
-plugins VST3/VST2/CLAP. Está pensado para editar el audio de un video: importás
+plugins VST3/VST2/LV2. Está pensado para editar el audio de un video: importás
 el video, ves su imagen sincronizada dentro del workspace, editás el audio en
 una timeline no destructiva y exportás el audio solo o el video original con el
 audio nuevo.
@@ -24,14 +24,15 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
 - **Gestión de pistas**: botón `+` fijo al pie de los encabezados y menú para
   crear pistas de audio, instrumento, video o bus (`Ctrl+T` abre el menú).
 - **Racks de mezcla**: inserts por pista/bus y Master, instrumento por pista,
-  routing a buses con detección de ciclos, medidores por canal y strip Master.
+  routing a buses con detección de ciclos, medidores por canal, PDC, automatización
+  de parámetros/gain/pan y strip Master.
 - **Efectos built-in**: 26 efectos nativos en tres prioridades (P0/P1/P2) con
   perillas virtuales, bypass, reset, parámetros en vivo y analizadores de
   spectrum, peak/RMS/LUFS y tuner.
 - **Plugins open source**: host VST2/VST3/LV2 con editores nativos VST2/VST3
-  compartiendo la instancia de audio, panel genérico de parámetros como fallback
-  y para LV2, catálogo recomendado con instalación por paquetes y descarga de
-  orquestas.
+  flotantes que comparten la instancia de audio, estado/presets en sidecars,
+  panel genérico de parámetros como fallback y para LV2, catálogo recomendado
+  con instalación por paquetes y descarga de orquestas.
 - **Timeline multipista**: zoom con Ctrl+scroll anclado al puntero, rail visible
   y topes, scroll, ruler, playhead, snap, selección, mover, recortar, dividir,
   fades, undo/redo.
@@ -47,13 +48,14 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
   se aplican como una nueva versión del audio.
 - **Plugins**:
   - Inserts VST2/VST3/LV2 por pista, bus y Master en tiempo real, con bypass,
-    reordenamiento, editores nativos VST2/VST3 y panel genérico de parámetros.
+    reordenamiento, editores nativos flotantes, estado persistido, presets de
+    usuario y panel genérico de parámetros.
   - Cadena completa de proyecto: clips → inserts → buses → Master FX.
   - CLAP compila y tiene probe, pero no hay plugin instalado para probar.
   - Plugins de Windows vía yabridge (SPAN VST3 verificado).
 - **MIDI/VSTi**: pistas de instrumento, clips MIDI, piano roll dockeable o
-  flotante (agregar, mover, redimensionar, duplicar, borrar notas), playback
-  VST2/VST3 en tiempo real y bounce/export offline con ZynAddSubFX.
+  flotante con geometría persistida, entrada ALSA, grabación y cuantización,
+  playback VST2/VST3 en tiempo real y bounce/export offline con ZynAddSubFX.
 - **Proyecto**: JSON versionado, autosave cada 30 s, recuperación de autosave,
   export por CLI.
 - **Empaquetado**: PKGBUILD validado (`.pkg.tar.zst`), AppDir y script de
@@ -110,8 +112,9 @@ En la pestaña **Mezclador** podés:
 - asignar un VSTi a una pista de instrumento y reproducir sus clips MIDI,
 - enrutar la salida de una pista a un bus o al Master.
 
-El export WAV/MP4 usa el mismo rack que el playback: inserts, buses, VSTi y
-Master, con la ganancia y el limitador finales.
+El export WAV/MP4 usa el mismo rack que el playback: inserts, buses, VSTi,
+automatización, PDC y Master, con la ganancia y el limitador finales. El MIDI se
+configura en Ajustes → MIDI y se graba armando una pista de instrumento.
 
 Edirol Orchestra se cargaría por el mismo camino VST2 una vez instalado y
 puenteado con yabridge. El host fue probado con ZynAddSubFX y ZynChorus.

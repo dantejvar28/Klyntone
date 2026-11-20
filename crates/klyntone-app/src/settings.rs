@@ -33,6 +33,15 @@ pub struct Settings {
     pub video_panel_size: f32,
     pub piano_roll_mode: PianoRollMode,
     pub bottom_dock_tab: BottomDockTab,
+    /// Last floating piano-roll size, in logical points.
+    pub piano_roll_float_size: [f32; 2],
+    /// Last floating piano-roll top-left position, if the user moved it.
+    pub piano_roll_float_pos: Option<[f32; 2]>,
+    /// Ask Hyprland to keep Klyntone's native plugin editor windows floating.
+    pub native_plugin_windows_float: bool,
+    pub midi_input_enabled: bool,
+    pub midi_input_port: Option<String>,
+    pub midi_quantize: f64,
     pub timeline_zoom: f32,
     pub last_project: Option<PathBuf>,
     pub test_tone: bool,
@@ -53,6 +62,12 @@ impl Default for Settings {
             video_panel_size: 320.0,
             piano_roll_mode: PianoRollMode::Dock,
             bottom_dock_tab: BottomDockTab::Video,
+            piano_roll_float_size: [980.0, 620.0],
+            piano_roll_float_pos: None,
+            native_plugin_windows_float: true,
+            midi_input_enabled: false,
+            midi_input_port: None,
+            midi_quantize: 0.25,
             timeline_zoom: 80.0,
             last_project: None,
             test_tone: false,

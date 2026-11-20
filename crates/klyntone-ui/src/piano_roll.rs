@@ -46,6 +46,8 @@ pub struct PianoRoll {
     pending_apply: bool,
     pending_cancel: bool,
     pending_dock: bool,
+    window_size: Option<egui::Vec2>,
+    window_pos: Option<egui::Pos2>,
     default_duration: f64,
     snap: f64,
     status: String,
@@ -73,6 +75,8 @@ impl Default for PianoRoll {
             pending_apply: false,
             pending_cancel: false,
             pending_dock: false,
+            window_size: None,
+            window_pos: None,
             default_duration: 1.0,
             snap: 0.25,
             status: "Click para añadir una nota · arrastrá para mover · borde derecho para durar"
@@ -149,6 +153,17 @@ impl PianoRoll {
         value
     }
 
+    /// Restores the floating-window geometry from settings.
+    pub fn set_window_geometry(&mut self, size: egui::Vec2, pos: Option<egui::Pos2>) {
+        self.window_size = Some(size);
+        self.window_pos = pos;
+    }
+
+    /// Latest floating-window geometry, updated while the window is visible.
+    pub fn window_geometry(&self) -> Option<(egui::Vec2, Option<egui::Pos2>)> {
+        self.window_size.map(|size| (size, self.window_pos))
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         self.show_window(ctx);
     }
@@ -160,13 +175,23 @@ impl PianoRoll {
         }
         let mut open = self.open;
         let title = self.title();
-        egui::Window::new(title)
+        let size = self.window_size.unwrap_or(vec2(980.0, 620.0));
+        let mut window = egui::Window::new(title)
             .open(&mut open)
-            .default_size(vec2(980.0, 560.0))
+            .default_size(size)
             .min_size(vec2(700.0, 420.0))
-            .show(ctx, |ui| {
-                self.show_contents(ui, false);
-            });
+            .max_size(vec2(1600.0, 1200.0))
+            .resizable(true);
+        if let Some(position) = self.window_pos {
+            window = window.default_pos(position);
+        }
+        let response = window.show(ctx, |ui| {
+            self.show_contents(ui, false);
+        });
+        if let Some(response) = response {
+            self.window_size = Some(response.response.rect.size());
+            self.window_pos = Some(response.response.rect.min);
+        }
         if !open {
             self.pending_cancel = true;
         }
@@ -196,7 +221,7 @@ impl PianoRoll {
     fn show_contents(&mut self, ui: &mut Ui, docked: bool) {
         self.show_toolbar(ui, docked);
         ui.separator();
-        self.show_grid(ui);
+        self.show_grid(ui, docked);
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new(&self.status).small().color(TEXT_DIM));
@@ -265,11 +290,39 @@ impl PianoRoll {
             if ui.button("Eliminar").clicked() {
                 self.delete_selected();
             }
+            if ui
+                .button("Cuantizar")
+                .on_hover_text("Ajustar inicio y duración a la grilla Snap")
+                .clicked()
+            {
+                self.quantize_selected();
+            }
         });
     }
 
-    fn show_grid(&mut self, ui: &mut Ui) {
-        let height = (ui.available_height() - 30.0).max(260.0);
+    fn quantize_selected(&mut self) {
+        let grid = self.snap.max(0.01);
+        self.push_undo();
+        let selected = self.selected;
+        let mut changed = 0usize;
+        for note in &mut self.notes {
+            if selected.is_some() && selected != Some(note.id) {
+                continue;
+            }
+            note.start_beats = ((note.start_beats / grid).round() * grid).max(0.0);
+            note.duration_beats = (note.duration_beats / grid).round().max(1.0) * grid;
+            changed += 1;
+        }
+        if changed == 0 {
+            self.undo.pop();
+            self.status = "No hay notas para cuantizar".to_string();
+        } else {
+            self.status = format!("{changed} nota(s) cuantizada(s) a {grid} beats");
+        }
+    }
+
+    fn show_grid(&mut self, ui: &mut Ui, docked: bool) {
+        let height = grid_height(ui.available_height(), docked);
         let (response, painter) =
             ui.allocate_painter(vec2(ui.available_width(), height), Sense::click_and_drag());
         let rect = response.rect;
@@ -300,7 +353,10 @@ impl PianoRoll {
 
         if response.hovered() {
             let (scroll, modifiers) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
-            if modifiers.ctrl || modifiers.command {
+            if scroll == egui::Vec2::ZERO {
+                // Hovering alone must never mutate the view or request a new
+                // layout pass.
+            } else if modifiers.ctrl || modifiers.command {
                 if let Some(pointer) = response.hover_pos() {
                     let anchor = self.scroll_beat + ((pointer.x - grid.left()) / ppb) as f64;
                     let factor = (scroll.y * 0.0025).exp();
@@ -645,6 +701,25 @@ fn snap_to(value: f64, snap: f64) -> f64 {
     (value / snap).round() * snap
 }
 
+fn grid_height(available_height: f32, docked: bool) -> f32 {
+    const FOOTER: f32 = 34.0;
+    let available = if available_height.is_finite() {
+        available_height.max(140.0)
+    } else if docked {
+        320.0
+    } else {
+        620.0
+    };
+    if docked {
+        (available - FOOTER).max(110.0)
+    } else {
+        // The floating window grows to fit its content (egui `Resize` uses
+        // `max(content_size)`), so this height must not follow the screen or
+        // the window itself. A stable cap prevents the hover/drag growth loop.
+        (available - FOOTER).clamp(260.0, 520.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -659,5 +734,16 @@ mod tests {
     fn note_timing() {
         let note = MidiNote::new(60, 100, 1.0, 0.5);
         assert!((note.end_beats() - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn floating_grid_height_stays_bounded() {
+        let first = grid_height(620.0, false);
+        let second = grid_height(621.0, false);
+        assert!((first - second).abs() <= 1.0);
+        assert_eq!(grid_height(f32::INFINITY, false), 520.0);
+        assert_eq!(grid_height(f32::INFINITY, true), 286.0);
+        assert_eq!(grid_height(50.0, true), 110.0);
+        assert!(grid_height(3000.0, false) <= 520.0);
     }
 }

@@ -4,6 +4,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use eframe::egui;
 use egui::{
     Align, Color32, CornerRadius, FontId, Frame, Layout, RichText, Sense, Stroke, TextStyle, Vec2,
@@ -14,9 +16,9 @@ use klyntone_audio::{
     list_output_devices,
 };
 use klyntone_core::{
-    Asset, AssetId, AssetKind, Clip, EffectSlot, InputSource, MidiClip, PluginFormat, PluginSlotId,
-    Project, ProjectHistory, ProjectResult, TrackKind, VideoInfo, format_timecode,
-    samples_to_seconds, seconds_to_samples,
+    Asset, AssetId, AssetKind, AutomationLaneId, AutomationTarget, Clip, EffectSlot, InputSource,
+    MidiClip, PluginFormat, PluginSlotId, Project, ProjectHistory, ProjectResult, TrackKind,
+    VideoInfo, format_timecode, samples_to_seconds, seconds_to_samples,
 };
 use klyntone_dsp::builtin::{
     EffectDescriptor, ParamDescriptor, catalog as builtin_catalog, descriptor as builtin_descriptor,
@@ -32,11 +34,18 @@ use klyntone_ui::{
     icon_button_framed, icon_label, master_volume, paint_horizontal_gradient, paint_icon,
     paint_vertical_gradient, theme, zoom_slider_sized,
 };
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::automation_editor::{
+    AutomationEditorAction, AutomationEditorState, show_automation_curve,
+};
 use crate::catalog::{self, CatalogEntry, CatalogFilter};
+use crate::midi_input::{self, MidiEvent, MidiInputConfig, MidiInputEngine, MidiInputHandle};
 use crate::native_editor::NativeEditor;
 use crate::plugin_instances::PluginInstances;
-use crate::project_processor::{AnalysisFrame, BuiltinParamCommand, ProjectProcessor};
+use crate::project_processor::{
+    AnalysisFrame, BuiltinParamCommand, LiveMidiCommand, LiveMidiMessage, ProjectProcessor,
+};
 use crate::settings::{BottomDockTab, PianoRollMode, Settings};
 
 type AudioCache = HashMap<AssetId, Arc<Vec<f32>>>;
@@ -129,6 +138,24 @@ struct EffectEditorState {
     slot_id: PluginSlotId,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct BuiltinPresetFile {
+    name: String,
+    builtin: String,
+    params: BTreeMap<u32, f32>,
+}
+
+#[derive(Debug, Clone)]
+struct AutomationParamSpec {
+    id: u32,
+    name: String,
+    min: f32,
+    max: f32,
+    default: f32,
+    unit: String,
+    value: f32,
+}
+
 fn build_mix_snapshot(
     project: &Project,
     audio_cache: &AudioCache,
@@ -186,21 +213,25 @@ fn render_project_mix(
     const BLOCK_FRAMES: usize = 512;
     let duration = project.duration_samples().max(0);
     let channels = 2usize;
-    let mut output = vec![0.0f32; duration as usize * channels];
     if duration == 0 {
-        return Ok((output, channels as u16));
+        return Ok((vec![0.0; 0], channels as u16));
     }
     let (mut processor, _params) = ProjectProcessor::new(project, BLOCK_FRAMES)?;
+    let latency = processor.latency_samples() as i64;
+    let render_samples = duration.saturating_add(latency);
+    let mut rendered = vec![0.0f32; render_samples as usize * channels];
     let mut position = 0i64;
-    while position < duration {
-        let frames = ((duration - position) as usize).min(BLOCK_FRAMES);
+    while position < render_samples {
+        let frames = ((render_samples - position) as usize).min(BLOCK_FRAMES);
         let start = position as usize * channels;
         let end = start + frames * channels;
-        processor.process(snapshot, position, &mut output[start..end], frames)?;
-        klyntone_audio::apply_master_stage(snapshot, &mut output[start..end], frames);
+        processor.process(snapshot, position, &mut rendered[start..end], frames)?;
+        klyntone_audio::apply_master_stage(snapshot, &mut rendered[start..end], frames);
         position += frames as i64;
     }
-    Ok((output, channels as u16))
+    let start = (latency.max(0) as usize * channels).min(rendered.len());
+    let end = (start + duration as usize * channels).min(rendered.len());
+    Ok((rendered[start..end].to_vec(), channels as u16))
 }
 
 fn decode_project_assets(project: &Project) -> (AudioCache, ChannelMap) {
@@ -406,6 +437,24 @@ pub struct KlyntoneApp {
     analysis_frames: HashMap<(Option<usize>, usize), AnalysisFrame>,
     plugin_instances: PluginInstances,
     native_editors: HashMap<PluginSlotId, NativeEditor>,
+    native_parent_x11: Option<u32>,
+    midi_engine: Option<MidiInputEngine>,
+    midi_handle: Option<MidiInputHandle>,
+    midi_events: Option<Receiver<MidiEvent>>,
+    midi_ports: Vec<midi_input::MidiInputPortInfo>,
+    midi_ports_error: Option<String>,
+    midi_recording: bool,
+    midi_record_track: Option<klyntone_core::TrackId>,
+    midi_record_start: Option<i64>,
+    midi_pending_notes: HashMap<u8, (i64, u8)>,
+    midi_recorded_notes: Vec<(i64, i64, u8, u8)>,
+    automation_store: crate::project_processor::AutomationStore,
+    automation_editor_lane: Option<AutomationLaneId>,
+    automation_editor_state: AutomationEditorState,
+    automation_choice: Option<u32>,
+    live_midi_producer: Option<rtrb::Producer<LiveMidiCommand>>,
+    preset_name: String,
+    preset_choice: Option<PathBuf>,
     plugin_picker: Option<PluginPickerState>,
     effect_editor: Option<EffectEditorState>,
     plugin_render_rx: Option<Receiver<PluginRenderOutcome>>,
@@ -442,6 +491,8 @@ impl KlyntoneApp {
         let settings = Settings::load();
         let mut project = Project::new("Sin título", settings.sample_rate);
         project.add_track(TrackKind::Audio, "Audio 1");
+        let automation_store =
+            crate::project_processor::automation_store(project.automation.clone());
 
         let mut timeline = TimelineState::default();
         timeline.pixels_per_second = settings.timeline_zoom.clamp(2.0, 6000.0);
@@ -483,6 +534,24 @@ impl KlyntoneApp {
             analysis_frames: HashMap::new(),
             plugin_instances: PluginInstances::default(),
             native_editors: HashMap::new(),
+            native_parent_x11: None,
+            midi_engine: None,
+            midi_handle: None,
+            midi_events: None,
+            midi_ports: Vec::new(),
+            midi_ports_error: None,
+            midi_recording: false,
+            midi_record_track: None,
+            midi_record_start: None,
+            midi_pending_notes: HashMap::new(),
+            midi_recorded_notes: Vec::new(),
+            automation_store,
+            automation_editor_lane: None,
+            automation_editor_state: AutomationEditorState::default(),
+            automation_choice: None,
+            live_midi_producer: None,
+            preset_name: String::new(),
+            preset_choice: None,
             plugin_picker: None,
             effect_editor: None,
             plugin_render_rx: None,
@@ -521,6 +590,10 @@ impl KlyntoneApp {
         };
 
         app.start_audio();
+        app.refresh_midi_ports();
+        if app.settings.midi_input_enabled {
+            app.start_midi_input();
+        }
         app.scan_plugins_cached();
         if let Some(path) = initial_project {
             app.open_project_path(path);
@@ -544,16 +617,19 @@ impl KlyntoneApp {
         self.track_peaks = None;
         self.analysis_consumer = None;
         self.analysis_frames.clear();
-        let processor = match ProjectProcessor::new_with_instances(
+        self.live_midi_producer = None;
+        let processor = match ProjectProcessor::new_with_automation(
             self.history.project(),
             1024,
             &self.plugin_instances,
+            Arc::clone(&self.automation_store),
         ) {
             Ok((mut processor, producer)) => {
                 self.master_fx_error = None;
                 self.processor_params = Some(producer);
                 self.track_peaks = Some(processor.track_peaks());
                 self.analysis_consumer = processor.take_analysis_consumer();
+                self.live_midi_producer = processor.take_live_midi_producer();
                 Some(Box::new(processor) as Box<dyn klyntone_audio::ProjectProcessor>)
             }
             Err(error) => {
@@ -563,6 +639,9 @@ impl KlyntoneApp {
                 None
             }
         };
+        if processor.is_some() {
+            self.restore_plugin_states();
+        }
         match AudioEngine::start_with_project_processor(
             EngineConfig {
                 sample_rate,
@@ -887,21 +966,28 @@ impl KlyntoneApp {
         if self.recording {
             self.stop_recording();
         }
-        let Some(handle) = &self.handle else {
+        let Some(playing) = self.handle.as_ref().map(EngineHandle::is_playing) else {
             self.set_status("No hay dispositivo de audio disponible");
             return;
         };
-        if handle.is_playing() {
-            handle.pause();
-        } else {
+        if playing {
+            self.panic_live_midi();
+            if let Some(handle) = &self.handle {
+                handle.pause();
+            }
+        } else if let Some(handle) = &self.handle {
             handle.play();
         }
     }
 
     fn stop(&mut self) {
+        if self.midi_recording {
+            self.stop_midi_recording();
+        }
         if self.recording {
             self.stop_recording();
         }
+        self.panic_live_midi();
         if let Some(handle) = &self.handle {
             handle.stop();
             handle.seek_samples(0);
@@ -938,6 +1024,10 @@ impl KlyntoneApp {
     }
 
     fn toggle_record(&mut self) {
+        if self.midi_recording {
+            self.stop_midi_recording();
+            return;
+        }
         if self.recording {
             self.stop_recording();
         } else {
@@ -946,6 +1036,16 @@ impl KlyntoneApp {
     }
 
     fn start_recording(&mut self) {
+        if let Some(track_id) = self.target_midi_track()
+            && self
+                .history
+                .project()
+                .track(track_id)
+                .is_some_and(|track| matches!(track.kind, TrackKind::Instrument))
+        {
+            self.start_midi_recording(track_id);
+            return;
+        }
         let Some(track_id) = self.target_record_track() else {
             self.set_status("Armá o seleccioná una pista de audio para grabar");
             return;
@@ -972,10 +1072,11 @@ impl KlyntoneApp {
                     self.track_peaks = None;
                     self.analysis_consumer = None;
                     self.analysis_frames.clear();
-                    let processor = match ProjectProcessor::new_with_instances(
+                    let processor = match ProjectProcessor::new_with_automation(
                         self.history.project(),
                         1024,
                         &self.plugin_instances,
+                        Arc::clone(&self.automation_store),
                     ) {
                         Ok((mut processor, producer)) => {
                             self.processor_params = Some(producer);
@@ -1066,6 +1167,10 @@ impl KlyntoneApp {
     }
 
     fn stop_recording(&mut self) {
+        if self.midi_recording {
+            self.stop_midi_recording();
+            return;
+        }
         let Some(input_handle) = &self.input_handle else {
             self.recording = false;
             return;
@@ -1526,6 +1631,8 @@ impl KlyntoneApp {
         self.peaks.clear();
         self.video_texture = None;
         self.monitor.last_frame_time = 0.0;
+        self.automation_store
+            .store(Arc::new(project.automation.clone()));
         self.history.replace(project);
         let sample_rate = self.history.project().sample_rate;
         let assets: Vec<Asset> = self.history.project().assets.clone();
@@ -1573,6 +1680,7 @@ impl KlyntoneApp {
             .project_path
             .clone()
             .unwrap_or_else(|| Settings::config_dir().join("untitled.klyntone"));
+        self.save_plugin_states_for(Some(&base));
         let path = self.autosave_path_for(&base);
         match self.history.project().save(&path) {
             Ok(()) => {
@@ -1613,6 +1721,7 @@ impl KlyntoneApp {
         } else {
             self.project_path.clone().unwrap()
         };
+        self.save_plugin_states_for(Some(&path));
         match self.history.project().save(&path) {
             Ok(()) => {
                 let autosave = self.autosave_path_for(&path);
@@ -2431,12 +2540,12 @@ impl KlyntoneApp {
                         &self.icons.record,
                         16.0,
                         Color32::from_rgb(235, 105, 105),
-                        if self.recording {
+                        if self.recording || self.midi_recording {
                             "Detener grabación"
                         } else {
                             "Grabar en la pista armada o seleccionada"
                         },
-                        self.recording,
+                        self.recording || self.midi_recording,
                         true,
                     )
                     .clicked()
@@ -2625,7 +2734,14 @@ impl KlyntoneApp {
                 }
             });
         let new_size = response.response.rect.height();
-        if (new_size - self.settings.video_panel_size).abs() > 1.0 {
+        let dragging_separator = ui.input(|input| {
+            input.pointer.primary_down()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|pointer| (pointer.y - response.response.rect.top()).abs() <= 10.0)
+        });
+        if dragging_separator && (new_size - self.settings.video_panel_size).abs() > 1.0 {
             self.settings.video_panel_size = new_size;
         }
     }
@@ -2672,7 +2788,28 @@ impl KlyntoneApp {
             VideoPanelPosition::Right | VideoPanelPosition::Left => response.response.rect.width(),
             VideoPanelPosition::Hidden => size,
         };
-        if (new_size - self.settings.video_panel_size).abs() > 1.0 {
+        let dragging_separator = ui.input(|input| {
+            input.pointer.primary_down()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|pointer| match position {
+                        VideoPanelPosition::Bottom => {
+                            (pointer.y - response.response.rect.top()).abs() <= 10.0
+                        }
+                        VideoPanelPosition::Top => {
+                            (pointer.y - response.response.rect.bottom()).abs() <= 10.0
+                        }
+                        VideoPanelPosition::Right => {
+                            (pointer.x - response.response.rect.left()).abs() <= 10.0
+                        }
+                        VideoPanelPosition::Left => {
+                            (pointer.x - response.response.rect.right()).abs() <= 10.0
+                        }
+                        VideoPanelPosition::Hidden => false,
+                    })
+        });
+        if dragging_separator && (new_size - self.settings.video_panel_size).abs() > 1.0 {
             self.settings.video_panel_size = new_size;
         }
     }
@@ -2864,6 +3001,57 @@ impl KlyntoneApp {
                 }
             } else {
                 ui.label("Seleccioná una pista en la timeline");
+            }
+
+            ui.separator();
+            ui.heading("Automatización");
+            let lanes = self.history.project().automation.clone();
+            if lanes.is_empty() {
+                ui.label(
+                    RichText::new("Sin lanes. Usá el botón A en un parámetro.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            } else {
+                let mut open_lane = None;
+                let mut delete_lane = None;
+                for lane in &lanes {
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(false, &lane.name).clicked() {
+                            open_lane = Some(lane.id);
+                        }
+                        ui.label(
+                            RichText::new(format!("{} puntos", lane.points.len()))
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                        if icon_button(
+                            ui,
+                            &self.icons.close,
+                            10.0,
+                            theme::TEXT_DIM,
+                            "Eliminar automatización",
+                        )
+                        .clicked()
+                        {
+                            delete_lane = Some(lane.id);
+                        }
+                    });
+                }
+                if let Some(id) = open_lane {
+                    self.automation_editor_lane = Some(id);
+                }
+                if let Some(id) = delete_lane {
+                    let _ = self.history.edit("Eliminar automatización", |project| {
+                        project.automation.retain(|lane| lane.id != id);
+                        Ok(())
+                    });
+                    self.automation_store
+                        .store(Arc::new(self.history.project().automation.clone()));
+                    if self.automation_editor_lane == Some(id) {
+                        self.automation_editor_lane = None;
+                    }
+                }
             }
 
             ui.add_space(12.0);
@@ -3124,11 +3312,41 @@ impl KlyntoneApp {
                         icon_label(ui, &self.icons.gain, 15.0, theme::TEXT_DIM)
                             .on_hover_text("Ganancia");
                         ui.add(egui::Slider::new(&mut track.gain_db, -60.0..=12.0).suffix(" dB"));
+                        if ui
+                            .small_button("A")
+                            .on_hover_text("Automatizar ganancia")
+                            .clicked()
+                        {
+                            self.create_automation_lane(
+                                AutomationTarget::TrackGain { track: track.id },
+                                format!("{} · Volumen", track.name),
+                                -60.0,
+                                24.0,
+                                0.0,
+                                "dB",
+                                track.gain_db,
+                            );
+                        }
                     });
                     ui.horizontal(|ui| {
                         icon_label(ui, &self.icons.pan_center, 15.0, theme::TEXT_DIM)
                             .on_hover_text("Pan");
                         ui.add(egui::Slider::new(&mut track.pan, -1.0..=1.0));
+                        if ui
+                            .small_button("A")
+                            .on_hover_text("Automatizar pan")
+                            .clicked()
+                        {
+                            self.create_automation_lane(
+                                AutomationTarget::TrackPan { track: track.id },
+                                format!("{} · Pan", track.name),
+                                -1.0,
+                                1.0,
+                                0.0,
+                                "",
+                                track.pan,
+                            );
+                        }
                     });
                 });
 
@@ -3642,6 +3860,7 @@ impl KlyntoneApp {
                         .collect();
                     effects.sort_by_key(|effect| (effect.priority, effect.name));
                     egui::ScrollArea::vertical()
+                        .id_salt("plugin_picker_builtin")
                         .max_height(210.0)
                         .show(ui, |ui| {
                             for effect in effects {
@@ -3670,35 +3889,37 @@ impl KlyntoneApp {
                     "Plugins externos"
                 });
                 let query = search.to_lowercase();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for plugin in external_plugins.iter().filter(|plugin| {
-                        let name_ok = query.is_empty()
-                            || plugin.name.to_lowercase().contains(&query)
-                            || plugin.format_label().to_lowercase().contains(&query);
-                        let kind_ok = match picker.target {
-                            PluginPickerTarget::Instrument(_) => {
-                                matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
+                egui::ScrollArea::vertical()
+                    .id_salt("plugin_picker_external")
+                    .show(ui, |ui| {
+                        for plugin in external_plugins.iter().filter(|plugin| {
+                            let name_ok = query.is_empty()
+                                || plugin.name.to_lowercase().contains(&query)
+                                || plugin.format_label().to_lowercase().contains(&query);
+                            let kind_ok = match picker.target {
+                                PluginPickerTarget::Instrument(_) => {
+                                    matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
+                                }
+                                _ => !plugin.is_instrument,
+                            };
+                            name_ok && kind_ok
+                        }) {
+                            if ui
+                                .selectable_label(
+                                    false,
+                                    format!(
+                                        "{}  [{}]{}",
+                                        plugin.name,
+                                        plugin.format_label(),
+                                        if plugin.is_instrument { "  INST" } else { "" }
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                external_choice = Some(plugin.clone());
                             }
-                            _ => !plugin.is_instrument,
-                        };
-                        name_ok && kind_ok
-                    }) {
-                        if ui
-                            .selectable_label(
-                                false,
-                                format!(
-                                    "{}  [{}]{}",
-                                    plugin.name,
-                                    plugin.format_label(),
-                                    if plugin.is_instrument { "  INST" } else { "" }
-                                ),
-                            )
-                            .clicked()
-                        {
-                            external_choice = Some(plugin.clone());
                         }
-                    }
-                });
+                    });
             });
         if !open {
             self.plugin_picker = None;
@@ -3724,6 +3945,11 @@ impl KlyntoneApp {
         }
     }
 
+    fn effect_slot_by_id(&self, slot_id: PluginSlotId) -> Option<EffectSlot> {
+        let target = self.effect_target_for_slot(slot_id)?;
+        self.effect_slot(target, slot_id)
+    }
+
     fn effect_target_for_slot(&self, slot_id: PluginSlotId) -> Option<EffectTarget> {
         let project = self.history.project();
         for track in &project.tracks {
@@ -3742,6 +3968,164 @@ impl KlyntoneApp {
             return Some(EffectTarget::Master);
         }
         None
+    }
+
+    fn preset_directory(&self, slot: &EffectSlot) -> PathBuf {
+        fn sanitize(value: &str) -> String {
+            value
+                .chars()
+                .map(|character| {
+                    if character.is_alphanumeric() || matches!(character, '-' | '_') {
+                        character
+                    } else {
+                        '_'
+                    }
+                })
+                .collect()
+        }
+        Settings::config_dir()
+            .join("presets")
+            .join(match slot.format {
+                PluginFormat::Builtin => "builtin",
+                PluginFormat::Vst2 => "vst2",
+                PluginFormat::Vst3 => "vst3",
+                PluginFormat::Lv2 => "lv2",
+                PluginFormat::Clap => "clap",
+            })
+            .join(sanitize(&slot.name))
+    }
+
+    fn preset_files(&self, slot: &EffectSlot) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(self.preset_directory(slot)) else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.is_file()
+                    && path
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| extension == "json" || extension == "bin")
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn save_preset(&mut self, _target: EffectTarget, slot: &EffectSlot) {
+        let name = if self.preset_name.trim().is_empty() {
+            "preset".to_string()
+        } else {
+            self.preset_name.trim().to_string()
+        };
+        let directory = self.preset_directory(slot);
+        if let Err(error) = std::fs::create_dir_all(&directory) {
+            self.set_status(format!(
+                "No se pudo crear el directorio de presets: {error}"
+            ));
+            return;
+        }
+        if let Some(id) = slot.builtin.as_deref() {
+            let preset = BuiltinPresetFile {
+                name: name.clone(),
+                builtin: id.to_string(),
+                params: slot.params.clone(),
+            };
+            let path = directory.join(format!("{name}.json"));
+            match serde_json::to_vec_pretty(&preset)
+                .map_err(|error| error.to_string())
+                .and_then(|data| std::fs::write(&path, data).map_err(|error| error.to_string()))
+            {
+                Ok(()) => {
+                    self.preset_choice = Some(path);
+                    self.set_status(format!("Preset «{name}» guardado"));
+                }
+                Err(error) => self.set_status(format!("No se pudo guardar el preset: {error}")),
+            }
+        } else {
+            let Some(plugin) = self.plugin_instances.get(slot.id) else {
+                self.set_status("El plugin no está cargado; no se puede guardar su preset");
+                return;
+            };
+            let path = directory.join(format!("{name}.bin"));
+            match plugin
+                .save_state()
+                .and_then(|data| crate::plugin_state::save_state_file(&path, &data))
+            {
+                Ok(()) => {
+                    self.preset_choice = Some(path);
+                    self.set_status(format!("Preset «{name}» guardado"));
+                }
+                Err(error) => self.set_status(format!("No se pudo guardar el preset: {error}")),
+            }
+        }
+    }
+
+    fn load_preset(&mut self, target: EffectTarget, slot: &EffectSlot, path: &Path) {
+        let result: Result<(), String> = (|| {
+            if path.extension().and_then(|extension| extension.to_str()) == Some("json") {
+                let preset: BuiltinPresetFile = std::fs::read(path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|data| {
+                        serde_json::from_slice(&data).map_err(|error| error.to_string())
+                    })?;
+                if slot.builtin.as_deref() != Some(preset.builtin.as_str()) {
+                    return Err("El preset pertenece a otro efecto".to_string());
+                }
+                for (param, value) in preset.params {
+                    self.update_builtin_param(target, slot.id, param, value);
+                }
+            } else {
+                let data = crate::plugin_state::load_state_file(path)?;
+                let plugin = self.plugin_instances.get(slot.id).ok_or_else(|| {
+                    "El plugin no está cargado; no se puede cargar su preset".to_string()
+                })?;
+                plugin.load_state(&data)?;
+                self.sync_external_params(slot.id);
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.set_status("Preset cargado"),
+            Err(error) => self.set_status(format!("No se pudo cargar el preset: {error}")),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_automation_lane(
+        &mut self,
+        target: AutomationTarget,
+        name: String,
+        min: f32,
+        max: f32,
+        default: f32,
+        unit: &str,
+        value: f32,
+    ) {
+        let unit = unit.to_string();
+        let mut created = None;
+        let result = self.history.edit("Crear automatización", |project| {
+            let id = project.ensure_automation_lane(target, name, min, max, default, unit);
+            let samples_per_beat = project.sample_rate as f64 * 60.0 / project.tempo.bpm.max(1.0);
+            let end = (project.duration_samples() as f64 / samples_per_beat).max(4.0);
+            if let Some(lane) = project.automation_lane_mut(id)
+                && lane.points.is_empty()
+            {
+                lane.set_point(0.0, value);
+                lane.set_point(end, value);
+            }
+            created = Some(id);
+            Ok(())
+        });
+        if result.is_ok()
+            && let Some(id) = created
+        {
+            self.automation_editor_lane = Some(id);
+            self.automation_store
+                .store(Arc::new(self.history.project().automation.clone()));
+        }
     }
 
     fn sync_external_params(&mut self, slot_id: PluginSlotId) {
@@ -3798,6 +4182,24 @@ impl KlyntoneApp {
         self.native_editors.clear();
     }
 
+    fn capture_native_parent(&mut self, frame: &eframe::Frame) {
+        if self.native_parent_x11.is_some() {
+            return;
+        }
+        let Ok(handle) = frame.window_handle() else {
+            return;
+        };
+        match handle.as_raw() {
+            RawWindowHandle::Xlib(handle) => {
+                self.native_parent_x11 = Some(handle.window as u32);
+            }
+            RawWindowHandle::Xcb(handle) => {
+                self.native_parent_x11 = Some(handle.window.get());
+            }
+            _ => {}
+        }
+    }
+
     fn poll_native_editors(&mut self, ctx: &egui::Context) {
         if self.native_editors.is_empty() {
             return;
@@ -3820,6 +4222,166 @@ impl KlyntoneApp {
         }
     }
 
+    fn drain_midi_events(&mut self) {
+        let Some(receiver) = self.midi_events.as_ref() else {
+            return;
+        };
+        let live_track = if self.is_playing() || self.midi_recording {
+            self.target_midi_track()
+        } else {
+            None
+        };
+        let mut live = Vec::new();
+        while let Ok(event) = receiver.try_recv() {
+            if self.midi_recording {
+                let playhead = self.playhead_samples();
+                match event.message {
+                    midi_input::MidiMessage::NoteOn { note, velocity, .. } if velocity > 0 => {
+                        self.midi_pending_notes.insert(note, (playhead, velocity));
+                    }
+                    midi_input::MidiMessage::NoteOff { note, .. }
+                    | midi_input::MidiMessage::NoteOn {
+                        note, velocity: 0, ..
+                    } => {
+                        if let Some((start, velocity)) = self.midi_pending_notes.remove(&note)
+                            && playhead > start
+                        {
+                            self.midi_recorded_notes
+                                .push((start, playhead, note, velocity));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(message) = live_midi_message(&event.message) {
+                live.push(message);
+            }
+        }
+        if let (Some(track), Some(producer)) = (live_track, self.live_midi_producer.as_mut()) {
+            for message in live {
+                let _ = producer.push(LiveMidiCommand { track, message });
+            }
+        }
+    }
+
+    fn panic_live_midi(&mut self) {
+        if let (Some(track), Some(producer)) =
+            (self.target_midi_track(), self.live_midi_producer.as_mut())
+        {
+            let _ = producer.push(LiveMidiCommand {
+                track,
+                message: LiveMidiMessage::AllNotesOff { channel: 0 },
+            });
+        }
+    }
+
+    fn target_midi_track(&self) -> Option<klyntone_core::TrackId> {
+        let project = self.history.project();
+        if let Some(track) = project
+            .tracks
+            .iter()
+            .find(|track| track.armed && matches!(track.kind, TrackKind::Instrument))
+        {
+            return Some(track.id);
+        }
+        self.timeline.selected_track.filter(|id| {
+            project
+                .track(*id)
+                .is_some_and(|track| matches!(track.kind, TrackKind::Instrument))
+        })
+    }
+
+    fn start_midi_recording(&mut self, track_id: klyntone_core::TrackId) {
+        if self.midi_engine.is_none() {
+            self.start_midi_input();
+        }
+        if self.midi_engine.is_none() {
+            self.set_status("Conectá una entrada MIDI en Ajustes");
+            return;
+        }
+        self.midi_recording = true;
+        self.midi_record_track = Some(track_id);
+        self.midi_record_start = Some(self.playhead_samples());
+        self.midi_pending_notes.clear();
+        self.midi_recorded_notes.clear();
+        if let Some(handle) = &self.handle {
+            handle.play();
+        }
+        self.set_status("Grabando MIDI…");
+    }
+
+    fn stop_midi_recording(&mut self) {
+        if !self.midi_recording {
+            return;
+        }
+        let now = self.playhead_samples();
+        for (note, (start, velocity)) in self.midi_pending_notes.drain() {
+            if now > start {
+                self.midi_recorded_notes.push((start, now, note, velocity));
+            }
+        }
+        self.midi_recording = false;
+        let track_id = self.midi_record_track.take();
+        let record_start = self.midi_record_start.take().unwrap_or(0);
+        let notes = std::mem::take(&mut self.midi_recorded_notes);
+        let Some(track_id) = track_id else {
+            return;
+        };
+        if notes.is_empty() {
+            self.set_status("No se recibieron notas MIDI");
+            return;
+        }
+        let project = self.history.project();
+        let sample_rate = project.sample_rate.max(1);
+        let samples_per_beat = sample_rate as f64 * 60.0 / project.tempo.bpm.max(1.0);
+        let grid = self.settings.midi_quantize.max(0.0);
+        let quantized = |value: f64| {
+            if grid > 0.0 {
+                (value / grid).round() * grid
+            } else {
+                value
+            }
+        };
+        let mut clip_notes = Vec::with_capacity(notes.len());
+        let mut clip_end = record_start;
+        for (start, end, pitch, velocity) in notes {
+            let start_beats = quantized((start - record_start) as f64 / samples_per_beat).max(0.0);
+            let mut duration_beats =
+                quantized((end - record_start) as f64 / samples_per_beat) - start_beats;
+            duration_beats = duration_beats
+                .max(if grid > 0.0 { grid } else { 0.05 })
+                .max(0.01);
+            clip_end = clip_end.max(end);
+            clip_notes.push(klyntone_core::MidiNote::new(
+                pitch,
+                velocity.max(1),
+                start_beats,
+                duration_beats,
+            ));
+        }
+        let duration = (clip_end - record_start)
+            .max((samples_per_beat * 4.0).round() as i64)
+            .max(1);
+        let mut clip = klyntone_core::MidiClip::new("Grabación MIDI", record_start, duration);
+        clip.notes = clip_notes;
+        let clip_id = clip.id;
+        let result = self.history.edit("Grabar MIDI", move |project| {
+            project.add_midi_clip(track_id, clip)?;
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.timeline.selected_track = Some(track_id);
+                self.timeline.selected_midi = Some((track_id, clip_id));
+                self.timeline.selected_clip = None;
+                self.restart_audio_preserving_transport();
+                self.open_piano_roll();
+                self.set_status("Clip MIDI grabado");
+            }
+            Err(error) => self.set_status(format!("No se pudo crear el clip MIDI: {error}")),
+        }
+    }
+
     fn open_native_editor(&mut self, slot_id: PluginSlotId) {
         if self
             .native_editors
@@ -3834,12 +4396,79 @@ impl KlyntoneApp {
             self.set_status("El plugin no está cargado en el motor de audio");
             return;
         };
-        match NativeEditor::open(&plugin) {
+        let title = format!(
+            "{} · editor",
+            self.effect_slot_by_id(slot_id)
+                .map(|slot| slot.name)
+                .unwrap_or_else(|| "Plugin".to_string())
+        );
+        match NativeEditor::open(
+            &plugin,
+            &title,
+            self.native_parent_x11,
+            self.native_editors.len() as i32,
+            self.settings.native_plugin_windows_float,
+        ) {
             Ok(editor) => {
                 self.native_editors.insert(slot_id, editor);
                 self.set_status("Editor nativo abierto");
             }
             Err(error) => self.set_status(error),
+        }
+    }
+
+    fn show_automation_editor_window(&mut self, ctx: &egui::Context) {
+        let Some(lane_id) = self.automation_editor_lane else {
+            return;
+        };
+        let Some(mut lane) = self.history.project().automation_lane(lane_id).cloned() else {
+            self.automation_editor_lane = None;
+            return;
+        };
+        let samples_per_beat = self.history.project().sample_rate as f64 * 60.0
+            / self.history.project().tempo.bpm.max(1.0);
+        let duration_beats =
+            (self.history.project().duration_samples() as f64 / samples_per_beat).max(4.0);
+        let mut open = true;
+        let mut action = AutomationEditorAction::None;
+        egui::Window::new(format!("Automatización · {}", lane.name))
+            .open(&mut open)
+            .default_size(egui::vec2(760.0, 380.0))
+            .min_size(egui::vec2(480.0, 260.0))
+            .show(ctx, |ui| {
+                action = show_automation_curve(
+                    ui,
+                    &mut lane,
+                    duration_beats,
+                    &mut self.automation_editor_state,
+                );
+            });
+        match action {
+            AutomationEditorAction::Changed => {
+                let updated = lane.clone();
+                let _ = self.history.edit("Editar automatización", |project| {
+                    if let Some(lane) = project.automation_lane_mut(lane_id) {
+                        *lane = updated;
+                    }
+                    Ok(())
+                });
+                self.automation_store
+                    .store(Arc::new(self.history.project().automation.clone()));
+            }
+            AutomationEditorAction::Delete => {
+                let _ = self.history.edit("Eliminar automatización", |project| {
+                    project.automation.retain(|lane| lane.id != lane_id);
+                    Ok(())
+                });
+                self.automation_store
+                    .store(Arc::new(self.history.project().automation.clone()));
+                self.automation_editor_lane = None;
+                open = false;
+            }
+            AutomationEditorAction::None => {}
+        }
+        if !open {
+            self.automation_editor_lane = None;
         }
     }
 
@@ -3873,6 +4502,47 @@ impl KlyntoneApp {
             .plugin_instances
             .get(slot.id)
             .is_some_and(|plugin| plugin.has_native_editor());
+        let automation_params: Vec<AutomationParamSpec> = if let Some(id) = slot.builtin.as_deref()
+        {
+            builtin_descriptor(id)
+                .map(|info| {
+                    info.params
+                        .iter()
+                        .map(|param| AutomationParamSpec {
+                            id: param.id,
+                            name: param.name.to_string(),
+                            min: param.min,
+                            max: param.max,
+                            default: param.default,
+                            unit: param.unit.to_string(),
+                            value: slot.params.get(&param.id).copied().unwrap_or(param.default),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            external_parameters
+                .iter()
+                .map(|param| AutomationParamSpec {
+                    id: param.id,
+                    name: param.name.clone(),
+                    min: param.min,
+                    max: param.max,
+                    default: param.default,
+                    unit: param.unit.clone(),
+                    value: param.value,
+                })
+                .collect()
+        };
+        let automation_track = match editor.target {
+            EffectTarget::Track(track_id) | EffectTarget::Instrument(track_id) => Some(track_id),
+            EffectTarget::Master => None,
+        };
+        let automation_target = |param: u32| AutomationTarget::Effect {
+            track: automation_track,
+            slot: slot.id,
+            param,
+        };
         let mut open = true;
         egui::Window::new(format!("{} · configuración", slot.name))
             .open(&mut open)
@@ -4019,6 +4689,132 @@ impl KlyntoneApp {
                         });
                     for (param, value) in parameter_changes {
                         self.update_external_param(editor.target, slot.id, param, value);
+                    }
+                }
+                if !automation_params.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new("Automatización")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                    let selected_id = self
+                        .automation_choice
+                        .filter(|id| automation_params.iter().any(|param| param.id == *id))
+                        .unwrap_or(automation_params[0].id);
+                    let selected_name = automation_params
+                        .iter()
+                        .find(|param| param.id == selected_id)
+                        .map(|param| param.name.clone())
+                        .unwrap_or_default();
+                    let mut chosen = selected_id;
+                    egui::ComboBox::from_id_salt(("automation_param", slot.id))
+                        .selected_text(selected_name)
+                        .show_ui(ui, |ui| {
+                            for param in &automation_params {
+                                ui.selectable_value(&mut chosen, param.id, &param.name);
+                            }
+                        });
+                    if chosen != selected_id {
+                        self.automation_choice = Some(chosen);
+                    }
+                    let Some(param) = automation_params
+                        .iter()
+                        .find(|param| param.id == chosen)
+                    else {
+                        return;
+                    };
+                    let target = automation_target(param.id);
+                    let existing = self
+                        .history
+                        .project()
+                        .automation
+                        .iter()
+                        .find(|lane| lane.target == target)
+                        .map(|lane| lane.id);
+                    if let Some(lane_id) = existing {
+                        if ui.button("Abrir automatización").clicked() {
+                            self.automation_editor_lane = Some(lane_id);
+                        }
+                    } else if ui.button("Crear automatización").clicked() {
+                        let name = format!("{} · {}", slot.name, param.name);
+                        let min = param.min;
+                        let max = param.max;
+                        let default = param.default;
+                        let unit = param.unit.clone();
+                        let value = param.value;
+                        let mut created = None;
+                        let result = self.history.edit("Crear automatización", |project| {
+                            let id = project.ensure_automation_lane(
+                                target, name, min, max, default, unit,
+                            );
+                            let samples_per_beat = project.sample_rate as f64 * 60.0
+                                / project.tempo.bpm.max(1.0);
+                            let end = (project.duration_samples() as f64
+                                / samples_per_beat)
+                                .max(4.0);
+                            if let Some(lane) = project.automation_lane_mut(id)
+                                && lane.points.is_empty()
+                            {
+                                lane.set_point(0.0, value);
+                                lane.set_point(end, value);
+                            }
+                            created = Some(id);
+                            Ok(())
+                        });
+                        if result.is_ok()
+                            && let Some(id) = created
+                        {
+                            self.automation_editor_lane = Some(id);
+                            self.automation_store.store(Arc::new(
+                                self.history.project().automation.clone(),
+                            ));
+                        }
+                    }
+                }
+                ui.separator();
+                ui.label(
+                    RichText::new("Presets")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.preset_name)
+                            .hint_text("Nombre del preset")
+                            .desired_width(180.0),
+                    );
+                    if ui.button("Guardar preset").clicked() {
+                        self.save_preset(editor.target, &slot);
+                    }
+                });
+                let presets = self.preset_files(&slot);
+                if !presets.is_empty() {
+                    let selected = self
+                        .preset_choice
+                        .clone()
+                        .filter(|path| presets.contains(path))
+                        .unwrap_or_else(|| presets[0].clone());
+                    let selected_label = selected
+                        .file_stem()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("preset")
+                        .to_string();
+                    let mut chosen = selected.clone();
+                    egui::ComboBox::from_id_salt(("preset_choice", slot.id))
+                        .selected_text(selected_label)
+                        .show_ui(ui, |ui| {
+                            for preset in &presets {
+                                let label = preset
+                                    .file_stem()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("preset");
+                                ui.selectable_value(&mut chosen, preset.clone(), label);
+                            }
+                        });
+                    self.preset_choice = Some(chosen.clone());
+                    if ui.button("Cargar preset").clicked() {
+                        self.load_preset(editor.target, &slot, &chosen);
                     }
                 }
             });
@@ -4649,6 +5445,160 @@ impl KlyntoneApp {
         }
     }
 
+    fn refresh_midi_ports(&mut self) {
+        match midi_input::list_midi_port_infos() {
+            Ok(ports) => {
+                self.midi_ports = ports;
+                self.midi_ports_error = None;
+            }
+            Err(error) => {
+                self.midi_ports.clear();
+                self.midi_ports_error = Some(error);
+            }
+        }
+    }
+
+    fn start_midi_input(&mut self) {
+        self.stop_midi_input();
+        match midi_input::start(MidiInputConfig {
+            port_name: self.settings.midi_input_port.clone(),
+            client_name: "Klyntone".to_string(),
+        }) {
+            Ok((engine, handle, events)) => {
+                self.midi_engine = Some(engine);
+                self.midi_handle = Some(handle);
+                self.midi_events = Some(events);
+                self.set_status("Entrada MIDI conectada");
+            }
+            Err(error) => {
+                self.settings.midi_input_enabled = false;
+                self.set_status(format!("No se pudo abrir la entrada MIDI: {error}"));
+            }
+        }
+    }
+
+    fn stop_midi_input(&mut self) {
+        self.midi_events = None;
+        self.midi_handle = None;
+        self.midi_engine = None;
+    }
+
+    fn apply_midi_settings(&mut self, previous_enabled: bool, previous_port: Option<String>) {
+        let changed = previous_enabled != self.settings.midi_input_enabled
+            || previous_port != self.settings.midi_input_port;
+        if !changed {
+            return;
+        }
+        if !self.settings.midi_input_enabled {
+            self.stop_midi_input();
+            return;
+        }
+        if let Some(handle) = &self.midi_handle
+            && handle
+                .set_port(self.settings.midi_input_port.clone())
+                .is_ok()
+        {
+            return;
+        }
+        self.start_midi_input();
+    }
+
+    fn plugin_state_dir(project_path: Option<&Path>) -> PathBuf {
+        project_path
+            .and_then(Path::parent)
+            .map(|parent| parent.join(".klyntone.cache").join("plugin-state"))
+            .unwrap_or_else(|| std::env::temp_dir().join("klyntone-plugin-state"))
+    }
+
+    fn plugin_slots(&self) -> Vec<EffectSlot> {
+        let project = self.history.project();
+        let mut slots = Vec::new();
+        for track in &project.tracks {
+            if let Some(instrument) = &track.instrument
+                && instrument.builtin.is_none()
+            {
+                slots.push(instrument.clone());
+            }
+            for effect in &track.effects {
+                if effect.builtin.is_none() {
+                    slots.push(effect.clone());
+                }
+            }
+        }
+        for effect in &project.master_effects {
+            if effect.builtin.is_none() {
+                slots.push(effect.clone());
+            }
+        }
+        slots
+    }
+
+    fn plugin_state_path(&self, slot: &EffectSlot, project_path: Option<&Path>) -> Option<PathBuf> {
+        if let Some(path) = &slot.state_path {
+            if path.is_absolute() {
+                return Some(path.clone());
+            }
+            return project_path
+                .and_then(Path::parent)
+                .map(|parent| parent.join(path));
+        }
+        Some(
+            Self::plugin_state_dir(project_path)
+                .join(crate::plugin_state::state_file_name(slot.id)),
+        )
+    }
+
+    fn save_plugin_states_for(&self, project_path: Option<&Path>) {
+        for slot in self.plugin_slots() {
+            let Some(plugin) = self.plugin_instances.get(slot.id) else {
+                continue;
+            };
+            let Some(path) = self.plugin_state_path(&slot, project_path) else {
+                continue;
+            };
+            match plugin.save_state() {
+                Ok(data) => {
+                    if let Err(error) = crate::plugin_state::save_state_file(&path, &data) {
+                        tracing::warn!(%error, path = %path.display(), "plugin state save failed");
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, plugin = %slot.name, "plugin state serialisation failed");
+                }
+            }
+        }
+    }
+
+    fn restore_plugin_states(&mut self) {
+        let project_path = self.project_path.clone();
+        let slots = self.plugin_slots();
+        let mut restored = 0usize;
+        let mut failed = 0usize;
+        for slot in slots {
+            let Some(path) = self.plugin_state_path(&slot, project_path.as_deref()) else {
+                continue;
+            };
+            if !path.is_file() {
+                continue;
+            }
+            let Some(plugin) = self.plugin_instances.get(slot.id) else {
+                continue;
+            };
+            match crate::plugin_state::load_state_file(&path)
+                .and_then(|data| plugin.load_state(&data))
+            {
+                Ok(()) => restored += 1,
+                Err(error) => {
+                    failed += 1;
+                    tracing::warn!(%error, path = %path.display(), "plugin state restore failed");
+                }
+            }
+        }
+        if restored > 0 || failed > 0 {
+            tracing::info!(restored, failed, "restored plugin state");
+        }
+    }
+
     fn selected_or_default_vst2(&self) -> Option<PluginInfo> {
         if let Some(plugin) = self
             .selected_plugin
@@ -4951,6 +5901,10 @@ impl KlyntoneApp {
         let mut open = true;
         let mut settings = self.settings.clone();
         let mut restart = false;
+        let mut refresh_midi = false;
+        let midi_ports = self.midi_ports.clone();
+        let previous_midi_enabled = self.settings.midi_input_enabled;
+        let previous_midi_port = self.settings.midi_input_port.clone();
         egui::Window::new("Ajustes")
             .open(&mut open)
             .resizable(false)
@@ -5034,6 +5988,57 @@ impl KlyntoneApp {
                         .prefix("Latencia "),
                 );
                 ui.separator();
+                ui.heading("MIDI");
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut settings.midi_input_enabled, "Entrada MIDI");
+                    if ui.button("Actualizar puertos").clicked() {
+                        refresh_midi = true;
+                    }
+                });
+                if let Some(error) = &self.midi_ports_error {
+                    ui.label(
+                        RichText::new(error)
+                            .small()
+                            .color(Color32::from_rgb(220, 120, 90)),
+                    );
+                }
+                let selected_midi = settings
+                    .midi_input_port
+                    .clone()
+                    .unwrap_or_else(|| "Primer puerto disponible".to_string());
+                egui::ComboBox::from_label("Puerto MIDI")
+                    .selected_text(selected_midi)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                settings.midi_input_port.is_none(),
+                                "Primer puerto disponible",
+                            )
+                            .clicked()
+                        {
+                            settings.midi_input_port = None;
+                        }
+                        for port in &midi_ports {
+                            if ui
+                                .selectable_label(
+                                    settings.midi_input_port.as_deref()
+                                        == Some(port.address().as_str()),
+                                    port.label(),
+                                )
+                                .clicked()
+                            {
+                                settings.midi_input_port = Some(port.address());
+                            }
+                        }
+                    });
+                ui.add(
+                    egui::DragValue::new(&mut settings.midi_quantize)
+                        .speed(0.01)
+                        .range(0.0625..=4.0)
+                        .suffix(" beats")
+                        .prefix("Cuantización "),
+                );
+                ui.separator();
                 ui.heading("Video");
                 egui::ComboBox::from_label("Posición del monitor")
                     .selected_text(settings.video_panel.label())
@@ -5049,6 +6054,23 @@ impl KlyntoneApp {
                 ui.add(
                     egui::Slider::new(&mut settings.video_panel_size, 120.0..=900.0).text("Tamaño"),
                 );
+                ui.separator();
+                ui.heading("Ventanas");
+                ui.checkbox(
+                    &mut settings.native_plugin_windows_float,
+                    "Fallback Hyprland para flotar editores (los hints X11 se aplican siempre)",
+                );
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Piano roll flotante")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                    if ui.button("Restablecer tamaño").clicked() {
+                        settings.piano_roll_float_size = [980.0, 620.0];
+                        settings.piano_roll_float_pos = None;
+                    }
+                });
                 ui.separator();
                 ui.checkbox(&mut settings.test_tone, "Tono de prueba 440 Hz");
                 ui.separator();
@@ -5074,6 +6096,10 @@ impl KlyntoneApp {
         } else {
             self.settings = settings;
         }
+        if refresh_midi {
+            self.refresh_midi_ports();
+        }
+        self.apply_midi_settings(previous_midi_enabled, previous_midi_port);
         self.show_settings = open;
     }
 
@@ -5122,11 +6148,15 @@ impl KlyntoneApp {
 }
 
 impl eframe::App for KlyntoneApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.capture_native_parent(frame);
         self.poll_native_editors(&ctx);
         self.drain_analysis();
+        self.drain_midi_events();
         if self.history.revision() != self.last_snapshot_revision {
+            self.automation_store
+                .store(Arc::new(self.history.project().automation.clone()));
             self.rebuild_snapshot();
         }
         self.maybe_autosave();
@@ -5219,6 +6249,7 @@ impl eframe::App for KlyntoneApp {
         self.show_catalog_window(&ctx);
         self.show_plugin_picker_window(&ctx);
         self.show_effect_editor_window(&ctx);
+        self.show_automation_editor_window(&ctx);
         self.show_about_window(&ctx);
         self.show_confirm_new(&ctx);
         self.sample_editor.show(&ctx);
@@ -5229,7 +6260,35 @@ impl eframe::App for KlyntoneApp {
             self.sample_editor.close();
         }
         if self.settings.piano_roll_mode == PianoRollMode::Floating {
+            let size = egui::vec2(
+                self.settings.piano_roll_float_size[0],
+                self.settings.piano_roll_float_size[1],
+            );
+            let pos = self
+                .settings
+                .piano_roll_float_pos
+                .map(|pos| egui::pos2(pos[0], pos[1]));
+            self.piano_roll.set_window_geometry(size, pos);
             self.piano_roll.show_window(&ctx);
+            if let Some((size, pos)) = self.piano_roll.window_geometry() {
+                let new_size = [size.x, size.y];
+                let new_pos = pos.map(|pos| [pos.x, pos.y]);
+                let size_changed = (new_size[0] - self.settings.piano_roll_float_size[0]).abs()
+                    > 1.0
+                    || (new_size[1] - self.settings.piano_roll_float_size[1]).abs() > 1.0;
+                let pos_changed = match (new_pos, self.settings.piano_roll_float_pos) {
+                    (Some(a), Some(b)) => (a[0] - b[0]).abs() > 1.0 || (a[1] - b[1]).abs() > 1.0,
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+                if size_changed || pos_changed {
+                    self.settings.piano_roll_float_size = new_size;
+                    self.settings.piano_roll_float_pos = new_pos;
+                    if !ctx.input(|input| input.pointer.any_down()) {
+                        self.settings.save();
+                    }
+                }
+            }
             if self.piano_roll.take_dock_request() {
                 self.settings.piano_roll_mode = PianoRollMode::Dock;
                 self.settings.bottom_dock_tab = BottomDockTab::PianoRoll;
@@ -5250,6 +6309,9 @@ impl eframe::App for KlyntoneApp {
     }
 
     fn on_exit(&mut self) {
+        if self.midi_recording {
+            self.stop_midi_recording();
+        }
         if self.recording {
             self.stop_recording();
         }
@@ -5263,6 +6325,11 @@ impl eframe::App for KlyntoneApp {
                 tracing::warn!(%error, path = %path.display(), "final autosave failed");
             }
         }
+        let project_path = self
+            .project_path
+            .clone()
+            .unwrap_or_else(|| Settings::config_dir().join("untitled.klyntone"));
+        self.save_plugin_states_for(Some(&project_path));
         self.settings.timeline_zoom = self.timeline.pixels_per_second;
         self.settings.save();
     }
@@ -5367,6 +6434,44 @@ fn effect_category_label(category: klyntone_dsp::builtin::EffectCategory) -> &'s
         EffectCategory::Utility => "Utilidad",
         EffectCategory::Analysis => "Análisis",
         EffectCategory::Metering => "Medición",
+    }
+}
+
+fn live_midi_message(message: &midi_input::MidiMessage) -> Option<LiveMidiMessage> {
+    match *message {
+        midi_input::MidiMessage::NoteOn {
+            channel,
+            note,
+            velocity,
+        } if velocity > 0 => Some(LiveMidiMessage::NoteOn {
+            channel,
+            note,
+            velocity,
+        }),
+        midi_input::MidiMessage::NoteOn { channel, note, .. }
+        | midi_input::MidiMessage::NoteOff { channel, note } => {
+            Some(LiveMidiMessage::NoteOff { channel, note })
+        }
+        midi_input::MidiMessage::ControlChange {
+            channel,
+            controller,
+            value,
+        } => Some(LiveMidiMessage::ControlChange {
+            channel,
+            controller,
+            value,
+        }),
+        midi_input::MidiMessage::PitchBend { channel, value } => {
+            Some(LiveMidiMessage::PitchBend { channel, value })
+        }
+        midi_input::MidiMessage::ProgramChange { channel, program } => {
+            Some(LiveMidiMessage::ProgramChange { channel, program })
+        }
+        midi_input::MidiMessage::Clock
+        | midi_input::MidiMessage::Start
+        | midi_input::MidiMessage::Stop
+        | midi_input::MidiMessage::Continue
+        | midi_input::MidiMessage::Other(_) => None,
     }
 }
 

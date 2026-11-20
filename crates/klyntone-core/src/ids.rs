@@ -35,6 +35,7 @@ id_type!(ClipId);
 id_type!(MarkerId);
 id_type!(PluginSlotId);
 id_type!(MidiNoteId);
+id_type!(AutomationLaneId);
 
 #[cfg(test)]
 mod tests {

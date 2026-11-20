@@ -16,6 +16,9 @@ use vst3_host::Vst3Host;
 use vst3_host::audio::AudioBuffers;
 use vst3_host::plugin::ProcessMode;
 
+/// Upper bound for a serialised plugin state blob.
+pub const MAX_PLUGIN_STATE_BYTES: usize = 64 * 1024 * 1024;
+
 /// A VST2 instance shared between playback and its native editor.
 ///
 /// [`Vst2Plugin`] is deliberately `!Send` because VST2 plugins are not
@@ -225,6 +228,91 @@ impl SharedVst3 {
     }
 }
 
+/// VST2 state kind stored as the first byte of the state payload.
+const VST2_STATE_BANK: u8 = 0;
+const VST2_STATE_PROGRAM: u8 = 1;
+const VST2_STATE_PARAMETERS: u8 = 2;
+
+/// Prefers the bank chunk and falls back to the program chunk used by some
+/// older instruments. Plugins without chunk support (for example ZynChorus)
+/// get a parameter snapshot so their state can still be persisted.
+fn save_vst2_state(plugin: &SharedVst2) -> Result<Vec<u8>, String> {
+    let plugin = plugin.lock();
+    let (kind, chunk) = match plugin.get_chunk() {
+        Ok(chunk) => (VST2_STATE_BANK, chunk),
+        Err(bank_error) => match plugin.get_program_chunk() {
+            Ok(chunk) => (VST2_STATE_PROGRAM, chunk),
+            Err(program_error) => {
+                let count = plugin.num_parameters();
+                if count == 0 {
+                    return Err(format!(
+                        "estado VST2: banco: {bank_error}; programa: {program_error}; sin parámetros"
+                    ));
+                }
+                let count = u32::try_from(count)
+                    .map_err(|_| "el plugin VST2 tiene demasiados parámetros".to_string())?;
+                let mut data = Vec::with_capacity(1 + 4 + count as usize * 8);
+                data.push(VST2_STATE_PARAMETERS);
+                data.extend_from_slice(&count.to_le_bytes());
+                for index in 0..count {
+                    data.extend_from_slice(&index.to_le_bytes());
+                    let value = plugin.get_parameter(index as i32);
+                    data.extend_from_slice(&value.to_bits().to_le_bytes());
+                }
+                return Ok(data);
+            }
+        },
+    };
+    if chunk.is_empty() {
+        return Err("estado VST2 vacío".to_string());
+    }
+    let mut data = Vec::with_capacity(chunk.len() + 1);
+    data.push(kind);
+    data.extend_from_slice(&chunk);
+    Ok(data)
+}
+
+fn load_vst2_state(plugin: &SharedVst2, data: &[u8]) -> Result<(), String> {
+    let (kind, payload) = data
+        .split_first()
+        .ok_or_else(|| "estado VST2 vacío".to_string())?;
+    let mut plugin = plugin.lock();
+    if *kind == VST2_STATE_PARAMETERS {
+        return load_vst2_parameters(&mut plugin, payload);
+    }
+    if payload.is_empty() {
+        return Err("estado VST2 sin datos de chunk".to_string());
+    }
+    let result = match *kind {
+        VST2_STATE_BANK => plugin.set_chunk(payload),
+        VST2_STATE_PROGRAM => plugin.set_program_chunk(payload),
+        other => return Err(format!("tipo de estado VST2 desconocido: {other}")),
+    };
+    result.map_err(|error| format!("estado VST2: {error}"))
+}
+
+fn load_vst2_parameters(plugin: &mut Vst2Plugin, data: &[u8]) -> Result<(), String> {
+    let Some((count, values)) = data.split_first_chunk::<4>() else {
+        return Err("estado VST2 de parámetros truncado".to_string());
+    };
+    let count = u32::from_le_bytes(*count) as usize;
+    let expected = count
+        .checked_mul(8)
+        .ok_or_else(|| "estado VST2 de parámetros fuera de rango".to_string())?;
+    if values.len() != expected {
+        return Err("estado VST2 de parámetros con longitud inconsistente".to_string());
+    }
+    for entry in values.as_chunks::<8>().0 {
+        let id = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+        let value = f32::from_bits(u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]));
+        if !value.is_finite() {
+            return Err("estado VST2 contiene un parámetro no finito".to_string());
+        }
+        plugin.set_parameter(id as i32, value);
+    }
+    Ok(())
+}
+
 /// Registry of loaded plugin instances, keyed by their project slot.
 #[derive(Default)]
 pub struct PluginInstances {
@@ -247,8 +335,11 @@ impl SharedPlugin {
                 .lock()
                 .controls()
                 .iter()
-                .map(|control| PluginParameterInfo {
-                    id: control.index as u32,
+                .enumerate()
+                .map(|(index, control)| PluginParameterInfo {
+                    // IDs are positions in the control list, matching
+                    // `SharedPlugin::set_parameter` and the project params map.
+                    id: index as u32,
                     name: control.name.clone(),
                     unit: String::new(),
                     min: control.min,
@@ -279,6 +370,51 @@ impl SharedPlugin {
             Self::Vst2(plugin) => plugin.has_editor,
             Self::Vst3(_) => true,
             Self::Lv2(_) => false,
+        }
+    }
+
+    /// Serialises the plugin's opaque state.
+    ///
+    /// VST2 uses a bank chunk, VST3 uses the component/controller state (project
+    /// context) and LV2 uses a versioned snapshot containing all controls plus
+    /// the lilv state when the plugin supports it.
+    pub fn save_state(&self) -> Result<Vec<u8>, String> {
+        let data = match self {
+            Self::Vst2(plugin) => save_vst2_state(plugin)?,
+            Self::Vst3(plugin) => plugin
+                .lock()
+                .save_state()
+                .map_err(|error| format!("estado VST3: {error}"))?,
+            Self::Lv2(plugin) => plugin.lock().save_state()?,
+        };
+        if data.is_empty() {
+            return Err("el plugin devolvió un estado vacío".to_string());
+        }
+        if data.len() > MAX_PLUGIN_STATE_BYTES {
+            return Err(format!(
+                "el estado del plugin supera el límite de {MAX_PLUGIN_STATE_BYTES} bytes"
+            ));
+        }
+        Ok(data)
+    }
+
+    /// Restores a blob produced by [`SharedPlugin::save_state`].
+    pub fn load_state(&self, data: &[u8]) -> Result<(), String> {
+        if data.is_empty() {
+            return Err("el estado del plugin está vacío".to_string());
+        }
+        if data.len() > MAX_PLUGIN_STATE_BYTES {
+            return Err(format!(
+                "el estado del plugin supera el límite de {MAX_PLUGIN_STATE_BYTES} bytes"
+            ));
+        }
+        match self {
+            Self::Vst2(plugin) => load_vst2_state(plugin, data),
+            Self::Vst3(plugin) => plugin
+                .lock()
+                .load_state(data)
+                .map_err(|error| format!("estado VST3: {error}")),
+            Self::Lv2(plugin) => plugin.lock().load_state(data),
         }
     }
 }
@@ -409,5 +545,66 @@ mod tests {
         let controls = plugin.lock().controls().to_vec();
         assert!(!controls.is_empty());
         assert!((controls[0].value - 0.3).abs() < 0.01);
+    }
+
+    #[test]
+    fn vst2_state_roundtrip_restores_parameters() {
+        let path = Path::new("/usr/lib/vst/ZynChorus.so");
+        if !path.is_file() {
+            return;
+        }
+        let plugin = SharedPlugin::Vst2(
+            load_vst2(path, 48_000, 512, &BTreeMap::new()).expect("load ZynChorus"),
+        );
+        plugin.set_parameter(0, 0.8).expect("set parameter");
+        let state = plugin.save_state().expect("save VST2 state");
+        assert!(!state.is_empty());
+
+        plugin.set_parameter(0, 0.1).expect("set parameter");
+        plugin.load_state(&state).expect("load VST2 state");
+        assert!((plugin.parameters()[0].value - 0.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn lv2_state_roundtrip_restores_controls() {
+        let path = Path::new("/usr/lib/lv2/ZynChorus.lv2");
+        if !path.is_dir() {
+            return;
+        }
+        let plugin =
+            SharedPlugin::Lv2(load_lv2(path, 48_000, 512, &BTreeMap::new()).expect("load LV2"));
+        let control = plugin.parameters()[0].clone();
+        let saved = control.min + (control.max - control.min) * 0.75;
+        plugin
+            .set_parameter(control.id, saved)
+            .expect("set control");
+        let state = plugin.save_state().expect("save LV2 state");
+        assert!(!state.is_empty());
+
+        plugin
+            .set_parameter(control.id, control.min)
+            .expect("set control");
+        plugin.load_state(&state).expect("load LV2 state");
+        let restored = plugin.parameters()[0].value;
+        assert!(
+            (restored - saved).abs() < 1e-3,
+            "restored {restored}, expected {saved}"
+        );
+    }
+
+    #[test]
+    fn state_too_large_is_rejected() {
+        let path = Path::new("/usr/lib/vst/ZynChorus.so");
+        if !path.is_file() {
+            return;
+        }
+        let plugin = SharedPlugin::Vst2(
+            load_vst2(path, 48_000, 512, &BTreeMap::new()).expect("load ZynChorus"),
+        );
+        let oversized = vec![0u8; MAX_PLUGIN_STATE_BYTES + 1];
+        let error = plugin
+            .load_state(&oversized)
+            .expect_err("oversized state must fail");
+        assert!(error.contains("límite"), "unexpected error: {error}");
     }
 }

@@ -44,6 +44,8 @@ vst3-host = "0.11"
 clack-host = "0.2"
 clack-extensions = "0.2"
 x11rb = "0.13"
+raw-window-handle = "0.6"
+alsa = "0.11"
 
 [profile.dev]
 opt-level = 1

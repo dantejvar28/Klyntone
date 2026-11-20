@@ -1,8 +1,11 @@
 mod app;
+mod automation_editor;
 mod catalog;
 mod master_fx;
+mod midi_input;
 mod native_editor;
 mod plugin_instances;
+mod plugin_state;
 mod project_processor;
 mod settings;
 

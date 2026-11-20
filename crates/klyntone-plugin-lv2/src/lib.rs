@@ -16,6 +16,7 @@ use lilv::World;
 use lilv::instance::ActiveInstance;
 use lilv::plugin::Plugin;
 use lilv::port::Port;
+use lilv::state::{GetPortValue, SetPortValue, Value};
 use lv2_raw::core::LV2Feature;
 use lv2_raw::sys::{LV2_Options_Option, LV2_URID_Unmap};
 use lv2_raw::{LV2Urid, LV2UridMap, LV2UridMapHandle};
@@ -24,6 +25,15 @@ const LV2__AUDIO_PORT: &str = "http://lv2plug.in/ns/lv2core#AudioPort";
 const LV2__CONTROL_PORT: &str = "http://lv2plug.in/ns/lv2core#ControlPort";
 const LV2__INPUT_PORT: &str = "http://lv2plug.in/ns/lv2core#InputPort";
 const LV2__OUTPUT_PORT: &str = "http://lv2plug.in/ns/lv2core#OutputPort";
+
+/// Binary state format: magic, version, control values and the optional lilv
+/// snapshot (Turtle text produced by `lilv_state_to_string`).
+const STATE_MAGIC: &[u8; 4] = b"KLV2";
+const STATE_VERSION: u16 = 1;
+const MAX_STATE_BYTES: usize = 64 * 1024 * 1024;
+/// `LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE` as expected by lilv's `lv2-sys`.
+const STATE_FLAGS: u32 = lv2_raw::sys::LV2_State_Flags::LV2_STATE_IS_POD.0
+    | lv2_raw::sys::LV2_State_Flags::LV2_STATE_IS_PORTABLE.0;
 
 /// Metadata for one float control input.
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +45,69 @@ pub struct Lv2Control {
     pub max: f32,
     pub default: f32,
     pub value: f32,
+}
+
+/// Exposes the host's current control values to `lilv_state_new_from_instance`.
+struct PortValueGetter<'a> {
+    controls: &'a [Lv2Control],
+    values: &'a [f32],
+    float_urid: u32,
+}
+
+impl GetPortValue for PortValueGetter<'_> {
+    fn get_port_value(&mut self, port_symbol: &str) -> (Value, u32, u32) {
+        if let Some(index) = self.controls.iter().position(|c| c.symbol == port_symbol) {
+            let value = &self.values[index] as *const f32 as *const c_void;
+            (value, 4, self.float_urid)
+        } else {
+            (ptr::null(), 0, 0)
+        }
+    }
+}
+
+/// Applies port values from a restored lilv state to the host controls.
+struct PortValueSetter<'a> {
+    controls: &'a mut [Lv2Control],
+    values: &'a mut [f32],
+    float_urid: u32,
+}
+
+impl SetPortValue for PortValueSetter<'_> {
+    fn set_port_value(&mut self, port_symbol: &str, value: Value, size: u32, type_: u32) {
+        if size != 4 || type_ != self.float_urid || value.is_null() {
+            return;
+        }
+        let value = unsafe { *value.cast::<f32>() };
+        if !value.is_finite() {
+            return;
+        }
+        if let Some(index) = self.controls.iter().position(|c| c.symbol == port_symbol) {
+            let clamped = value.clamp(self.controls[index].min, self.controls[index].max);
+            self.controls[index].value = clamped;
+            self.values[index] = clamped;
+        }
+    }
+}
+
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_f32(out: &mut Vec<u8>, value: f32) {
+    out.extend_from_slice(&value.to_bits().to_le_bytes());
+}
+
+fn read_u32(data: &[u8], offset: &mut usize) -> Result<u32, String> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| "estado LV2 truncado".to_string())?;
+    let bytes = data
+        .get(*offset..end)
+        .ok_or_else(|| "estado LV2 truncado".to_string())?;
+    *offset = end;
+    let mut buffer = [0u8; 4];
+    buffer.copy_from_slice(bytes);
+    Ok(u32::from_le_bytes(buffer))
 }
 
 #[derive(Default)]
@@ -418,6 +491,218 @@ impl Lv2Plugin {
     pub fn latency_samples(&self) -> usize {
         self.latency
     }
+
+    /// Captures the plugin state.
+    ///
+    /// The payload always contains every control value (port index + value), so
+    /// state restoration works even for plugins that do not implement the LV2
+    /// state extension. When lilv can serialise the instance state, the
+    /// resulting Turtle snapshot is appended and restores the plugin's internal
+    /// state as well.
+    ///
+    /// Limitation: no host file directories are passed to
+    /// `lilv_state_new_from_instance`, so state that refers to external files
+    /// (for example samples loaded by the plugin) is captured as text but those
+    /// files are not copied into the project.
+    pub fn save_state(&mut self) -> Result<Vec<u8>, String> {
+        let float_urid = urid_map(
+            self._urid_state.as_mut() as *mut UridState as LV2UridMapHandle,
+            lv2_raw::sys::LV2_ATOM__Float.as_ptr().cast(),
+        );
+        let lilv_state = {
+            let handle = self._urid_map.handle;
+            let mut map_feature = LV2UridMap {
+                handle,
+                map: urid_map,
+            };
+            let mut unmap_feature = LV2_URID_Unmap {
+                handle,
+                unmap: Some(urid_unmap),
+            };
+            let features = [
+                LV2Feature {
+                    uri: lv2_raw::sys::LV2_URID__map.as_ptr().cast(),
+                    data: &mut map_feature as *mut LV2UridMap as *mut c_void,
+                },
+                LV2Feature {
+                    uri: lv2_raw::sys::LV2_URID__unmap.as_ptr().cast(),
+                    data: &mut unmap_feature as *mut LV2_URID_Unmap as *mut c_void,
+                },
+            ];
+            let mut getter = PortValueGetter {
+                controls: &self.controls,
+                values: &self.control_values,
+                float_urid,
+            };
+            let state = self._plugin.new_state_from_instance(
+                self.instance.instance(),
+                &mut self._urid_map,
+                None,
+                None,
+                None,
+                None,
+                Some(&mut getter),
+                STATE_FLAGS.into(),
+                features.iter(),
+            );
+            state.and_then(|state| {
+                let plugin_uri = self._plugin.uri();
+                let uri = plugin_uri
+                    .as_uri()
+                    .unwrap_or("urn:klyntone:lv2-state")
+                    .to_string();
+                // SAFETY: `lilv` is built against `lv2-sys`, whose
+                // `LV2_URID_Unmap` has the same `#[repr(C)]` layout as the
+                // `lv2_raw` type used by the rest of this crate.
+                let unmap = unsafe {
+                    std::mem::transmute::<&mut LV2_URID_Unmap, &mut _>(&mut *self._urid_unmap)
+                };
+                state.to_string(&mut self._urid_map, unmap, &uri, None)
+            })
+        };
+
+        let mut out = Vec::new();
+        out.extend_from_slice(STATE_MAGIC);
+        out.extend_from_slice(&STATE_VERSION.to_le_bytes());
+        let count = u32::try_from(self.controls.len())
+            .map_err(|_| "el plugin LV2 tiene demasiados controles".to_string())?;
+        push_u32(&mut out, count);
+        for (control, value) in self.controls.iter().zip(self.control_values.iter()) {
+            let index = u32::try_from(control.index)
+                .map_err(|_| "índice de control LV2 fuera de rango".to_string())?;
+            push_u32(&mut out, index);
+            push_f32(&mut out, *value);
+        }
+        let lilv_bytes = lilv_state.as_deref().unwrap_or_default().as_bytes();
+        if lilv_bytes.len() > MAX_STATE_BYTES {
+            return Err(format!(
+                "el estado LV2 serializado supera el límite de {MAX_STATE_BYTES} bytes"
+            ));
+        }
+        let lilv_len = u32::try_from(lilv_bytes.len())
+            .map_err(|_| "el estado LV2 serializado es demasiado grande".to_string())?;
+        push_u32(&mut out, lilv_len);
+        out.extend_from_slice(lilv_bytes);
+        if out.len() > MAX_STATE_BYTES {
+            return Err(format!(
+                "el estado LV2 supera el límite de {MAX_STATE_BYTES} bytes"
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Restores a payload produced by [`Lv2Plugin::save_state`].
+    ///
+    /// Control values are always restored. The embedded lilv snapshot is
+    /// restored through the LV2 state extension when present.
+    pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        if data.len() > MAX_STATE_BYTES {
+            return Err(format!(
+                "el estado LV2 supera el límite de {MAX_STATE_BYTES} bytes"
+            ));
+        }
+        if data.len() < STATE_MAGIC.len() + 2 + 4 {
+            return Err("estado LV2 truncado".to_string());
+        }
+        if &data[..STATE_MAGIC.len()] != STATE_MAGIC {
+            return Err("estado LV2 con magic inválido".to_string());
+        }
+        let mut offset = STATE_MAGIC.len();
+        let version = u16::from_le_bytes(
+            data[offset..offset + 2]
+                .try_into()
+                .map_err(|_| "estado LV2 truncado".to_string())?,
+        );
+        offset += 2;
+        if version != STATE_VERSION {
+            return Err(format!(
+                "versión de estado LV2 no soportada: {version} (esperada {STATE_VERSION})"
+            ));
+        }
+
+        let count = read_u32(data, &mut offset)? as usize;
+        let control_bytes = count
+            .checked_mul(8)
+            .ok_or_else(|| "estado LV2 con cantidad de controles fuera de rango".to_string())?;
+        let minimum_remaining = control_bytes
+            .checked_add(4)
+            .ok_or_else(|| "estado LV2 con cantidad de controles fuera de rango".to_string())?;
+        if minimum_remaining > data.len() - offset {
+            return Err("estado LV2 truncado".to_string());
+        }
+        let mut saved_controls = Vec::with_capacity(count);
+        for _ in 0..count {
+            let index = read_u32(data, &mut offset)?;
+            let bits = read_u32(data, &mut offset)?;
+            let value = f32::from_bits(bits);
+            if !value.is_finite() {
+                return Err("estado LV2 contiene un valor de control no finito".to_string());
+            }
+            saved_controls.push((index, value));
+        }
+
+        let lilv_len = read_u32(data, &mut offset)? as usize;
+        if data.len() - offset != lilv_len {
+            return Err("estado LV2 con longitud de payload inconsistente".to_string());
+        }
+        if lilv_len > 0 {
+            let text = std::str::from_utf8(&data[offset..])
+                .map_err(|_| "el estado LV2 serializado no es UTF-8 válido".to_string())?;
+
+            let float_urid = urid_map(
+                self._urid_state.as_mut() as *mut UridState as LV2UridMapHandle,
+                lv2_raw::sys::LV2_ATOM__Float.as_ptr().cast(),
+            );
+            let state = self
+                ._world
+                .new_state_from_string(&mut self._urid_map, text)
+                .ok_or_else(|| "no se pudo reconstruir el estado LV2 serializado".to_string())?;
+
+            let handle = self._urid_map.handle;
+            let mut map_feature = LV2UridMap {
+                handle,
+                map: urid_map,
+            };
+            let mut unmap_feature = LV2_URID_Unmap {
+                handle,
+                unmap: Some(urid_unmap),
+            };
+            let features = [
+                LV2Feature {
+                    uri: lv2_raw::sys::LV2_URID__map.as_ptr().cast(),
+                    data: &mut map_feature as *mut LV2UridMap as *mut c_void,
+                },
+                LV2Feature {
+                    uri: lv2_raw::sys::LV2_URID__unmap.as_ptr().cast(),
+                    data: &mut unmap_feature as *mut LV2_URID_Unmap as *mut c_void,
+                },
+            ];
+            let mut setter = PortValueSetter {
+                controls: &mut self.controls,
+                values: &mut self.control_values,
+                float_urid,
+            };
+            state.restore(
+                self.instance.instance(),
+                Some(&mut setter),
+                STATE_FLAGS.into(),
+                features.iter(),
+            );
+        }
+
+        // Apply the explicit control snapshot last so it always wins over the
+        // values lilv may restore from the plugin state.
+        for (index, value) in saved_controls {
+            if let Some(position) = self
+                .controls
+                .iter()
+                .position(|control| control.index as u32 == index)
+            {
+                self.set_control(position, value);
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -461,5 +746,39 @@ mod integration_tests {
             .process(&mut buffer, 256)
             .unwrap_or_else(|error| panic!("failed to process {}: {error}", path.display()));
         assert!(buffer.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn state_roundtrip_restores_controls_when_available() {
+        let candidates = [
+            "/usr/lib/lv2/ZynChorus.lv2",
+            "/usr/lib/lv2/ZynReverb.lv2",
+            "/usr/lib/lv2/ZynEcho.lv2",
+        ];
+        let Some(path) = candidates.iter().map(Path::new).find(|path| path.is_dir()) else {
+            return;
+        };
+        let mut plugin = Lv2Plugin::load(path, 48_000.0, 256)
+            .unwrap_or_else(|error| panic!("failed to load {}: {error}", path.display()));
+        let Some(control) = plugin.controls().first().cloned() else {
+            return;
+        };
+        let saved_value = control.min + (control.max - control.min) * 0.75;
+        plugin.set_control(0, saved_value);
+        let state = plugin.save_state().expect("save LV2 state");
+        assert!(!state.is_empty());
+
+        plugin.set_control(0, control.min);
+        plugin.load_state(&state).expect("load LV2 state");
+        let restored = plugin.controls()[0].value;
+        assert!(
+            (restored - saved_value).abs() < 1e-3,
+            "restored {restored}, expected {saved_value}"
+        );
+
+        let mut other = Lv2Plugin::load(path, 48_000.0, 256)
+            .unwrap_or_else(|error| panic!("failed to load {}: {error}", path.display()));
+        other.load_state(&state).expect("restore into new instance");
+        assert!((other.controls()[0].value - saved_value).abs() < 1e-3);
     }
 }

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{AssetId, ClipId, MarkerId, MidiNoteId, PluginSlotId, TrackId};
+use crate::automation::{AutomationLane, AutomationTarget};
+use crate::ids::{AssetId, AutomationLaneId, ClipId, MarkerId, MidiNoteId, PluginSlotId, TrackId};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -443,6 +444,8 @@ pub struct Project {
     pub markers: Vec<Marker>,
     #[serde(default)]
     pub video_asset: Option<AssetId>,
+    #[serde(default)]
+    pub automation: Vec<AutomationLane>,
 }
 
 impl Project {
@@ -458,7 +461,36 @@ impl Project {
             master_effects: Vec::new(),
             markers: Vec::new(),
             video_asset: None,
+            automation: Vec::new(),
         }
+    }
+
+    pub fn automation_lane(&self, id: AutomationLaneId) -> Option<&AutomationLane> {
+        self.automation.iter().find(|lane| lane.id == id)
+    }
+
+    pub fn automation_lane_mut(&mut self, id: AutomationLaneId) -> Option<&mut AutomationLane> {
+        self.automation.iter_mut().find(|lane| lane.id == id)
+    }
+
+    /// Returns the lane that already controls `target`, or creates one with the
+    /// supplied display metadata.
+    pub fn ensure_automation_lane(
+        &mut self,
+        target: AutomationTarget,
+        name: impl Into<String>,
+        min: f32,
+        max: f32,
+        default: f32,
+        unit: impl Into<String>,
+    ) -> AutomationLaneId {
+        if let Some(lane) = self.automation.iter().find(|lane| lane.target == target) {
+            return lane.id;
+        }
+        let lane = AutomationLane::new(target, name).with_range(min, max, default, unit);
+        let id = lane.id;
+        self.automation.push(lane);
+        id
     }
 
     pub fn track(&self, id: TrackId) -> Option<&Track> {
@@ -858,6 +890,11 @@ impl Project {
                 }
             }
         }
+        if self.automation.iter().any(|lane| !lane.valid()) {
+            return Err(ProjectError::InvalidEdit(
+                "automation points must be finite, sorted and non-negative",
+            ));
+        }
         Ok(())
     }
 
@@ -916,6 +953,9 @@ impl Project {
             for effect in &mut track.effects {
                 relativize_effect(effect, base);
             }
+            if let Some(instrument) = &mut track.instrument {
+                relativize_effect(instrument, base);
+            }
         }
         for effect in &mut self.master_effects {
             relativize_effect(effect, base);
@@ -931,6 +971,9 @@ impl Project {
         for track in &mut self.tracks {
             for effect in &mut track.effects {
                 absolutize_effect(effect, base);
+            }
+            if let Some(instrument) = &mut track.instrument {
+                absolutize_effect(instrument, base);
             }
         }
         for effect in &mut self.master_effects {
@@ -1053,6 +1096,44 @@ mod tests {
     }
 
     #[test]
+    fn save_and_load_roundtrip_relativizes_instrument_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let project_path = dir.path().join("instrument.klyntone");
+        let mut project = Project::new("Instrument", 48_000);
+        let track = project.add_track(TrackKind::Instrument, "Synth");
+        let instrument = EffectSlot {
+            id: PluginSlotId::new(),
+            name: "Synth".to_string(),
+            format: PluginFormat::Vst3,
+            path: dir.path().join("plugins").join("synth.vst3"),
+            bypassed: false,
+            state_path: Some(dir.path().join("states").join("synth.bin")),
+            builtin: None,
+            params: BTreeMap::new(),
+        };
+        project.track_mut(track).unwrap().instrument = Some(instrument);
+        project.save(&project_path).unwrap();
+
+        let raw = std::fs::read_to_string(&project_path).unwrap();
+        assert!(raw.contains("plugins/synth.vst3") || raw.contains("plugins\\synth.vst3"));
+        assert!(raw.contains("states/synth.bin") || raw.contains("states\\synth.bin"));
+
+        let loaded = Project::load(&project_path).unwrap();
+        let instrument = loaded
+            .track(track)
+            .and_then(|track| track.instrument.as_ref())
+            .expect("instrument survives roundtrip");
+        assert_eq!(
+            instrument.path,
+            dir.path().join("plugins").join("synth.vst3")
+        );
+        assert_eq!(
+            instrument.state_path.as_deref(),
+            Some(dir.path().join("states").join("synth.bin").as_path())
+        );
+    }
+
+    #[test]
     fn duration_and_solo() {
         let (mut project, track, asset) = fixture_project();
         project
@@ -1066,6 +1147,127 @@ mod tests {
         project.track_mut(track).unwrap().solo = true;
         assert!(project.any_solo());
         assert!(project.track_is_audible(project.track(track).unwrap()));
+    }
+
+    #[test]
+    fn automation_roundtrip_preserves_lanes() {
+        let mut project = Project::new("Automation", 48_000);
+        let track = project.add_track(TrackKind::Audio, "Audio");
+        let gain = project.ensure_automation_lane(
+            AutomationTarget::TrackGain { track },
+            "Volumen",
+            -60.0,
+            24.0,
+            0.0,
+            "dB",
+        );
+        let lane = project.automation_lane_mut(gain).unwrap();
+        lane.set_point(0.0, -12.0);
+        lane.set_point(4.0, 0.0);
+
+        let slot = PluginSlotId::new();
+        let effect = project.ensure_automation_lane(
+            AutomationTarget::Effect {
+                track: None,
+                slot,
+                param: 1,
+            },
+            "Mezcla",
+            0.0,
+            1.0,
+            0.5,
+            "",
+        );
+        project
+            .automation_lane_mut(effect)
+            .unwrap()
+            .set_point(2.0, 0.25);
+
+        let loaded = Project::from_json(&project.to_json().unwrap()).unwrap();
+        assert_eq!(loaded.automation, project.automation);
+        assert_eq!(
+            loaded.automation_lane(gain).unwrap().value_at(2.0),
+            Some(-6.0)
+        );
+        assert_eq!(
+            loaded.automation_lane(effect).unwrap().target,
+            AutomationTarget::Effect {
+                track: None,
+                slot,
+                param: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn ensure_automation_lane_reuses_existing_target() {
+        let mut project = Project::new("Automation", 48_000);
+        let track = project.add_track(TrackKind::Audio, "Audio");
+        let first = project.ensure_automation_lane(
+            AutomationTarget::TrackGain { track },
+            "Volumen",
+            -60.0,
+            24.0,
+            0.0,
+            "dB",
+        );
+        let again = project.ensure_automation_lane(
+            AutomationTarget::TrackGain { track },
+            "Otro nombre",
+            -12.0,
+            12.0,
+            0.0,
+            "dB",
+        );
+        assert_eq!(first, again);
+        assert_eq!(project.automation.len(), 1);
+        assert_eq!(project.automation_lane(first).unwrap().name, "Volumen");
+
+        let pan = project.ensure_automation_lane(
+            AutomationTarget::TrackPan { track },
+            "Pan",
+            -1.0,
+            1.0,
+            0.0,
+            "",
+        );
+        assert_ne!(pan, first);
+        assert_eq!(project.automation.len(), 2);
+    }
+
+    #[test]
+    fn validate_rejects_invalid_automation_points() {
+        use crate::automation::AutomationPoint;
+
+        let mut project = Project::new("Automation", 48_000);
+        let track = project.add_track(TrackKind::Audio, "Audio");
+        let id = project.ensure_automation_lane(
+            AutomationTarget::TrackGain { track },
+            "Volumen",
+            -60.0,
+            24.0,
+            0.0,
+            "dB",
+        );
+        project.automation_lane_mut(id).unwrap().points.extend([
+            AutomationPoint {
+                beat: 4.0,
+                value: 0.0,
+            },
+            AutomationPoint {
+                beat: 2.0,
+                value: -6.0,
+            },
+        ]);
+        assert!(project.validate().is_err(), "unsorted points must fail");
+
+        let lane = project.automation_lane_mut(id).unwrap();
+        lane.points.clear();
+        lane.points.push(AutomationPoint {
+            beat: 1.0,
+            value: f32::NAN,
+        });
+        assert!(project.validate().is_err(), "non-finite values must fail");
     }
 }
 
