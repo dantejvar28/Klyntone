@@ -52,7 +52,10 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
     usuario y panel genérico de parámetros.
   - Cadena completa de proyecto: clips → inserts → buses → Master FX.
   - CLAP compila y tiene probe, pero no hay plugin instalado para probar.
-  - Plugins de Windows vía yabridge (SPAN VST3 verificado).
+  - Plugins de Windows vía yabridge con administrador integrado: instalar,
+    agregar carpetas, sincronizar puentes y escanear. Verificado con SPAN VST3,
+    Zebralette/Zebra2, ZRev, Zebrify, LABS, BBC Symphony Orchestra, SINE Player
+    y Serenity 2 Lite (los sample players requieren sus librerías).
 - **MIDI/VSTi**: pistas de instrumento, clips MIDI, piano roll dockeable o
   flotante con geometría persistida, entrada ALSA, grabación y cuantización,
   playback VST2/VST3 en tiempo real y bounce/export offline con ZynAddSubFX.

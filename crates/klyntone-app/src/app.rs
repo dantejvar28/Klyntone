@@ -47,6 +47,7 @@ use crate::project_processor::{
     AnalysisFrame, BuiltinParamCommand, LiveMidiCommand, LiveMidiMessage, ProjectProcessor,
 };
 use crate::settings::{BottomDockTab, PianoRollMode, Settings};
+use crate::windows_bridge::{self, BridgeStatus};
 
 type AudioCache = HashMap<AssetId, Arc<Vec<f32>>>;
 type ChannelMap = HashMap<AssetId, u16>;
@@ -93,6 +94,7 @@ enum MenuAction {
     SetVideoPanel(VideoPanelPosition),
     Settings,
     Catalog,
+    WindowsBridge,
     About,
     Quit,
 }
@@ -453,6 +455,11 @@ pub struct KlyntoneApp {
     automation_editor_state: AutomationEditorState,
     automation_choice: Option<u32>,
     live_midi_producer: Option<rtrb::Producer<LiveMidiCommand>>,
+    show_windows_bridge: bool,
+    windows_bridge_status: BridgeStatus,
+    windows_bridge_busy: bool,
+    windows_bridge_rx: Option<Receiver<Result<String, String>>>,
+    windows_bridge_log: String,
     preset_name: String,
     preset_choice: Option<PathBuf>,
     plugin_picker: Option<PluginPickerState>,
@@ -489,6 +496,12 @@ impl KlyntoneApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_project: Option<PathBuf>) -> Self {
         apply_theme(&cc.egui_ctx);
         let settings = Settings::load();
+        let wine_prefix = settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix);
+        windows_bridge::ensure_wine_prefix(&wine_prefix);
+        let windows_bridge_status = windows_bridge::detect(&wine_prefix);
         let mut project = Project::new("Sin título", settings.sample_rate);
         project.add_track(TrackKind::Audio, "Audio 1");
         let automation_store =
@@ -550,6 +563,11 @@ impl KlyntoneApp {
             automation_editor_state: AutomationEditorState::default(),
             automation_choice: None,
             live_midi_producer: None,
+            show_windows_bridge: false,
+            windows_bridge_status,
+            windows_bridge_busy: false,
+            windows_bridge_rx: None,
+            windows_bridge_log: String::new(),
             preset_name: String::new(),
             preset_choice: None,
             plugin_picker: None,
@@ -2375,6 +2393,10 @@ impl KlyntoneApp {
                                 action = Some(MenuAction::Catalog);
                                 ui.close();
                             }
+                            if ui.button("Puente Windows VST…").clicked() {
+                                action = Some(MenuAction::WindowsBridge);
+                                ui.close();
+                            }
                             ui.separator();
                             if ui.button("Acerca de Klyntone").clicked() {
                                 action = Some(MenuAction::About);
@@ -2670,6 +2692,10 @@ impl KlyntoneApp {
             }
             MenuAction::Settings => self.show_settings = true,
             MenuAction::Catalog => self.show_catalog_window = true,
+            MenuAction::WindowsBridge => {
+                self.show_windows_bridge = true;
+                self.refresh_windows_bridge();
+            }
             MenuAction::About => self.show_about = true,
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -4901,6 +4927,250 @@ impl KlyntoneApp {
         );
     }
 
+    fn refresh_windows_bridge(&mut self) {
+        let prefix = self
+            .settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix);
+        self.windows_bridge_status = windows_bridge::detect(&prefix);
+    }
+
+    fn poll_windows_bridge(&mut self) {
+        let Some(receiver) = &self.windows_bridge_rx else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(result) => {
+                self.windows_bridge_rx = None;
+                self.windows_bridge_busy = false;
+                match result {
+                    Ok(output) => {
+                        self.windows_bridge_log = if output.is_empty() {
+                            "Operación completada".to_string()
+                        } else {
+                            output
+                        };
+                    }
+                    Err(error) => self.windows_bridge_log = error,
+                }
+                self.refresh_windows_bridge();
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.windows_bridge_rx = None;
+                self.windows_bridge_busy = false;
+                self.windows_bridge_log =
+                    "El proceso del puente terminó inesperadamente".to_string();
+            }
+        }
+    }
+
+    fn start_windows_bridge_install(&mut self) {
+        if self.windows_bridge_busy {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        self.windows_bridge_busy = true;
+        self.windows_bridge_rx = Some(receiver);
+        self.windows_bridge_log = "Instalando yabridge y Wine…".to_string();
+        std::thread::spawn(move || {
+            let _ = sender.send(windows_bridge::install_bridge());
+        });
+    }
+
+    fn start_windows_bridge_add(&mut self, directory: PathBuf) {
+        if self.windows_bridge_busy {
+            return;
+        }
+        let prefix = self
+            .settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix);
+        let (sender, receiver) = mpsc::channel();
+        self.windows_bridge_busy = true;
+        self.windows_bridge_rx = Some(receiver);
+        self.windows_bridge_log = format!("Agregando {}…", directory.display());
+        std::thread::spawn(move || {
+            let _ = sender.send(windows_bridge::add_plugin_dir(&prefix, &directory));
+        });
+    }
+
+    fn start_windows_bridge_sync(&mut self) {
+        if self.windows_bridge_busy {
+            return;
+        }
+        let prefix = self
+            .settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix);
+        let (sender, receiver) = mpsc::channel();
+        self.windows_bridge_busy = true;
+        self.windows_bridge_rx = Some(receiver);
+        self.windows_bridge_log = "Sincronizando puentes de plugins…".to_string();
+        std::thread::spawn(move || {
+            let _ = sender.send(windows_bridge::sync(&prefix));
+        });
+    }
+
+    fn show_windows_bridge_window(&mut self, ctx: &egui::Context) {
+        if !self.show_windows_bridge {
+            return;
+        }
+        self.poll_windows_bridge();
+        if self.windows_bridge_busy {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        let mut open = self.show_windows_bridge;
+        let common_dirs = windows_bridge::common_windows_plugin_dirs();
+        egui::Window::new("Puente Windows VST (yabridge)")
+            .open(&mut open)
+            .default_size(egui::vec2(820.0, 600.0))
+            .min_size(egui::vec2(560.0, 400.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Ejecutá plugins VST de Windows dentro de Klyntone mediante yabridge y Wine.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if self.windows_bridge_status.yabridgectl.is_some() {
+                        ui.label(
+                            RichText::new(format!(
+                                "yabridge {}",
+                                self.windows_bridge_status
+                                    .version
+                                    .as_deref()
+                                    .unwrap_or("instalado")
+                            ))
+                            .small()
+                            .color(Color32::from_rgb(120, 200, 150)),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("yabridge no instalado")
+                                .small()
+                                .color(Color32::from_rgb(220, 120, 90)),
+                        );
+                    }
+                    if let Some(wine) = &self.windows_bridge_status.wine {
+                        ui.label(RichText::new(wine).small().color(theme::TEXT_DIM));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Prefijo Wine: {}",
+                            self.windows_bridge_status.wine_prefix.display()
+                        ))
+                        .small()
+                        .color(theme::TEXT_DIM),
+                    );
+                    if ui.small_button("Cambiar…").clicked()
+                        && let Some(directory) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.settings.windows_wine_prefix = Some(directory.clone());
+                        self.settings.save();
+                        self.windows_bridge_status = windows_bridge::detect(&directory);
+                        self.set_status("Prefijo Wine guardado; reiniciá Klyntone para aplicarlo");
+                    }
+                });
+                if let Some(vst2) = &self.windows_bridge_status.vst2_dir {
+                    ui.label(
+                        RichText::new(format!("Puentes VST2: {}", vst2.display()))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+                if let Some(vst3) = &self.windows_bridge_status.vst3_dir {
+                    ui.label(
+                        RichText::new(format!("Puentes VST3: {}", vst3.display()))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    if (self.windows_bridge_status.yabridgectl.is_none()
+                        || self.windows_bridge_status.wine.is_none())
+                        && ui.button("Instalar yabridge + Wine").clicked()
+                    {
+                        self.start_windows_bridge_install();
+                    }
+                    if ui.button("Agregar carpeta de plugins…").clicked()
+                        && let Some(directory) = rfd::FileDialog::new().pick_folder()
+                    {
+                        self.start_windows_bridge_add(directory);
+                    }
+                    if ui.button("Sincronizar puentes").clicked() {
+                        self.start_windows_bridge_sync();
+                    }
+                    if ui.button("Escanear plugins").clicked() {
+                        self.rescan_plugins();
+                    }
+                });
+                if self.windows_bridge_busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(&self.windows_bridge_log).small());
+                    });
+                }
+                ui.separator();
+                ui.heading("Carpetas configuradas");
+                if self.windows_bridge_status.plugin_dirs.is_empty() {
+                    ui.label(
+                        RichText::new("Todavía no agregaste carpetas de plugins Windows.")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                } else {
+                    for directory in &self.windows_bridge_status.plugin_dirs {
+                        ui.label(directory.display().to_string());
+                    }
+                }
+                ui.separator();
+                ui.heading("Carpetas detectadas");
+                if common_dirs.is_empty() {
+                    ui.label(
+                        RichText::new("No se encontraron carpetas típicas de VST de Windows.")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                } else {
+                    egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                        for directory in &common_dirs {
+                            ui.horizontal(|ui| {
+                                ui.label(directory.display().to_string());
+                                if ui.small_button("Agregar").clicked() {
+                                    self.start_windows_bridge_add(directory.clone());
+                                }
+                            });
+                        }
+                    });
+                }
+                ui.separator();
+                ui.label(
+                    RichText::new(
+                        "Los plugins de 32 bits requieren wine32/multilib. yabridge puede tardar varios segundos por plugin.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                if !self.windows_bridge_log.is_empty() {
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(150.0)
+                        .show(ui, |ui| {
+                            ui.monospace(&self.windows_bridge_log);
+                        });
+                }
+            });
+        self.show_windows_bridge = open;
+    }
+
     fn show_catalog_window(&mut self, ctx: &egui::Context) {
         if !self.show_catalog_window {
             return;
@@ -4927,6 +5197,10 @@ impl KlyntoneApp {
         ui.horizontal(|ui| {
             if ui.button("Catálogo de plugins recomendados…").clicked() {
                 self.show_catalog_window = true;
+            }
+            if ui.button("Puente Windows VST…").clicked() {
+                self.show_windows_bridge = true;
+                self.refresh_windows_bridge();
             }
             if self.catalog_busy {
                 ui.spinner();
@@ -6248,6 +6522,7 @@ impl eframe::App for KlyntoneApp {
         self.show_settings_window(&ctx);
         self.show_catalog_window(&ctx);
         self.show_plugin_picker_window(&ctx);
+        self.show_windows_bridge_window(&ctx);
         self.show_effect_editor_window(&ctx);
         self.show_automation_editor_window(&ctx);
         self.show_about_window(&ctx);

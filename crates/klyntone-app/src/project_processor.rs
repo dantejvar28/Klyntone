@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use arc_swap::ArcSwap;
+use arrayvec::ArrayVec;
 use klyntone_audio::{
     MasterProcessor, MixSnapshot, ProjectProcessor as ProjectProcessorTrait, db_to_linear,
     pan_gains, render_track_source,
@@ -429,6 +430,7 @@ struct Vst2Instrument {
     shared: std::sync::Arc<SharedVst2>,
     output_l: Vec<f32>,
     output_r: Vec<f32>,
+    extra_outputs: Vec<Vec<f32>>,
     active: [bool; 128],
     events: Vec<Vst2MidiEvent>,
     live_events: Vec<Vst2MidiEvent>,
@@ -440,10 +442,12 @@ impl Vst2Instrument {
         if shared.outputs == 0 {
             return Err("el instrumento VST2 no tiene salidas de audio".to_string());
         }
+        let extra_outputs = (2..shared.outputs).map(|_| vec![0.0; block_size]).collect();
         Ok(Self {
             shared,
             output_l: vec![0.0; block_size],
             output_r: vec![0.0; block_size],
+            extra_outputs,
             active: [false; 128],
             events: Vec::with_capacity(512),
             live_events: Vec::with_capacity(128),
@@ -557,22 +561,27 @@ impl Vst2Instrument {
         self.events.sort_by_key(|event| event.delta_frames);
         self.output_l[..frames].fill(0.0);
         self.output_r[..frames].fill(0.0);
+        for output in &mut self.extra_outputs {
+            output[..frames].fill(0.0);
+        }
         let outputs = self.shared.outputs;
+        let mut output_slices: ArrayVec<&mut [f32], 64> = ArrayVec::new();
+        output_slices.push(&mut self.output_l[..frames]);
+        if outputs > 1 {
+            output_slices.push(&mut self.output_r[..frames]);
+        }
+        for output in &mut self.extra_outputs {
+            output_slices.push(&mut output[..frames]);
+        }
         let mut plugin = self.shared.lock();
         plugin
             .process_midi(&self.events, frames)
             .map_err(|error| format!("VST2 MIDI: {error}"))?;
-        if outputs >= 2 {
-            let mut output: [&mut [f32]; 2] =
-                [&mut self.output_l[..frames], &mut self.output_r[..frames]];
-            plugin
-                .process_replacing(&[], &mut output, frames)
-                .map_err(|error| format!("VST2 process: {error}"))?;
-        } else {
-            let mut output: [&mut [f32]; 1] = [&mut self.output_l[..frames]];
-            plugin
-                .process_replacing(&[], &mut output, frames)
-                .map_err(|error| format!("VST2 process: {error}"))?;
+        plugin
+            .process_replacing(&[], output_slices.as_mut(), frames)
+            .map_err(|error| format!("VST2 process: {error}"))?;
+        drop(output_slices);
+        if outputs == 1 {
             self.output_r[..frames].copy_from_slice(&self.output_l[..frames]);
         }
         drop(plugin);

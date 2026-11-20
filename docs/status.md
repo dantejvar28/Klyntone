@@ -27,7 +27,7 @@ las herramientas de restauración están operativos.
 
 ## Verificado en esta sesión
 
-- 256 tests del workspace, 0 fallos, 6 ignorados.
+- 258 tests del workspace, 0 fallos, 6 ignorados.
 - 55 tests de DSP que cubren los 26 efectos built-in (P0/P1/P2), silencio,
   valores extremos, NaN, latencias y comportamiento de cada familia.
 - 8 tests de media + time-stretch/loudness.
@@ -140,12 +140,22 @@ las herramientas de restauración están operativos.
   y Virtual Playing Orchestra; descarga de VSCO/Sonatina mediante
   `scripts/install_orchestra.sh` y descarga externa de VPO.
 - **Empaquetado**: `PKGBUILD` incluye `lilv` como dependencia, script de
-  orquestas y `optdepends` para la suite de plugins recomendada.
+  orquestas y `optdepends` para yabridge, Wine y la suite de plugins recomendada.
+- **Puente Windows VST**: ventana integrada que detecta yabridge/Wine, permite
+  instalar dependencias con `pkexec`, agregar carpetas, sincronizar wrappers,
+  elegir el prefijo Wine y reescanear. Se instalaron 10 plugins Windows de la
+  carpeta del usuario: SPAN VST3, Zebralette, Zebra2, ZRev, Zebrify, LABS, BBC
+  Symphony Orchestra, SINE Player, Serenity 2 Lite y Moduless 2. Los plugins de
+  contenido necesitan sus librerías; los de 32 bits necesitan wine32.
+  Evidencia: `docs/screenshots/windows-bridge.png`.
 
 ## Limitaciones conocidas
 
 - Edirol Orchestra no está instalado en el prefix Wine; el camino VST2 está
-  probado con ZynAddSubFX/ZynChorus y un mock.
+  probado con ZynAddSubFX/ZynChorus, un mock y plugins Windows vía yabridge.
+- Los VST de Windows de 32 bits (Art Pyrite, Moduless 2) requieren `wine32`
+  multilib; los plugins de contenido (BBC/LABS/SINE/Serenity) cargan pero
+  necesitan sus librerías de samples instaladas para producir audio.
 - CLAP compila y tiene probe, pero no hay plugin CLAP instalado para probar.
 - LV2 está soportado en Master FX y en racks de pista/bus; su estado guarda
   controles y estado lilv, pero no copia archivos externos del plugin al proyecto.

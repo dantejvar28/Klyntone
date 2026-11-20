@@ -19,6 +19,8 @@ depends=(
 makedepends=('rust' 'cargo' 'pkgconf' 'clang' 'base-devel')
 optdepends=(
   'polkit: instalar plugins desde el catálogo'
+  'yabridge: puente para VST/VST3 de Windows'
+  'wine: ejecutar plugins de Windows a través de yabridge'
   'curl: descargar librerías de orquesta'
   'unzip: extraer librerías de orquesta'
   'surge-xt-vst3: sintetizador Surge XT'

@@ -107,7 +107,7 @@ fn load_or_scan_prefers_valid_cached_data() {
 fn default_cache_path_uses_klyntone_cache_directory() {
     if let Some(path) = PluginCache::cache_path() {
         assert!(
-            path.ends_with("klyntone/plugins-v2.json"),
+            path.ends_with("klyntone/plugins-v3.json"),
             "unexpected cache path: {}",
             path.display()
         );

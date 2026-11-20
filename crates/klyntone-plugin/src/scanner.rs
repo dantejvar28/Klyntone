@@ -13,7 +13,22 @@ use crate::paths::{PluginPaths, standard_paths};
 /// Discovery only has the bundle name available (loading metadata would
 /// execute plugin code), so instrument detection is deliberately
 /// conservative.  Plugins without a clear hint are reported as effects.
-const INSTRUMENT_HINTS: &[&str] = &["synth", "instrument", "sampler"];
+const INSTRUMENT_HINTS: &[&str] = &[
+    "synth",
+    "instrument",
+    "sampler",
+    "orchestra",
+    "zebra",
+    "zebralette",
+    "labs",
+    "serenity",
+    "sine player",
+    "moduless",
+    "pyrite",
+    "piano",
+    "keys",
+    "drum",
+];
 
 /// Discovers plugins in a set of directories without loading plugin code.
 #[derive(Debug, Clone)]
@@ -138,13 +153,14 @@ fn vst2_info(path: &Path) -> PluginInfo {
     let name = display_name(path);
     let (id, path) = canonical_identity(path);
 
+    let is_instrument = name_suggests_instrument(&name);
     PluginInfo {
         id,
         name,
         vendor: None,
         format: PluginFormat::Vst2,
         path,
-        is_instrument: false,
+        is_instrument,
         has_editor: true,
     }
 }
@@ -312,5 +328,7 @@ mod tests {
         assert!(name_suggests_instrument("DrumSampler"));
         assert!(!name_suggests_instrument("Reverb"));
         assert!(!name_suggests_instrument("Compressor"));
+        assert!(name_suggests_instrument("BBC Symphony Orchestra"));
+        assert!(name_suggests_instrument("Zebralette(x64)"));
     }
 }

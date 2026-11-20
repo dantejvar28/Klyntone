@@ -153,5 +153,8 @@ crates/
 
 - [x] PKGBUILD/AppImage. PKGBUILD validado; AppDir/script AppImage (falta appimagetool).
 - [x] `optdepends` de la suite open source, `lilv` en depends y script de orquestas instalado.
-- [x] Integración yabridge (scanner + VST3 SPAN).
+- [x] Integración yabridge: escáner, administrador de puente Windows, instalación
+  de dependencias, carpetas, sincronización y prefijo Wine.
+- [x] Plugins Windows verificados: SPAN, Zebralette/Zebra2, ZRev, Zebrify y
+  players de contenido (LABS/BBC/SINE/Serenity).
 - [x] Recuperación de crash, presets de usuario y pulido. Autosave/recovery y presets hechos.

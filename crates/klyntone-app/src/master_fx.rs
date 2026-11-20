@@ -7,6 +7,7 @@
 //! with the UI through [`crate::plugin_instances`] so their native editors can
 //! talk to the running plugin.
 
+use arrayvec::ArrayVec;
 #[cfg(test)]
 use std::path::Path;
 
@@ -250,18 +251,21 @@ struct Vst2Effect {
     input_r: Vec<f32>,
     output_l: Vec<f32>,
     output_r: Vec<f32>,
+    extra_outputs: Vec<Vec<f32>>,
     latency: usize,
 }
 
 impl Vst2Effect {
     fn new(shared: std::sync::Arc<SharedVst2>) -> Self {
         let latency = shared.latency;
+        let extra_outputs = (2..shared.outputs).map(|_| vec![0.0; BLOCK_SIZE]).collect();
         Self {
             shared,
             input_l: vec![0.0; BLOCK_SIZE],
             input_r: vec![0.0; BLOCK_SIZE],
             output_l: vec![0.0; BLOCK_SIZE],
             output_r: vec![0.0; BLOCK_SIZE],
+            extra_outputs,
             latency,
         }
     }
@@ -277,40 +281,36 @@ impl Vst2Effect {
         }
         let inputs = self.shared.inputs;
         let outputs = self.shared.outputs;
+        self.output_l[..frames].fill(0.0);
+        self.output_r[..frames].fill(0.0);
+        for output in &mut self.extra_outputs {
+            output[..frames].fill(0.0);
+        }
+        let mut output_slices: ArrayVec<&mut [f32], 64> = ArrayVec::new();
+        output_slices.push(&mut self.output_l[..frames]);
+        if outputs > 1 {
+            output_slices.push(&mut self.output_r[..frames]);
+        }
+        for output in &mut self.extra_outputs {
+            output_slices.push(&mut output[..frames]);
+        }
         let mut plugin = self.shared.lock();
-        if outputs >= 2 {
-            let mut output: [&mut [f32]; 2] =
-                [&mut self.output_l[..frames], &mut self.output_r[..frames]];
-            if inputs >= 2 {
-                let input: [&[f32]; 2] = [&self.input_l[..frames], &self.input_r[..frames]];
-                plugin
-                    .process_replacing(&input, &mut output, frames)
-                    .map_err(|error| format!("VST2 process: {error}"))?;
-            } else {
-                for index in 0..frames {
-                    self.input_l[index] = (self.input_l[index] + self.input_r[index]) * 0.5;
-                }
-                let input: [&[f32]; 1] = [&self.input_l[..frames]];
-                plugin
-                    .process_replacing(&input, &mut output, frames)
-                    .map_err(|error| format!("VST2 process: {error}"))?;
-            }
-        } else if inputs >= 2 {
+        if inputs >= 2 {
             let input: [&[f32]; 2] = [&self.input_l[..frames], &self.input_r[..frames]];
-            let mut output: [&mut [f32]; 1] = [&mut self.output_l[..frames]];
             plugin
-                .process_replacing(&input, &mut output, frames)
+                .process_replacing(&input, output_slices.as_mut(), frames)
                 .map_err(|error| format!("VST2 process: {error}"))?;
-            self.output_r[..frames].copy_from_slice(&self.output_l[..frames]);
         } else {
             for index in 0..frames {
                 self.input_l[index] = (self.input_l[index] + self.input_r[index]) * 0.5;
             }
             let input: [&[f32]; 1] = [&self.input_l[..frames]];
-            let mut output: [&mut [f32]; 1] = [&mut self.output_l[..frames]];
             plugin
-                .process_replacing(&input, &mut output, frames)
+                .process_replacing(&input, output_slices.as_mut(), frames)
                 .map_err(|error| format!("VST2 process: {error}"))?;
+        }
+        drop(output_slices);
+        if outputs == 1 {
             self.output_r[..frames].copy_from_slice(&self.output_l[..frames]);
         }
         drop(plugin);

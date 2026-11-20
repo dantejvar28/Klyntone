@@ -112,7 +112,7 @@ impl SharedVst2 {
         Ok(Arc::new(Self {
             plugin: Arc::new(Mutex::new(plugin)),
             inputs: info.num_inputs.clamp(0, 2) as usize,
-            outputs: info.num_outputs.clamp(1, 2) as usize,
+            outputs: info.num_outputs.clamp(1, 64) as usize,
             latency: info.initial_delay.max(0) as usize,
             has_editor: info.has_editor,
         }))

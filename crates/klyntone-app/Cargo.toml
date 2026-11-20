@@ -29,6 +29,7 @@ directories = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 x11rb = { workspace = true }
+arrayvec = { workspace = true }
 raw-window-handle = { workspace = true }
 alsa = { workspace = true }
 arc-swap = { workspace = true }

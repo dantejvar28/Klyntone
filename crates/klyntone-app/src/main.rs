@@ -8,6 +8,7 @@ mod plugin_instances;
 mod plugin_state;
 mod project_processor;
 mod settings;
+mod windows_bridge;
 
 use std::path::PathBuf;
 
@@ -105,6 +106,13 @@ fn main() -> eframe::Result<()> {
             }
         }
     }
+
+    let settings = settings::Settings::load();
+    let wine_prefix = settings
+        .windows_wine_prefix
+        .clone()
+        .unwrap_or_else(windows_bridge::default_wine_prefix);
+    windows_bridge::ensure_wine_prefix(&wine_prefix);
 
     if let Err(error) = klyntone_media::init() {
         tracing::error!(%error, "no se pudo inicializar FFmpeg");
