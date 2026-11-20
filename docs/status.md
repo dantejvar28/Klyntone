@@ -27,7 +27,7 @@ las herramientas de restauración están operativos.
 
 ## Verificado en esta sesión
 
-- 258 tests del workspace, 0 fallos, 6 ignorados.
+- 259 tests del workspace, 0 fallos, 6 ignorados.
 - 55 tests de DSP que cubren los 26 efectos built-in (P0/P1/P2), silencio,
   valores extremos, NaN, latencias y comportamiento de cada familia.
 - 8 tests de media + time-stretch/loudness.

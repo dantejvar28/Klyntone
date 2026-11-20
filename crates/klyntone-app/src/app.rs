@@ -2705,10 +2705,13 @@ impl KlyntoneApp {
         let timecode = format_timecode(self.playhead_samples(), self.history.project().sample_rate);
         let playing = self.is_playing();
         let size = self.settings.video_panel_size.clamp(160.0, 900.0);
+        // A resizable panel stores its content's minimum rect as the new panel
+        // height. The piano roll fills the available height, which makes that
+        // feedback loop grow the dock continuously while hovering. Keep the
+        // dock height explicit and adjustable from Settings instead.
         let response = egui::Panel::bottom("bottom_dock")
-            .resizable(true)
-            .default_size(size)
-            .min_size(160.0)
+            .resizable(false)
+            .exact_size(size)
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -2759,17 +2762,7 @@ impl KlyntoneApp {
                         .show(ui, self.video_texture.as_ref(), &timecode, playing);
                 }
             });
-        let new_size = response.response.rect.height();
-        let dragging_separator = ui.input(|input| {
-            input.pointer.primary_down()
-                && input
-                    .pointer
-                    .interact_pos()
-                    .is_some_and(|pointer| (pointer.y - response.response.rect.top()).abs() <= 10.0)
-        });
-        if dragging_separator && (new_size - self.settings.video_panel_size).abs() > 1.0 {
-            self.settings.video_panel_size = new_size;
-        }
+        let _ = response;
     }
 
     fn show_video_panel(&mut self, ui: &mut egui::Ui) {
@@ -6326,7 +6319,8 @@ impl KlyntoneApp {
                         }
                     });
                 ui.add(
-                    egui::Slider::new(&mut settings.video_panel_size, 120.0..=900.0).text("Tamaño"),
+                    egui::Slider::new(&mut settings.video_panel_size, 120.0..=900.0)
+                        .text("Altura del dock / monitor"),
                 );
                 ui.separator();
                 ui.heading("Ventanas");

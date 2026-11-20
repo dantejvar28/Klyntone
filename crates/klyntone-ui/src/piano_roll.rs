@@ -203,6 +203,10 @@ impl PianoRoll {
         if !self.open {
             return;
         }
+        // The panel stores the content's minimum size as its new height.  Without
+        // this, a grid that reads `available_height()` makes the panel shrink and
+        // grow on alternate frames (especially while the pointer moves).
+        ui.set_min_size(ui.available_size());
         self.show_contents(ui, true);
     }
 
@@ -745,5 +749,58 @@ mod tests {
         assert_eq!(grid_height(f32::INFINITY, true), 286.0);
         assert_eq!(grid_height(50.0, true), 110.0);
         assert!(grid_height(3000.0, false) <= 520.0);
+    }
+
+    #[test]
+    fn docked_panel_height_stays_stable_while_hovering() {
+        use egui::{Context, Event, Pos2, RawInput, Rect, Vec2};
+
+        let ctx = Context::default();
+        let mut roll = PianoRoll::default();
+        roll.open(
+            TrackId::new(),
+            ClipId::new(),
+            "Test",
+            Vec::new(),
+            48_000,
+            120.0,
+            96_000,
+        );
+        let mut sizes = Vec::new();
+        for index in 0..80 {
+            let y = 500.0 + (index as f32 * 7.0) % 280.0;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                events: vec![Event::PointerMoved(Pos2::new(640.0, y))],
+                ..Default::default()
+            };
+            let mut height = 0.0;
+            let output = ctx.run_pass(input, |ctx| {
+                ctx.root_ui(|ui| {
+                    let response = egui::Panel::bottom("piano_dock_test")
+                        .resizable(true)
+                        .default_size(360.0)
+                        .min_size(160.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Video");
+                                ui.label("Piano roll");
+                            });
+                            ui.separator();
+                            roll.show_docked(ui);
+                        });
+                    height = response.response.rect.height();
+                });
+            });
+            output.drop_without_applying_deltas();
+            sizes.push(height);
+        }
+        assert!(!sizes.is_empty());
+        let min = sizes.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = sizes.iter().copied().fold(0.0, f32::max);
+        assert!(
+            (max - min).abs() <= 1.5,
+            "docked panel height changed while hovering: min={min} max={max}"
+        );
     }
 }
