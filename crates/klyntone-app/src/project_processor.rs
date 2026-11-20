@@ -1020,6 +1020,12 @@ impl ProjectProcessor {
             .map(ChainEffect::latency_samples)
             .sum::<usize>();
         let latency = master_input_delay.saturating_add(master_insert_latency);
+        tracing::info!(
+            latency,
+            master_input_delay,
+            master_insert_latency,
+            "project processor latency"
+        );
         let compensation_delay = layout
             .iter()
             .enumerate()
@@ -1902,7 +1908,7 @@ mod tests {
         let mut project = Project::new("vsti", 48_000);
         let track_id = project.add_track(TrackKind::Instrument, "Instrumento");
         let mut clip = MidiClip::new("Demo", 0, 96_000);
-        clip.notes.push(MidiNote::new(60, 100, 1.0, 4.0));
+        clip.notes.push(MidiNote::new(60, 100, 0.0, 4.0));
         project.add_midi_clip(track_id, clip).unwrap();
         if let Some(track) = project.track_mut(track_id) {
             track.instrument = Some(EffectSlot {
