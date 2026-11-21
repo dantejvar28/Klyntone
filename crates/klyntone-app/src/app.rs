@@ -814,6 +814,61 @@ impl KlyntoneApp {
         }
     }
 
+    fn open_piano_roll_for_track(&mut self, track_id: klyntone_core::TrackId) {
+        let (existing_clip, samples_per_beat) = {
+            let project = self.history.project();
+            let Some(track) = project.track(track_id) else {
+                self.set_status("La pista no existe");
+                return;
+            };
+            if !matches!(track.kind, TrackKind::Instrument) {
+                self.set_status("El piano roll es para pistas de instrumento");
+                return;
+            }
+            let selected_clip = self
+                .timeline
+                .selected_midi
+                .and_then(|(selected_track, id)| (selected_track == track_id).then_some(id));
+            let clip = selected_clip
+                .and_then(|id| track.midi_clips.iter().find(|clip| clip.id == id))
+                .or_else(|| track.midi_clips.first())
+                .map(|clip| (clip.id, clip.name.clone()));
+            (clip, project.tempo.samples_per_beat(project.sample_rate))
+        };
+        let clip_id = if let Some((clip_id, _)) = existing_clip {
+            clip_id
+        } else {
+            let start = self.playhead_samples();
+            let duration = (samples_per_beat * 16.0).max(1.0) as i64;
+            let mut clip = MidiClip::new("MIDI", start, duration);
+            let clip_id = clip.id;
+            // Keep the first edit focused so the user immediately sees notes.
+            clip.name = format!(
+                "MIDI {}",
+                self.history
+                    .project()
+                    .track(track_id)
+                    .map(|track| track.name.as_str())
+                    .unwrap_or("Instrumento")
+            );
+            let result = self.history.edit("Crear clip MIDI", move |project| {
+                project.add_midi_clip(track_id, clip)?;
+                Ok(())
+            });
+            match result {
+                Ok(()) => clip_id,
+                Err(error) => {
+                    self.set_status(format!("No se pudo crear el clip MIDI: {error}"));
+                    return;
+                }
+            }
+        };
+        self.timeline.selected_track = Some(track_id);
+        self.timeline.selected_midi = Some((track_id, clip_id));
+        self.timeline.selected_clip = None;
+        self.open_piano_roll();
+    }
+
     pub fn open_piano_roll(&mut self) {
         let Some((track_id, clip_id)) = self.timeline.selected_midi else {
             self.set_status("Seleccioná un clip MIDI");
@@ -2987,6 +3042,13 @@ impl KlyntoneApp {
                     } else if ui.button("Agregar VSTi").clicked() {
                         self.open_plugin_picker(PluginPickerTarget::Instrument(track.id));
                     }
+                    if ui
+                        .button("Abrir piano roll")
+                        .on_hover_text("Abre el clip MIDI de esta pista; si no hay clip, crea uno")
+                        .clicked()
+                    {
+                        self.open_piano_roll_for_track(track.id);
+                    }
                 }
                 ui.separator();
                 ui.label("Insertos");
@@ -3314,6 +3376,13 @@ impl KlyntoneApp {
                             } else if ui.button("Agregar VSTi").clicked() {
                                 self.open_plugin_picker(PluginPickerTarget::Instrument(track.id));
                             }
+                            if ui
+                                .button("Piano roll")
+                                .on_hover_text("Abre o crea el clip MIDI de esta pista")
+                                .clicked()
+                            {
+                                self.open_piano_roll_for_track(track.id);
+                            }
                         });
                     }
 
@@ -3575,7 +3644,22 @@ impl KlyntoneApp {
                     });
                 }
                 self.restart_audio_preserving_transport();
-                self.set_status("Plugin añadido");
+                if let Some(error) = self.master_fx_error.clone() {
+                    // Do not leave a broken plugin in the project and do not
+                    // disable the whole engine: remove it and report the real
+                    // load error.
+                    let effect_target = match target {
+                        PluginPickerTarget::Instrument(track_id) => {
+                            EffectTarget::Instrument(track_id)
+                        }
+                        PluginPickerTarget::TrackInserts(track_id) => EffectTarget::Track(track_id),
+                        PluginPickerTarget::MasterInserts => EffectTarget::Master,
+                    };
+                    self.remove_effect_slot(effect_target, slot_id);
+                    self.set_status(format!("No se pudo cargar el plugin: {error}"));
+                } else {
+                    self.set_status("Plugin añadido");
+                }
             }
             Err(error) => self.set_status(format!("No se pudo añadir el plugin: {error}")),
         }
