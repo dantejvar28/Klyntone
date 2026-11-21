@@ -42,7 +42,7 @@ use crate::automation_editor::{
 use crate::catalog::{self, CatalogEntry, CatalogFilter};
 use crate::midi_input::{self, MidiEvent, MidiInputConfig, MidiInputEngine, MidiInputHandle};
 use crate::native_editor::NativeEditor;
-use crate::plugin_instances::PluginInstances;
+use crate::plugin_instances::{PluginInstances, SharedPlugin};
 use crate::project_processor::{
     AnalysisFrame, BuiltinParamCommand, LiveMidiCommand, LiveMidiMessage, ProjectProcessor,
 };
@@ -440,6 +440,7 @@ pub struct KlyntoneApp {
     plugin_instances: PluginInstances,
     native_editors: HashMap<PluginSlotId, NativeEditor>,
     native_parent_x11: Option<u32>,
+    pending_native_editors: HashMap<PluginSlotId, Receiver<Result<NativeEditor, String>>>,
     midi_engine: Option<MidiInputEngine>,
     midi_handle: Option<MidiInputHandle>,
     midi_events: Option<Receiver<MidiEvent>>,
@@ -548,6 +549,7 @@ impl KlyntoneApp {
             plugin_instances: PluginInstances::default(),
             native_editors: HashMap::new(),
             native_parent_x11: None,
+            pending_native_editors: HashMap::new(),
             midi_engine: None,
             midi_handle: None,
             midi_events: None,
@@ -4304,7 +4306,32 @@ impl KlyntoneApp {
     }
 
     fn poll_native_editors(&mut self, ctx: &egui::Context) {
-        if self.native_editors.is_empty() {
+        let pending_ids: Vec<PluginSlotId> = self.pending_native_editors.keys().copied().collect();
+        for slot_id in pending_ids {
+            let result = self
+                .pending_native_editors
+                .get(&slot_id)
+                .map(Receiver::try_recv);
+            match result {
+                Some(Ok(Ok(editor))) => {
+                    self.pending_native_editors.remove(&slot_id);
+                    self.native_editors.insert(slot_id, editor);
+                    self.set_status("Editor nativo abierto");
+                }
+                Some(Ok(Err(error))) => {
+                    self.pending_native_editors.remove(&slot_id);
+                    self.set_status(error);
+                }
+                Some(Err(TryRecvError::Disconnected)) => {
+                    self.pending_native_editors.remove(&slot_id);
+                    self.set_status("El editor nativo terminó inesperadamente");
+                }
+                Some(Err(TryRecvError::Empty)) | None => {
+                    ctx.request_repaint_after(Duration::from_millis(60));
+                }
+            }
+        }
+        if self.native_editors.is_empty() && self.pending_native_editors.is_empty() {
             return;
         }
         let mut closed = Vec::new();
@@ -4499,12 +4526,35 @@ impl KlyntoneApp {
             self.set_status("El plugin no está cargado en el motor de audio");
             return;
         };
+        let slot = self.effect_slot_by_id(slot_id);
         let title = format!(
             "{} · editor",
-            self.effect_slot_by_id(slot_id)
-                .map(|slot| slot.name)
+            slot.as_ref()
+                .map(|slot| slot.name.clone())
                 .unwrap_or_else(|| "Plugin".to_string())
         );
+        let async_vst2 = slot.as_ref().is_some_and(|slot| {
+            matches!(slot.format, PluginFormat::Vst2)
+                && slot.path.to_string_lossy().contains("yabridge")
+        });
+        if async_vst2 {
+            let SharedPlugin::Vst2(shared) = plugin else {
+                self.set_status("Formato de plugin inesperado");
+                return;
+            };
+            self.pending_native_editors.insert(
+                slot_id,
+                NativeEditor::open_vst2_async(
+                    shared,
+                    title,
+                    self.native_parent_x11,
+                    self.native_editors.len() as i32,
+                    self.settings.native_plugin_windows_float,
+                ),
+            );
+            self.set_status("Abriendo editor nativo…");
+            return;
+        }
         match NativeEditor::open(
             &plugin,
             &title,

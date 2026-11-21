@@ -27,7 +27,7 @@ las herramientas de restauración están operativos.
 
 ## Verificado en esta sesión
 
-- 259 tests del workspace, 0 fallos, 6 ignorados.
+- 260 tests del workspace, 0 fallos, 6 ignorados.
 - 55 tests de DSP que cubren los 26 efectos built-in (P0/P1/P2), silencio,
   valores extremos, NaN, latencias y comportamiento de cada familia.
 - 8 tests de media + time-stretch/loudness.
@@ -118,6 +118,9 @@ las herramientas de restauración están operativos.
   `WM_TRANSIENT_FOR`, clase común y fallback de flotado en Hyprland. Verificado
   con SPAN VST3: abre flotante y centrado. Evidencia:
   `docs/screenshots/native-editor-vst3.png`.
+- **Apertura segura de VST2**: los editores yabridge se abren en un hilo aparte y
+  el callback de audio usa `try_lock`, así un diálogo modal de Wine no congela
+  la UI ni detiene el motor.
 - **Piano roll**: modo dock inferior y flotante; tabs Video/Piano roll
   mutuamente excluyentes, altura y geometría flotante persistidas, layout estable
   al hacer hover y botón de cuantización. Evidencia:

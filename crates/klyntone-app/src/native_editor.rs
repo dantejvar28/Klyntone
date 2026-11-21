@@ -9,6 +9,7 @@
 use std::ffi::c_void;
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use vst3_host::WindowHandle;
@@ -35,6 +36,33 @@ enum EditorKind {
 }
 
 impl NativeEditor {
+    /// Opens a VST2 editor on a worker thread.  Some yabridge/Wine plugins
+    /// (u-he, for example) show a modal data-file dialog from `effEditOpen`;
+    /// doing that on the UI thread would freeze the whole application.
+    pub fn open_vst2_async(
+        shared: Arc<SharedVst2>,
+        title: String,
+        parent_x11: Option<u32>,
+        cascade: i32,
+        request_hyprland_float: bool,
+    ) -> Receiver<Result<Self, String>> {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = Vst2EditorWindow::open(
+                &shared,
+                &title,
+                parent_x11,
+                cascade,
+                request_hyprland_float,
+            )
+            .map(|window| Self {
+                kind: EditorKind::Vst2(Box::new(window)),
+            });
+            let _ = sender.send(result);
+        });
+        receiver
+    }
+
     pub fn open(
         plugin: &SharedPlugin,
         title: &str,

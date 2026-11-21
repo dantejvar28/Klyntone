@@ -286,6 +286,10 @@ impl Vst2Effect {
         for output in &mut self.extra_outputs {
             output[..frames].fill(0.0);
         }
+        let Some(mut plugin) = self.shared.try_lock() else {
+            buffer.fill(0.0);
+            return Ok(());
+        };
         let mut output_slices: ArrayVec<&mut [f32], 64> = ArrayVec::new();
         output_slices.push(&mut self.output_l[..frames]);
         if outputs > 1 {
@@ -294,7 +298,6 @@ impl Vst2Effect {
         for output in &mut self.extra_outputs {
             output_slices.push(&mut output[..frames]);
         }
-        let mut plugin = self.shared.lock();
         if inputs >= 2 {
             let input: [&[f32]; 2] = [&self.input_l[..frames], &self.input_r[..frames]];
             plugin

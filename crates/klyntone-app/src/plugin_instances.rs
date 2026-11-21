@@ -124,6 +124,17 @@ impl SharedVst2 {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Non-blocking variant for the audio callback. Opening a native editor can
+    /// hold this lock while Wine shows a modal dialog; blocking the callback
+    /// would stall the whole engine.
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, Vst2Plugin>> {
+        match self.plugin.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     pub fn parameters(&self) -> Vec<PluginParameterInfo> {
         let plugin = self.lock();
         (0..plugin.num_parameters())
@@ -532,6 +543,20 @@ mod tests {
         assert!((parameters[0].value - 0.25).abs() < 0.01);
         plugin.set_parameter(0, 0.75);
         assert!((plugin.parameters()[0].value - 0.75).abs() < 0.01);
+    }
+
+    #[test]
+    fn vst2_try_lock_does_not_wait_for_editor_lock() {
+        let path = Path::new("/usr/lib/vst/ZynChorus.so");
+        if !path.is_file() {
+            return;
+        }
+        let params = BTreeMap::new();
+        let plugin = load_vst2(path, 48_000, 512, &params).expect("load ZynChorus");
+        let guard = plugin.lock();
+        assert!(plugin.try_lock().is_none());
+        drop(guard);
+        assert!(plugin.try_lock().is_some());
     }
 
     #[test]

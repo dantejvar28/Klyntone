@@ -564,6 +564,11 @@ impl Vst2Instrument {
         for output in &mut self.extra_outputs {
             output[..frames].fill(0.0);
         }
+        let Some(mut plugin) = self.shared.try_lock() else {
+            // The editor is holding the plugin while Wine shows a modal dialog.
+            // Keep the audio callback alive and emit silence for this block.
+            return Ok(());
+        };
         let outputs = self.shared.outputs;
         let mut output_slices: ArrayVec<&mut [f32], 64> = ArrayVec::new();
         output_slices.push(&mut self.output_l[..frames]);
@@ -573,7 +578,6 @@ impl Vst2Instrument {
         for output in &mut self.extra_outputs {
             output_slices.push(&mut output[..frames]);
         }
-        let mut plugin = self.shared.lock();
         plugin
             .process_midi(&self.events, frames)
             .map_err(|error| format!("VST2 MIDI: {error}"))?;
