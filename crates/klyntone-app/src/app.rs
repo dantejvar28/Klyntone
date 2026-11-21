@@ -441,6 +441,7 @@ pub struct KlyntoneApp {
     native_editors: HashMap<PluginSlotId, NativeEditor>,
     native_parent_x11: Option<u32>,
     pending_native_editors: HashMap<PluginSlotId, Receiver<Result<NativeEditor, String>>>,
+    missing_uhe_data: Option<PluginSlotId>,
     midi_engine: Option<MidiInputEngine>,
     midi_handle: Option<MidiInputHandle>,
     midi_events: Option<Receiver<MidiEvent>>,
@@ -550,6 +551,7 @@ impl KlyntoneApp {
             native_editors: HashMap::new(),
             native_parent_x11: None,
             pending_native_editors: HashMap::new(),
+            missing_uhe_data: None,
             midi_engine: None,
             midi_handle: None,
             midi_events: None,
@@ -1709,6 +1711,15 @@ impl KlyntoneApp {
         self.automation_store
             .store(Arc::new(project.automation.clone()));
         self.history.replace(project);
+        if self.timeline.selected_track.is_none() {
+            self.timeline.selected_track = self
+                .history
+                .project()
+                .tracks
+                .iter()
+                .find(|track| !matches!(track.kind, TrackKind::Video))
+                .map(|track| track.id);
+        }
         let sample_rate = self.history.project().sample_rate;
         let assets: Vec<Asset> = self.history.project().assets.clone();
         for asset in assets {
@@ -3022,6 +3033,13 @@ impl KlyntoneApp {
                                     slot_id: instrument.id,
                                 });
                             }
+                            if ui
+                                .small_button("Editor")
+                                .on_hover_text("Abrir el editor nativo del VSTi")
+                                .clicked()
+                            {
+                                self.open_native_editor(instrument.id);
+                            }
                             if icon_button(
                                 ui,
                                 &self.icons.close,
@@ -3356,6 +3374,13 @@ impl KlyntoneApp {
                                         target: EffectTarget::Instrument(track.id),
                                         slot_id: instrument.id,
                                     });
+                                }
+                                if ui
+                                    .small_button("Editor")
+                                    .on_hover_text("Abrir el editor nativo del VSTi")
+                                    .clicked()
+                                {
+                                    self.open_native_editor(instrument.id);
                                 }
                                 if icon_button(
                                     ui,
@@ -4527,6 +4552,16 @@ impl KlyntoneApp {
             return;
         };
         let slot = self.effect_slot_by_id(slot_id);
+        if let Some(slot) = &slot
+            && uhe_needs_data(slot)
+            && !uhe_data_available(slot, self.native_parent_x11)
+        {
+            self.missing_uhe_data = Some(slot_id);
+            self.set_status(
+                "Zebralette/Zebra2 necesita la carpeta Zebra2.data. Instalala o elegí su ubicación.",
+            );
+            return;
+        }
         let title = format!(
             "{} · editor",
             slot.as_ref()
@@ -5140,6 +5175,84 @@ impl KlyntoneApp {
         std::thread::spawn(move || {
             let _ = sender.send(windows_bridge::sync(&prefix));
         });
+    }
+
+    fn show_missing_uhe_data_window(&mut self, ctx: &egui::Context) {
+        let Some(slot_id) = self.missing_uhe_data else {
+            return;
+        };
+        let mut open = true;
+        let mut chosen = None;
+        let mut cancel = false;
+        egui::Window::new("Datos de u-he faltantes")
+            .open(&mut open)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(
+                    "Zebralette y Zebra2 no incluyen su base de datos dentro del DLL: necesitan la carpeta Zebra2.data.",
+                );
+                ui.label(
+                    RichText::new(
+                        "Instalá el paquete gratuito oficial de Zebralette/Zebra2 o elegí una carpeta Zebra2.data existente.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.label(
+                    RichText::new(
+                        "Klyntone la enlazará en ~/Documentos/u-he/Zebra2.data, que Wine ve como C:\\users\\<usuario>\\Documents\\u-he\\Zebra2.data.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Elegir carpeta Zebra2.data…").clicked() {
+                        chosen = rfd::FileDialog::new().pick_folder();
+                    }
+                    if ui.button("Abrir página de descarga").clicked() {
+                        let _ = std::process::Command::new("xdg-open")
+                            .arg("https://u-he.com/products/zebralette/")
+                            .spawn();
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel || !open {
+            self.missing_uhe_data = None;
+            return;
+        }
+        if let Some(folder) = chosen {
+            let source = if folder
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("Zebra2.data"))
+            {
+                folder
+            } else {
+                folder.join("Zebra2.data")
+            };
+            if !source.is_dir() {
+                self.set_status("La carpeta elegida no contiene Zebra2.data");
+                return;
+            }
+            let target = uhe_data_target();
+            if target.exists() {
+                let _ = std::fs::remove_dir_all(&target);
+                let _ = std::fs::remove_file(&target);
+            }
+            if let Some(parent) = target.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::os::unix::fs::symlink(&source, &target) {
+                Ok(()) => {
+                    self.missing_uhe_data = None;
+                    self.open_native_editor(slot_id);
+                }
+                Err(error) => self.set_status(format!("No se pudo enlazar Zebra2.data: {error}")),
+            }
+        }
     }
 
     fn show_windows_bridge_window(&mut self, ctx: &egui::Context) {
@@ -6552,6 +6665,17 @@ impl KlyntoneApp {
 impl eframe::App for KlyntoneApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::E))
+            && let Some(track_id) = self.timeline.selected_track
+            && let Some(slot) = self
+                .history
+                .project()
+                .track(track_id)
+                .and_then(|track| track.instrument.as_ref())
+        {
+            let slot_id = slot.id;
+            self.open_native_editor(slot_id);
+        }
         self.capture_native_parent(frame);
         self.poll_native_editors(&ctx);
         self.drain_analysis();
@@ -6650,6 +6774,7 @@ impl eframe::App for KlyntoneApp {
         self.show_settings_window(&ctx);
         self.show_catalog_window(&ctx);
         self.show_plugin_picker_window(&ctx);
+        self.show_missing_uhe_data_window(&ctx);
         self.show_windows_bridge_window(&ctx);
         self.show_effect_editor_window(&ctx);
         self.show_automation_editor_window(&ctx);
@@ -6838,6 +6963,52 @@ fn effect_category_label(category: klyntone_dsp::builtin::EffectCategory) -> &'s
         EffectCategory::Analysis => "Análisis",
         EffectCategory::Metering => "Medición",
     }
+}
+
+fn uhe_data_target() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Documentos/u-he/Zebra2.data")
+}
+
+fn uhe_needs_data(slot: &EffectSlot) -> bool {
+    let name = slot.name.to_ascii_lowercase();
+    let path = slot.path.to_string_lossy().to_ascii_lowercase();
+    name.contains("zebra") || path.contains("zebra")
+}
+
+fn uhe_data_available(slot: &EffectSlot, _parent_x11: Option<u32>) -> bool {
+    let mut candidates = vec![uhe_data_target()];
+    if let Some(parent) = slot.path.parent() {
+        candidates.push(parent.join("Zebra2.data"));
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.push(home.join("OneDrive/Documentos/u-he/Zebra2.data"));
+        candidates.push(home.join(".wine-vst/drive_c/users/daniel/Documents/u-he/Zebra2.data"));
+    }
+    fn contains_file(path: &Path, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                return true;
+            }
+            if path.is_dir() && contains_file(&path, depth - 1) {
+                return true;
+            }
+        }
+        false
+    }
+
+    candidates
+        .into_iter()
+        .any(|path| path.is_dir() && contains_file(&path, 4))
 }
 
 fn live_midi_message(message: &midi_input::MidiMessage) -> Option<LiveMidiMessage> {
