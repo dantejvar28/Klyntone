@@ -474,6 +474,7 @@ pub struct KlyntoneApp {
     vsti_send_program: bool,
     sample_editor: SampleEditor,
     piano_roll: PianoRoll,
+    dock_resize_dragging: bool,
     project_path: Option<PathBuf>,
     inspector_tab: InspectorTab,
     show_settings: bool,
@@ -584,6 +585,7 @@ impl KlyntoneApp {
             vsti_send_program: true,
             sample_editor: SampleEditor::default(),
             piano_roll: PianoRoll::default(),
+            dock_resize_dragging: false,
             project_path: None,
             inspector_tab: InspectorTab::Inspector,
             show_settings: false,
@@ -2773,13 +2775,11 @@ impl KlyntoneApp {
         let timecode = format_timecode(self.playhead_samples(), self.history.project().sample_rate);
         let playing = self.is_playing();
         let size = self.settings.video_panel_size.clamp(160.0, 900.0);
-        // A resizable panel stores its content's minimum rect as the new panel
-        // height. The piano roll fills the available height, which makes that
-        // feedback loop grow the dock continuously while hovering. Keep the
-        // dock height explicit and adjustable from Settings instead.
         let response = egui::Panel::bottom("bottom_dock")
-            .resizable(false)
-            .exact_size(size)
+            .resizable(true)
+            .default_size(size)
+            .min_size(160.0)
+            .max_size(900.0)
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -2830,7 +2830,30 @@ impl KlyntoneApp {
                         .show(ui, self.video_texture.as_ref(), &timecode, playing);
                 }
             });
-        let _ = response;
+        let new_size = response.response.rect.height();
+        let top = response.response.rect.top();
+        let (pressed, released, pointer_pos) = ui.input(|input| {
+            (
+                input.pointer.any_pressed(),
+                input.pointer.any_released(),
+                input.pointer.interact_pos(),
+            )
+        });
+        // Persist the dock height only when a drag on the top edge ends, so
+        // content-driven growth can never make it into the settings.
+        if pressed
+            && !self.dock_resize_dragging
+            && pointer_pos.is_some_and(|pos| (pos.y - top).abs() <= 10.0)
+        {
+            self.dock_resize_dragging = true;
+        }
+        if self.dock_resize_dragging && released {
+            if (new_size - self.settings.video_panel_size).abs() > 1.0 {
+                self.settings.video_panel_size = new_size;
+                self.settings.save();
+            }
+            self.dock_resize_dragging = false;
+        }
     }
 
     fn show_video_panel(&mut self, ui: &mut egui::Ui) {
@@ -6330,7 +6353,6 @@ impl KlyntoneApp {
         });
         match result {
             Ok(()) => {
-                self.piano_roll.close();
                 self.restart_audio_preserving_transport();
                 self.set_status("MIDI actualizado");
             }

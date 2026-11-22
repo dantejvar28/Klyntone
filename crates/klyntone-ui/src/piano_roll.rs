@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use egui::{
     Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
@@ -8,7 +10,14 @@ use crate::theme::{ACCENT, ACCENT_WARM, BG_DARKEST, BG_PANEL, GRID, GRID_FAINT, 
 
 const KEYBOARD_WIDTH: f32 = 56.0;
 const RULER_HEIGHT: f32 = 24.0;
-const EDGE_GRAB: f32 = 7.0;
+const EDGE_GRAB: f32 = 10.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Draw,
+    Select,
+    Erase,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragKind {
@@ -17,13 +26,30 @@ enum DragKind {
 }
 
 #[derive(Debug, Clone, Copy)]
+enum Press {
+    Note {
+        id: MidiNoteId,
+        kind: DragKind,
+        pointer: egui::Pos2,
+        shift: bool,
+    },
+    Empty {
+        pointer: egui::Pos2,
+        shift: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
 struct NoteDrag {
-    id: MidiNoteId,
     kind: DragKind,
     pointer_start: egui::Pos2,
-    original_start: f64,
-    original_duration: f64,
-    original_pitch: u8,
+    originals: Vec<MidiNote>,
+}
+
+#[derive(Debug, Clone)]
+struct Marquee {
+    start: egui::Pos2,
+    base: HashSet<MidiNoteId>,
 }
 
 pub struct PianoRoll {
@@ -41,8 +67,12 @@ pub struct PianoRoll {
     pixels_per_semitone: f32,
     scroll_beat: f64,
     scroll_pitch: f32,
-    selected: Option<MidiNoteId>,
+    tool: Tool,
+    selected: HashSet<MidiNoteId>,
+    clipboard: Vec<MidiNote>,
+    press: Option<Press>,
     drag: Option<NoteDrag>,
+    marquee: Option<Marquee>,
     pending_apply: bool,
     pending_cancel: bool,
     pending_dock: bool,
@@ -51,6 +81,7 @@ pub struct PianoRoll {
     default_duration: f64,
     snap: f64,
     status: String,
+    footer_height: Option<f32>,
 }
 
 impl Default for PianoRoll {
@@ -70,8 +101,12 @@ impl Default for PianoRoll {
             pixels_per_semitone: 14.0,
             scroll_beat: 0.0,
             scroll_pitch: 36.0,
-            selected: None,
+            tool: Tool::Draw,
+            selected: HashSet::new(),
+            clipboard: Vec::new(),
+            press: None,
             drag: None,
+            marquee: None,
             pending_apply: false,
             pending_cancel: false,
             pending_dock: false,
@@ -79,8 +114,8 @@ impl Default for PianoRoll {
             window_pos: None,
             default_duration: 1.0,
             snap: 0.25,
-            status: "Click para añadir una nota · arrastrá para mover · borde derecho para durar"
-                .to_string(),
+            status: "Lápiz: click añade · borde derecho dura · Shift selecciona".to_string(),
+            footer_height: None,
         }
     }
 }
@@ -103,19 +138,22 @@ impl PianoRoll {
         self.notes = notes;
         self.undo.clear();
         self.redo.clear();
+        self.clipboard.clear();
         self.sample_rate = sample_rate.max(1);
         self.bpm = bpm.max(1.0);
         let samples_per_beat = 60.0 / self.bpm * self.sample_rate as f64;
         self.duration_beats = (clip_duration_samples as f64 / samples_per_beat).max(4.0);
-        self.selected = None;
+        self.tool = Tool::Draw;
+        self.selected.clear();
+        self.press = None;
         self.drag = None;
+        self.marquee = None;
         self.pending_apply = false;
         self.pending_cancel = false;
         self.pending_dock = false;
         self.scroll_beat = 0.0;
         self.scroll_pitch = 36.0;
-        self.status =
-            "Click para añadir · arrastrá para mover · borde derecho para durar".to_string();
+        self.status = "Lápiz: click añade · borde derecho dura · Shift selecciona".to_string();
     }
 
     pub fn close(&mut self) {
@@ -125,6 +163,11 @@ impl PianoRoll {
         self.notes.clear();
         self.undo.clear();
         self.redo.clear();
+        self.clipboard.clear();
+        self.selected.clear();
+        self.press = None;
+        self.drag = None;
+        self.marquee = None;
     }
 
     pub fn notes(&self) -> &[MidiNote] {
@@ -195,7 +238,6 @@ impl PianoRoll {
         if !open {
             self.pending_cancel = true;
         }
-        self.open = true;
     }
 
     /// Renders the editor inside an existing dock panel.
@@ -203,10 +245,11 @@ impl PianoRoll {
         if !self.open {
             return;
         }
-        // The panel stores the content's minimum size as its new height.  Without
-        // this, a grid that reads `available_height()` makes the panel shrink and
-        // grow on alternate frames (especially while the pointer moves).
-        ui.set_min_size(ui.available_size());
+        // A resizable panel takes its content's minimum rect as its new height.
+        // Fill the height available at entry (derived from the panel) so the
+        // height the user resized to is kept, while the grid height never feeds
+        // the content size back into the panel.
+        ui.expand_to_include_rect(ui.max_rect());
         self.show_contents(ui, true);
     }
 
@@ -226,6 +269,7 @@ impl PianoRoll {
         self.show_toolbar(ui, docked);
         ui.separator();
         self.show_grid(ui, docked);
+        let footer_top = ui.cursor().top();
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new(&self.status).small().color(TEXT_DIM));
@@ -242,15 +286,34 @@ impl PianoRoll {
                 );
             });
         });
+        // The actual footer depends on the active theme, so measure it instead
+        // of assuming a fixed height when sizing the grid next frame.
+        self.footer_height = Some(ui.cursor().top() - footer_top);
     }
 
     fn show_toolbar(&mut self, ui: &mut Ui, docked: bool) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Aplicar").clicked() {
-                self.pending_apply = true;
+            ui.label("Herramienta");
+            if ui
+                .selectable_label(self.tool == Tool::Draw, "Lápiz")
+                .on_hover_text("Shift+D")
+                .clicked()
+            {
+                self.tool = Tool::Draw;
             }
-            if ui.button("Cancelar").clicked() {
-                self.pending_cancel = true;
+            if ui
+                .selectable_label(self.tool == Tool::Select, "Seleccionar")
+                .on_hover_text("Shift+S")
+                .clicked()
+            {
+                self.tool = Tool::Select;
+            }
+            if ui
+                .selectable_label(self.tool == Tool::Erase, "Borrar")
+                .on_hover_text("Shift+E")
+                .clicked()
+            {
+                self.tool = Tool::Erase;
             }
             ui.separator();
             if ui
@@ -306,11 +369,11 @@ impl PianoRoll {
 
     fn quantize_selected(&mut self) {
         let grid = self.snap.max(0.01);
+        let all = self.selected.is_empty();
         self.push_undo();
-        let selected = self.selected;
         let mut changed = 0usize;
         for note in &mut self.notes {
-            if selected.is_some() && selected != Some(note.id) {
+            if !all && !self.selected.contains(&note.id) {
                 continue;
             }
             note.start_beats = ((note.start_beats / grid).round() * grid).max(0.0);
@@ -321,12 +384,16 @@ impl PianoRoll {
             self.undo.pop();
             self.status = "No hay notas para cuantizar".to_string();
         } else {
+            self.pending_apply = true;
             self.status = format!("{changed} nota(s) cuantizada(s) a {grid} beats");
         }
     }
 
     fn show_grid(&mut self, ui: &mut Ui, docked: bool) {
-        let height = grid_height(ui.available_height(), docked);
+        let footer = self
+            .footer_height
+            .unwrap_or_else(|| initial_footer_height(ui));
+        let height = grid_height(ui.available_height(), docked, footer);
         let (response, painter) =
             ui.allocate_painter(vec2(ui.available_width(), height), Sense::click_and_drag());
         let rect = response.rect;
@@ -369,11 +436,10 @@ impl PianoRoll {
                     self.scroll_beat =
                         (anchor - ((pointer.x - grid.left()) / new_ppb) as f64).max(0.0);
                 }
-            } else if modifiers.shift {
-                self.scroll_pitch =
-                    (self.scroll_pitch + scroll.y / pps).clamp(0.0, 127.0 - visible_semitones);
+            } else if modifiers.shift || scroll.x != 0.0 {
+                let delta = if modifiers.shift { scroll.y } else { scroll.x };
+                self.scroll_beat = (self.scroll_beat - delta as f64 / ppb as f64).max(0.0);
             } else {
-                self.scroll_beat = (self.scroll_beat - scroll.x as f64 / ppb as f64).max(0.0);
                 self.scroll_pitch =
                     (self.scroll_pitch + scroll.y / pps).clamp(0.0, 127.0 - visible_semitones);
             }
@@ -381,6 +447,9 @@ impl PianoRoll {
         self.scroll_beat = self
             .scroll_beat
             .clamp(0.0, (self.duration_beats - visible_beats).max(0.0));
+        self.scroll_pitch = self
+            .scroll_pitch
+            .clamp(0.0, (127.0 - visible_semitones).max(0.0));
 
         let scroll_beat = self.scroll_beat;
         let scroll_pitch = self.scroll_pitch;
@@ -473,7 +542,7 @@ impl PianoRoll {
             if !note_rect.is_positive() {
                 continue;
             }
-            let selected = self.selected == Some(note.id);
+            let selected = self.selected.contains(&note.id);
             let color = if selected {
                 ACCENT
             } else {
@@ -502,91 +571,207 @@ impl PianoRoll {
             Stroke::new(1.0, GRID),
         );
 
+        // Hover guide on the pitch row under the pointer.
+        if let Some(pointer) = response.hover_pos()
+            && grid.contains(pointer)
+        {
+            let pitch = y_to_pitch(pointer.y).round();
+            let y = pitch_to_y(pitch);
+            painter.line_segment(
+                [pos2(grid.left(), y), pos2(grid.right(), y)],
+                Stroke::new(1.0, Color32::from_gray(140)),
+            );
+        }
+
         // Interactions.
+        if !ui.input(|input| input.pointer.any_down()) {
+            self.press = None;
+        }
         if response.clicked() {
-            if let Some(pointer) = response.interact_pointer_pos() {
-                if grid.contains(pointer) {
-                    if let Some(note) = self.note_at(pointer, grid, ppb, pps) {
-                        self.selected = Some(note);
-                    } else {
-                        self.add_note(pointer, grid, ppb, pps);
+            self.press = None;
+            if let Some(pointer) = response.interact_pointer_pos()
+                && grid.contains(pointer)
+            {
+                let shift = ui.input(|i| i.modifiers.shift);
+                let hit = self.note_at(pointer, grid, ppb, pps);
+                match (self.tool, hit) {
+                    (Tool::Erase, Some(id)) => self.remove_note(id),
+                    (_, Some(id)) => {
+                        if shift {
+                            self.toggle_selected(id);
+                            self.status =
+                                format!("{} nota(s) seleccionada(s)", self.selected.len());
+                        } else {
+                            self.selected.clear();
+                            self.selected.insert(id);
+                            self.status = "Nota seleccionada".to_string();
+                        }
                     }
+                    (Tool::Draw, None) => self.add_note(pointer, grid, ppb, pps),
+                    (Tool::Select, None) => {
+                        if !shift {
+                            self.selected.clear();
+                            self.status = "Selección vacía".to_string();
+                        }
+                    }
+                    (Tool::Erase, None) => {}
                 }
             }
         }
         if response.secondary_clicked() {
-            if let Some(pointer) = response.interact_pointer_pos() {
-                if grid.contains(pointer)
-                    && let Some(note) = self.note_at(pointer, grid, ppb, pps)
-                {
-                    self.push_undo();
-                    self.notes.retain(|candidate| candidate.id != note);
-                    self.selected = None;
-                    self.status = "Nota eliminada".to_string();
-                }
+            if let Some(pointer) = response.interact_pointer_pos()
+                && grid.contains(pointer)
+                && let Some(note) = self.note_at(pointer, grid, ppb, pps)
+            {
+                self.remove_note(note);
             }
         }
-        if response.drag_started() {
-            if let Some(pointer) = response.interact_pointer_pos() {
-                if grid.contains(pointer) {
-                    if let Some(id) = self.note_at(pointer, grid, ppb, pps) {
-                        let note = self.notes.iter().find(|note| note.id == id).map(|note| {
-                            (
-                                beat_to_x(note.end_beats()),
-                                note.start_beats,
-                                note.duration_beats,
-                                note.pitch,
-                            )
-                        });
-                        if let Some((x1, original_start, original_duration, original_pitch)) = note
-                        {
-                            let kind = if (pointer.x - x1).abs() <= EDGE_GRAB {
-                                DragKind::Resize
-                            } else {
-                                DragKind::Move
-                            };
-                            self.selected = Some(id);
-                            self.push_undo();
-                            self.drag = Some(NoteDrag {
-                                id,
-                                kind,
-                                pointer_start: pointer,
-                                original_start,
-                                original_duration,
-                                original_pitch,
-                            });
+        if response.hovered()
+            && ui.input(|input| input.pointer.primary_pressed())
+            && let Some(pointer) = response.interact_pointer_pos()
+            && grid.contains(pointer)
+        {
+            let shift = ui.input(|i| i.modifiers.shift);
+            self.press = Some(match self.note_at(pointer, grid, ppb, pps) {
+                Some(id) => Press::Note {
+                    id,
+                    kind: if self.edge_grab_at(pointer, grid, ppb, pps) == Some(id) {
+                        DragKind::Resize
+                    } else {
+                        DragKind::Move
+                    },
+                    pointer,
+                    shift,
+                },
+                None => Press::Empty { pointer, shift },
+            });
+        }
+        if response.drag_started()
+            && let Some(press) = self.press.take()
+        {
+            match press {
+                Press::Note {
+                    id,
+                    kind,
+                    pointer,
+                    shift,
+                } => {
+                    let shift = shift || ui.input(|i| i.modifiers.shift);
+                    if kind == DragKind::Move && shift {
+                        if !self.selected.contains(&id) {
+                            self.selected.clear();
+                            self.selected.insert(id);
                         }
+                        self.push_undo();
+                        let sources: Vec<MidiNote> = self
+                            .notes
+                            .iter()
+                            .filter(|note| self.selected.contains(&note.id))
+                            .cloned()
+                            .collect();
+                        let mut copies = Vec::with_capacity(sources.len());
+                        for mut note in sources {
+                            note.id = MidiNoteId::new();
+                            copies.push(note.clone());
+                            self.notes.push(note);
+                        }
+                        self.selected = copies.iter().map(|note| note.id).collect();
+                        self.status = format!("{} nota(s) copiada(s)", copies.len());
+                        self.drag = Some(NoteDrag {
+                            kind,
+                            pointer_start: pointer,
+                            originals: copies,
+                        });
+                    } else {
+                        if !self.selected.contains(&id) {
+                            self.selected.clear();
+                            self.selected.insert(id);
+                        }
+                        self.push_undo();
+                        let originals: Vec<MidiNote> = self
+                            .notes
+                            .iter()
+                            .filter(|note| self.selected.contains(&note.id))
+                            .cloned()
+                            .collect();
+                        self.drag = Some(NoteDrag {
+                            kind,
+                            pointer_start: pointer,
+                            originals,
+                        });
+                    }
+                }
+                Press::Empty { pointer, shift } => {
+                    if self.tool == Tool::Select {
+                        self.marquee = Some(Marquee {
+                            start: pointer,
+                            base: if shift {
+                                self.selected.clone()
+                            } else {
+                                HashSet::new()
+                            },
+                        });
                     }
                 }
             }
         }
         if response.dragged()
-            && let Some(drag) = self.drag
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            let delta_beats = ((pointer.x - drag.pointer_start.x) / ppb) as f64;
-            let delta_pitch = ((drag.pointer_start.y - pointer.y) / pps).round() as i32;
-            if let Some(note) = self.notes.iter_mut().find(|note| note.id == drag.id) {
-                if drag.kind == DragKind::Move {
-                    note.start_beats =
-                        snap_to((drag.original_start + delta_beats).max(0.0), self.snap)
-                            .min((self.duration_beats - note.duration_beats).max(0.0));
-                    note.pitch = (drag.original_pitch as i32 + delta_pitch).clamp(0, 127) as u8;
+            if let Some(drag) = self.drag.take() {
+                let alt = ui.input(|i| i.modifiers.alt);
+                let raw_delta = ((pointer.x - drag.pointer_start.x) / ppb) as f64;
+                let delta_beats = if alt {
+                    raw_delta
                 } else {
-                    note.duration_beats = snap_to(
-                        (drag.original_duration + delta_beats).max(self.snap),
-                        self.snap,
-                    )
-                    .min((self.duration_beats - note.start_beats).max(self.snap));
+                    snap_to(raw_delta, self.snap)
+                };
+                let delta_pitch = ((drag.pointer_start.y - pointer.y) / pps).round() as i32;
+                for original in &drag.originals {
+                    if let Some(note) = self.notes.iter_mut().find(|note| note.id == original.id) {
+                        match drag.kind {
+                            DragKind::Move => {
+                                note.start_beats = (original.start_beats + delta_beats)
+                                    .max(0.0)
+                                    .min((self.duration_beats - note.duration_beats).max(0.0));
+                                note.pitch =
+                                    (original.pitch as i32 + delta_pitch).clamp(0, 127) as u8;
+                            }
+                            DragKind::Resize => {
+                                let max = (self.duration_beats - note.start_beats).max(0.05);
+                                note.duration_beats = (original.duration_beats + delta_beats)
+                                    .max(self.snap)
+                                    .min(max);
+                            }
+                        }
+                    }
                 }
+                self.drag = Some(drag);
+            }
+            if self.marquee.is_some() {
+                self.update_marquee(pointer, grid, ppb, pps);
             }
         }
         if response.drag_stopped() {
-            self.drag = None;
+            if self.drag.take().is_some() {
+                self.pending_apply = true;
+                self.status = format!("{} nota(s) modificada(s)", self.selected.len());
+            }
+            if self.marquee.take().is_some() {
+                if let Some(pointer) = response.interact_pointer_pos() {
+                    self.update_marquee(pointer, grid, ppb, pps);
+                }
+                self.status = format!("{} nota(s) seleccionada(s)", self.selected.len());
+            }
+            self.press = None;
         }
-        if ui.input(|i| i.key_pressed(egui::Key::Delete)) {
-            self.delete_selected();
+        if let Some(pointer) = response.hover_pos()
+            && self.edge_grab_at(pointer, grid, ppb, pps).is_some()
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
+
+        self.handle_keys(ui, response.hover_pos(), grid, ppb, pps);
 
         // Hover info.
         if let Some(pointer) = response.hover_pos()
@@ -605,16 +790,144 @@ impl PianoRoll {
         let _ = (ruler, keyboard);
     }
 
+    fn handle_keys(&mut self, ui: &Ui, hover: Option<egui::Pos2>, grid: Rect, ppb: f32, pps: f32) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        let (command, shift, alt) = ui.input(|i| {
+            (
+                i.modifiers.command || i.modifiers.ctrl,
+                i.modifiers.shift,
+                i.modifiers.alt,
+            )
+        });
+        let pressed = |key: egui::Key| ui.input(|i| i.key_pressed(key));
+
+        if pressed(egui::Key::Escape) || (command && shift && pressed(egui::Key::A)) {
+            self.selected.clear();
+            self.status = "Selección vacía".to_string();
+        } else if command && pressed(egui::Key::A) {
+            self.selected = self.notes.iter().map(|note| note.id).collect();
+            self.status = format!("{} nota(s) seleccionada(s)", self.selected.len());
+        }
+
+        if command && pressed(egui::Key::C) {
+            self.copy_selected();
+        }
+        if command && pressed(egui::Key::X) {
+            self.copy_selected();
+            self.delete_selected();
+        }
+        if command && pressed(egui::Key::V) {
+            let anchor = hover
+                .filter(|pointer| grid.contains(*pointer))
+                .map(|pointer| {
+                    let beat = snap_to(
+                        self.scroll_beat + ((pointer.x - grid.left()) / ppb) as f64,
+                        self.snap,
+                    )
+                    .max(0.0);
+                    let pitch = (self.scroll_pitch + (grid.bottom() - pointer.y) / pps - 0.5)
+                        .round()
+                        .clamp(0.0, 127.0) as i32;
+                    (beat, pitch)
+                });
+            self.paste_clipboard(anchor);
+        }
+        if command && pressed(egui::Key::D) {
+            self.duplicate_selected();
+        }
+        if pressed(egui::Key::Delete) {
+            self.delete_selected();
+        }
+
+        if shift && !command {
+            if pressed(egui::Key::D) {
+                self.tool = Tool::Draw;
+            }
+            if pressed(egui::Key::S) {
+                self.tool = Tool::Select;
+            }
+            if pressed(egui::Key::E) {
+                self.tool = Tool::Erase;
+            }
+        }
+
+        if command {
+            if pressed(egui::Key::ArrowUp) {
+                self.move_selection(12);
+            }
+            if pressed(egui::Key::ArrowDown) {
+                self.move_selection(-12);
+            }
+        } else if shift {
+            if pressed(egui::Key::ArrowLeft) {
+                self.nudge_selection(-self.snap);
+            }
+            if pressed(egui::Key::ArrowRight) {
+                self.nudge_selection(self.snap);
+            }
+        } else {
+            if pressed(egui::Key::ArrowLeft) {
+                self.scroll_beat = (self.scroll_beat - 1.0).max(0.0);
+            }
+            if pressed(egui::Key::ArrowRight) {
+                self.scroll_beat += 1.0;
+            }
+            if pressed(egui::Key::ArrowUp) && !alt {
+                self.scroll_pitch += 1.0;
+            }
+            if pressed(egui::Key::ArrowDown) && !alt {
+                self.scroll_pitch = (self.scroll_pitch - 1.0).max(0.0);
+            }
+        }
+    }
+
+    fn update_marquee(&mut self, pointer: egui::Pos2, grid: Rect, ppb: f32, pps: f32) {
+        let Some(marquee) = self.marquee.as_ref() else {
+            return;
+        };
+        let start = marquee.start;
+        let mut selection = marquee.base.clone();
+        let rect = Rect::from_two_pos(start, pointer).intersect(grid);
+        for note in &self.notes {
+            if self.note_rect(note, grid, ppb, pps).intersects(rect) {
+                selection.insert(note.id);
+            }
+        }
+        self.selected = selection;
+    }
+
+    fn note_rect(&self, note: &MidiNote, grid: Rect, ppb: f32, pps: f32) -> Rect {
+        let x0 = grid.left() + ((note.start_beats - self.scroll_beat) * ppb as f64) as f32;
+        let x1 = grid.left() + ((note.end_beats() - self.scroll_beat) * ppb as f64) as f32;
+        let y = grid.bottom() - ((note.pitch as f32 - self.scroll_pitch + 0.5) * pps);
+        Rect::from_min_max(
+            pos2(x0, y - pps * 0.45),
+            pos2(x1.max(x0 + 3.0), y + pps * 0.45),
+        )
+    }
+
     fn note_at(&self, pointer: egui::Pos2, grid: Rect, ppb: f32, pps: f32) -> Option<MidiNoteId> {
         for note in self.notes.iter().rev() {
-            let x0 = grid.left() + ((note.start_beats - self.scroll_beat) * ppb as f64) as f32;
-            let x1 = grid.left() + ((note.end_beats() - self.scroll_beat) * ppb as f64) as f32;
-            let y = grid.bottom() - ((note.pitch as f32 - self.scroll_pitch + 0.5) * pps);
-            let rect = Rect::from_min_max(
-                pos2(x0, y - pps * 0.45),
-                pos2(x1.max(x0 + 3.0), y + pps * 0.45),
-            );
-            if rect.contains(pointer) {
+            if self.note_rect(note, grid, ppb, pps).contains(pointer) {
+                return Some(note.id);
+            }
+        }
+        None
+    }
+
+    fn edge_grab_at(
+        &self,
+        pointer: egui::Pos2,
+        grid: Rect,
+        ppb: f32,
+        pps: f32,
+    ) -> Option<MidiNoteId> {
+        for note in self.notes.iter().rev() {
+            let rect = self.note_rect(note, grid, ppb, pps);
+            let grab = EDGE_GRAB.min(rect.width() * 0.5);
+            if rect.contains(pointer) && (rect.right() - pointer.x).abs() <= grab {
                 return Some(note.id);
             }
         }
@@ -638,39 +951,185 @@ impl PianoRoll {
             .clamp(self.snap, (self.duration_beats - beat).max(self.snap));
         self.push_undo();
         let note = MidiNote::new(pitch, 100, beat, duration);
-        self.selected = Some(note.id);
+        self.selected.clear();
+        self.selected.insert(note.id);
+        self.pending_apply = true;
         self.status = format!("Nota {} en beat {:.2}", pitch, beat);
         self.notes.push(note);
     }
 
-    fn duplicate_selected(&mut self) {
-        let Some(selected) = self.selected else {
-            return;
-        };
-        let Some(note) = self.notes.iter().find(|note| note.id == selected).cloned() else {
-            return;
-        };
-        self.push_undo();
-        let mut copy = note;
-        copy.id = MidiNoteId::new();
-        copy.start_beats += copy.duration_beats;
-        if copy.start_beats + copy.duration_beats <= self.duration_beats {
-            self.selected = Some(copy.id);
-            self.notes.push(copy);
-            self.status = "Nota duplicada".to_string();
-        } else {
-            self.undo.pop();
+    fn toggle_selected(&mut self, id: MidiNoteId) {
+        if !self.selected.remove(&id) {
+            self.selected.insert(id);
         }
     }
 
-    fn delete_selected(&mut self) {
-        let Some(selected) = self.selected else {
-            return;
-        };
+    fn remove_note(&mut self, id: MidiNoteId) {
         self.push_undo();
-        self.notes.retain(|note| note.id != selected);
-        self.selected = None;
+        self.notes.retain(|note| note.id != id);
+        self.selected.remove(&id);
+        self.pending_apply = true;
         self.status = "Nota eliminada".to_string();
+    }
+
+    fn copy_selected(&mut self) {
+        self.clipboard = self
+            .notes
+            .iter()
+            .filter(|note| self.selected.contains(&note.id))
+            .cloned()
+            .collect();
+        self.status = format!("{} nota(s) copiada(s)", self.clipboard.len());
+    }
+
+    fn paste_clipboard(&mut self, anchor: Option<(f64, i32)>) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        let min_start = self
+            .clipboard
+            .iter()
+            .map(|note| note.start_beats)
+            .fold(f64::INFINITY, f64::min);
+        let min_pitch = self
+            .clipboard
+            .iter()
+            .map(|note| note.pitch)
+            .min()
+            .unwrap_or(60) as i32;
+        let selection_end = self
+            .notes
+            .iter()
+            .filter(|note| self.selected.contains(&note.id))
+            .map(MidiNote::end_beats)
+            .fold(0.0, f64::max);
+        let (start, pitch) = anchor.unwrap_or((selection_end, min_pitch));
+
+        self.push_undo();
+        let mut pasted = Vec::new();
+        for source in self.clipboard.clone() {
+            let mut note = source;
+            note.id = MidiNoteId::new();
+            note.start_beats = start + (note.start_beats - min_start);
+            note.pitch = (pitch + note.pitch as i32 - min_pitch).clamp(0, 127) as u8;
+            if note.start_beats >= self.duration_beats {
+                continue;
+            }
+            note.duration_beats = note
+                .duration_beats
+                .min((self.duration_beats - note.start_beats).max(0.01));
+            pasted.push(note);
+        }
+        if pasted.is_empty() {
+            self.undo.pop();
+            return;
+        }
+        self.selected = pasted.iter().map(|note| note.id).collect();
+        let count = pasted.len();
+        self.notes.extend(pasted);
+        self.pending_apply = true;
+        self.status = format!("{count} nota(s) pegada(s)");
+    }
+
+    fn duplicate_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let sources: Vec<MidiNote> = self
+            .notes
+            .iter()
+            .filter(|note| self.selected.contains(&note.id))
+            .cloned()
+            .collect();
+        let min_start = sources
+            .iter()
+            .map(|note| note.start_beats)
+            .fold(f64::INFINITY, f64::min);
+        let max_end = sources.iter().map(MidiNote::end_beats).fold(0.0, f64::max);
+        let offset = max_end - min_start;
+        self.push_undo();
+        let mut copies = Vec::new();
+        for mut note in sources {
+            note.id = MidiNoteId::new();
+            note.start_beats += offset;
+            if note.start_beats >= self.duration_beats {
+                continue;
+            }
+            note.duration_beats = note
+                .duration_beats
+                .min((self.duration_beats - note.start_beats).max(0.01));
+            copies.push(note);
+        }
+        if copies.is_empty() {
+            self.undo.pop();
+            return;
+        }
+        self.selected = copies.iter().map(|note| note.id).collect();
+        let count = copies.len();
+        self.notes.extend(copies);
+        self.pending_apply = true;
+        self.status = format!("{count} nota(s) duplicada(s)");
+    }
+
+    fn delete_selected(&mut self) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.push_undo();
+        self.notes.retain(|note| !self.selected.contains(&note.id));
+        self.selected.clear();
+        self.pending_apply = true;
+        self.status = "Nota eliminada".to_string();
+    }
+
+    fn move_selection(&mut self, semitones: i32) {
+        if self.selected.is_empty() {
+            return;
+        }
+        self.push_undo();
+        for note in &mut self.notes {
+            if self.selected.contains(&note.id) {
+                note.pitch = (note.pitch as i32 + semitones).clamp(0, 127) as u8;
+            }
+        }
+        self.pending_apply = true;
+        self.status = format!("Selección movida {semitones} semitonos");
+    }
+
+    fn nudge_selection(&mut self, beats: f64) {
+        if self.selected.is_empty() {
+            return;
+        }
+        let min_start = self
+            .notes
+            .iter()
+            .filter(|note| self.selected.contains(&note.id))
+            .map(|note| note.start_beats)
+            .fold(f64::INFINITY, f64::min);
+        let max_end = self
+            .notes
+            .iter()
+            .filter(|note| self.selected.contains(&note.id))
+            .map(MidiNote::end_beats)
+            .fold(0.0, f64::max);
+        let mut delta = beats;
+        if min_start + delta < 0.0 {
+            delta = -min_start;
+        }
+        if max_end + delta > self.duration_beats {
+            delta = self.duration_beats - max_end;
+        }
+        if delta.abs() < 1e-9 {
+            return;
+        }
+        self.push_undo();
+        for note in &mut self.notes {
+            if self.selected.contains(&note.id) {
+                note.start_beats += delta;
+            }
+        }
+        self.pending_apply = true;
+        self.status = format!("Selección movida {delta:.2} beats");
     }
 
     fn push_undo(&mut self) {
@@ -684,7 +1143,8 @@ impl PianoRoll {
     fn undo(&mut self) {
         if let Some(previous) = self.undo.pop() {
             self.redo.push(std::mem::replace(&mut self.notes, previous));
-            self.selected = None;
+            self.selected.clear();
+            self.pending_apply = true;
             self.status = "Deshecho".to_string();
         }
     }
@@ -692,7 +1152,8 @@ impl PianoRoll {
     fn redo(&mut self) {
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.notes, next));
-            self.selected = None;
+            self.selected.clear();
+            self.pending_apply = true;
             self.status = "Rehecho".to_string();
         }
     }
@@ -705,28 +1166,168 @@ fn snap_to(value: f64, snap: f64) -> f64 {
     (value / snap).round() * snap
 }
 
-fn grid_height(available_height: f32, docked: bool) -> f32 {
-    const FOOTER: f32 = 34.0;
+fn initial_footer_height(ui: &Ui) -> f32 {
+    // Conservative first-frame reserve; the measured footer replaces it next frame.
+    let spacing = &ui.spacing();
+    2.0 * spacing.interact_size.y + 2.0 * spacing.item_spacing.y
+}
+
+fn grid_height(available_height: f32, docked: bool, footer: f32) -> f32 {
     let available = if available_height.is_finite() {
-        available_height.max(140.0)
+        available_height
     } else if docked {
         320.0
     } else {
         620.0
     };
     if docked {
-        (available - FOOTER).max(110.0)
+        // The dock panel grows to fit its content, so the grid must never ask
+        // for more than the height left after the toolbar and footer.
+        (available - footer).max(0.0)
     } else {
         // The floating window grows to fit its content (egui `Resize` uses
         // `max(content_size)`), so this height must not follow the screen or
         // the window itself. A stable cap prevents the hover/drag growth loop.
-        (available - FOOTER).clamp(260.0, 520.0)
+        (available.max(140.0) - footer).clamp(260.0, 520.0)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use egui::{Context, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
+
+    const SCREEN: Vec2 = Vec2::new(1280.0, 900.0);
+
+    fn new_roll(notes: Vec<MidiNote>) -> PianoRoll {
+        let mut roll = PianoRoll::default();
+        roll.open(
+            TrackId::new(),
+            ClipId::new(),
+            "Test",
+            notes,
+            48_000,
+            120.0,
+            96_000,
+        );
+        roll
+    }
+
+    struct Harness {
+        ctx: Context,
+        roll: PianoRoll,
+    }
+
+    impl Harness {
+        fn new(notes: Vec<MidiNote>) -> Self {
+            Self {
+                ctx: Context::default(),
+                roll: new_roll(notes),
+            }
+        }
+
+        fn run(&mut self, events: Vec<Event>, modifiers: Modifiers) {
+            let mut all_events = vec![Event::ModifiersChanged(modifiers)];
+            all_events.extend(events);
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+                events: all_events,
+                ..Default::default()
+            };
+            let roll = &mut self.roll;
+            self.ctx
+                .run_pass(input, |ctx| {
+                    ctx.root_ui(|ui| {
+                        let rect = Rect::from_min_size(Pos2::ZERO, SCREEN);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            roll.show_grid(ui, false);
+                        });
+                    });
+                })
+                .drop_without_applying_deltas();
+        }
+
+        fn move_pointer(&mut self, pos: Pos2) {
+            self.run(vec![Event::PointerMoved(pos)], Modifiers::NONE);
+        }
+
+        fn press(&mut self, pos: Pos2, modifiers: Modifiers) {
+            self.run(
+                vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                }],
+                modifiers,
+            );
+        }
+
+        fn release(&mut self, pos: Pos2, modifiers: Modifiers) {
+            self.run(
+                vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                }],
+                modifiers,
+            );
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2, modifiers: Modifiers) {
+            self.move_pointer(from);
+            self.press(from, modifiers);
+            for step in 1..=5 {
+                let t = step as f32 / 5.0;
+                self.run(
+                    vec![Event::PointerMoved(Pos2::new(
+                        from.x + (to.x - from.x) * t,
+                        from.y + (to.y - from.y) * t,
+                    ))],
+                    modifiers,
+                );
+            }
+            self.release(to, modifiers);
+        }
+
+        fn key(&mut self, key: Key, modifiers: Modifiers) {
+            self.run(
+                vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                modifiers,
+            );
+        }
+
+        fn click(&mut self, pos: Pos2) {
+            self.move_pointer(pos);
+            self.press(pos, Modifiers::NONE);
+            self.release(pos, Modifiers::NONE);
+        }
+
+        fn grid(&self) -> Rect {
+            Rect::from_min_max(
+                pos2(KEYBOARD_WIDTH, RULER_HEIGHT),
+                pos2(SCREEN.x, grid_height(SCREEN.y, false, 34.0)),
+            )
+        }
+
+        fn note_pos(&self, pitch: u8, beat: f64) -> Pos2 {
+            let grid = self.grid();
+            pos2(
+                grid.left() + (beat * self.roll.pixels_per_beat as f64) as f32,
+                grid.bottom()
+                    - ((pitch as f32 - self.roll.scroll_pitch + 0.5)
+                        * self.roll.pixels_per_semitone),
+            )
+        }
+    }
 
     #[test]
     fn snap_works() {
@@ -742,19 +1343,188 @@ mod tests {
 
     #[test]
     fn floating_grid_height_stays_bounded() {
-        let first = grid_height(620.0, false);
-        let second = grid_height(621.0, false);
+        let first = grid_height(620.0, false, 34.0);
+        let second = grid_height(621.0, false, 34.0);
         assert!((first - second).abs() <= 1.0);
-        assert_eq!(grid_height(f32::INFINITY, false), 520.0);
-        assert_eq!(grid_height(f32::INFINITY, true), 286.0);
-        assert_eq!(grid_height(50.0, true), 110.0);
-        assert!(grid_height(3000.0, false) <= 520.0);
+        assert_eq!(grid_height(f32::INFINITY, false, 34.0), 520.0);
+        assert_eq!(grid_height(f32::INFINITY, true, 34.0), 286.0);
+        assert_eq!(grid_height(20.0, true, 34.0), 0.0);
+        assert!(grid_height(3000.0, false, 34.0) <= 520.0);
+    }
+
+    #[test]
+    fn dragging_right_edge_resizes_without_moving() {
+        let mut harness = Harness::new(vec![MidiNote::new(40, 100, 1.0, 1.0)]);
+        let grid_bottom = grid_height(900.0, false, 34.0);
+        let edge = Pos2::new(
+            KEYBOARD_WIDTH + 2.0 * harness.roll.pixels_per_beat,
+            grid_bottom
+                - ((40.0 - harness.roll.scroll_pitch + 0.5) * harness.roll.pixels_per_semitone),
+        );
+        harness.drag(edge, Pos2::new(edge.x + 50.0, edge.y), Modifiers::NONE);
+
+        let note = harness.roll.notes().first().expect("note still present");
+        assert!(
+            (note.start_beats - 1.0).abs() < 1e-9,
+            "start moved: {}",
+            note.start_beats
+        );
+        assert!(
+            note.duration_beats > 1.0 + 1e-9,
+            "duration unchanged: {}",
+            note.duration_beats
+        );
+    }
+
+    #[test]
+    fn draw_click_creates_note_and_marks_live_edit() {
+        let mut harness = Harness::new(Vec::new());
+        let pos = harness.note_pos(60, 2.0);
+        harness.click(pos);
+        assert_eq!(harness.roll.notes().len(), 1);
+        assert_eq!(harness.roll.notes()[0].pitch, 60);
+        assert!(harness.roll.take_apply(), "live edit flag not set");
+        assert!(!harness.roll.take_apply());
+    }
+
+    #[test]
+    fn rectangle_selection_selects_intersecting_notes() {
+        let first = MidiNote::new(60, 100, 1.0, 1.0);
+        let second = MidiNote::new(62, 100, 4.0, 1.0);
+        let first_id = first.id;
+        let mut harness = Harness::new(vec![first, second]);
+        harness.roll.tool = Tool::Select;
+
+        let start = Pos2::new(
+            harness.grid().left() + harness.roll.pixels_per_beat * 0.5,
+            harness.note_pos(60, 1.0).y - 20.0,
+        );
+        let end = Pos2::new(
+            harness.grid().left() + harness.roll.pixels_per_beat * 2.5,
+            harness.note_pos(60, 1.0).y + 20.0,
+        );
+        harness.drag(start, end, Modifiers::NONE);
+
+        assert!(harness.roll.selected.contains(&first_id));
+        assert_eq!(harness.roll.selected.len(), 1);
+    }
+
+    #[test]
+    fn shift_drag_copies_selection() {
+        let note = MidiNote::new(60, 100, 1.0, 1.0);
+        let original_id = note.id;
+        let mut harness = Harness::new(vec![note]);
+        harness.roll.selected.insert(original_id);
+
+        let center = harness.note_pos(60, 1.5);
+        let target = Pos2::new(center.x + harness.roll.pixels_per_beat, center.y);
+        harness.drag(center, target, Modifiers::SHIFT);
+
+        assert_eq!(harness.roll.notes().len(), 2);
+        let original = harness
+            .roll
+            .notes()
+            .iter()
+            .find(|note| note.id == original_id)
+            .expect("original kept");
+        assert!((original.start_beats - 1.0).abs() < 1e-9);
+        let copy = harness
+            .roll
+            .notes()
+            .iter()
+            .find(|note| note.id != original_id)
+            .expect("copy created");
+        assert!((copy.start_beats - 2.0).abs() < 1e-9);
+        assert!(harness.roll.selected.contains(&copy.id));
+    }
+
+    #[test]
+    fn copy_and_paste_adds_notes_after_selection() {
+        let mut harness = Harness::new(vec![
+            MidiNote::new(60, 100, 0.5, 1.0),
+            MidiNote::new(64, 100, 1.0, 1.0),
+        ]);
+        harness.roll.selected = harness.roll.notes.iter().map(|note| note.id).collect();
+        harness.run(Vec::new(), Modifiers::NONE);
+        harness.key(Key::C, Modifiers::COMMAND);
+        harness.move_pointer(Pos2::new(5.0, 5.0));
+        harness.key(Key::V, Modifiers::COMMAND);
+
+        assert_eq!(harness.roll.notes().len(), 4);
+        let latest: Vec<&MidiNote> = harness
+            .roll
+            .notes()
+            .iter()
+            .filter(|note| note.start_beats >= 2.0)
+            .collect();
+        assert_eq!(latest.len(), 2);
+        assert!(harness.roll.take_apply());
+    }
+
+    #[test]
+    fn ctrl_up_moves_selection_one_octave() {
+        let note = MidiNote::new(60, 100, 1.0, 1.0);
+        let id = note.id;
+        let mut harness = Harness::new(vec![note]);
+        harness.roll.selected.insert(id);
+        harness.key(Key::ArrowUp, Modifiers::COMMAND);
+        assert_eq!(harness.roll.notes()[0].pitch, 72);
+        assert!(harness.roll.take_apply());
+    }
+
+    #[test]
+    fn undo_reverts_one_operation_at_a_time() {
+        let mut harness = Harness::new(Vec::new());
+        harness.roll.add_note(
+            harness.note_pos(60, 1.0),
+            harness.grid(),
+            harness.roll.pixels_per_beat,
+            harness.roll.pixels_per_semitone,
+        );
+        harness.roll.add_note(
+            harness.note_pos(64, 3.0),
+            harness.grid(),
+            harness.roll.pixels_per_beat,
+            harness.roll.pixels_per_semitone,
+        );
+        assert_eq!(harness.roll.notes().len(), 2);
+        harness.roll.undo();
+        assert_eq!(harness.roll.notes().len(), 1);
+        assert_eq!(harness.roll.notes()[0].pitch, 60);
+        harness.roll.undo();
+        assert!(harness.roll.notes().is_empty());
+        harness.roll.redo();
+        assert_eq!(harness.roll.notes().len(), 1);
+    }
+
+    #[test]
+    fn delete_removes_full_selection_in_one_undo_step() {
+        let mut harness = Harness::new(vec![
+            MidiNote::new(60, 100, 1.0, 1.0),
+            MidiNote::new(64, 100, 2.0, 1.0),
+        ]);
+        harness.roll.selected = harness.roll.notes.iter().map(|note| note.id).collect();
+        harness.key(Key::Delete, Modifiers::NONE);
+        assert!(harness.roll.notes().is_empty());
+        assert!(harness.roll.take_apply());
+        harness.roll.undo();
+        assert_eq!(harness.roll.notes().len(), 2);
+    }
+
+    #[test]
+    fn shift_arrow_moves_selection_in_time() {
+        let note = MidiNote::new(60, 100, 1.0, 1.0);
+        let id = note.id;
+        let mut harness = Harness::new(vec![note]);
+        harness.roll.selected.insert(id);
+        harness.key(Key::ArrowRight, Modifiers::SHIFT);
+        assert!((harness.roll.notes()[0].start_beats - 1.25).abs() < 1e-9);
+        harness.key(Key::ArrowLeft, Modifiers::SHIFT);
+        assert!((harness.roll.notes()[0].start_beats - 1.0).abs() < 1e-9);
     }
 
     #[test]
     fn docked_panel_height_stays_stable_while_hovering() {
-        use egui::{Context, Event, Pos2, RawInput, Rect, Vec2};
-
         let ctx = Context::default();
         let mut roll = PianoRoll::default();
         roll.open(
@@ -768,7 +1538,7 @@ mod tests {
         );
         let mut sizes = Vec::new();
         for index in 0..80 {
-            let y = 500.0 + (index as f32 * 7.0) % 280.0;
+            let y = (index as f32 * 7.0) % 900.0;
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
                 events: vec![Event::PointerMoved(Pos2::new(640.0, y))],
@@ -779,8 +1549,10 @@ mod tests {
                 ctx.root_ui(|ui| {
                     let response = egui::Panel::bottom("piano_dock_test")
                         .resizable(true)
-                        .default_size(360.0)
+                        .default_size(320.0)
                         .min_size(160.0)
+                        .max_size(900.0)
+                        .frame(egui::Frame::NONE)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label("Video");
@@ -801,6 +1573,72 @@ mod tests {
         assert!(
             (max - min).abs() <= 1.5,
             "docked panel height changed while hovering: min={min} max={max}"
+        );
+    }
+
+    #[test]
+    fn docked_panel_height_stays_stable_with_app_theme() {
+        let ctx = Context::default();
+        crate::theme::apply_theme(&ctx);
+        let mut roll = new_roll(Vec::new());
+        let mut panel_height = 320.0;
+        let mut sizes = Vec::new();
+        for frame in 0..60 {
+            let events = match frame {
+                0..20 => Vec::new(),
+                20..40 => vec![Event::PointerMoved(Pos2::new(
+                    640.0,
+                    620.0 + (frame % 5) as f32 * 20.0,
+                ))],
+                _ => vec![
+                    Event::PointerMoved(Pos2::new(640.0, 700.0)),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, 12.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Modifiers::CTRL,
+                    },
+                ],
+            };
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SCREEN)),
+                events,
+                ..Default::default()
+            };
+            let mut height = 0.0;
+            let output = ctx.run_pass(input, |ctx| {
+                ctx.root_ui(|ui| {
+                    let response = egui::Panel::bottom("piano_dock_theme_test")
+                        .resizable(true)
+                        .default_size(panel_height)
+                        .min_size(160.0)
+                        .max_size(900.0)
+                        .frame(egui::Frame::NONE)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Video");
+                                ui.label("Piano roll");
+                            });
+                            ui.separator();
+                            roll.show_docked(ui);
+                        });
+                    height = response.response.rect.height();
+                });
+            });
+            output.drop_without_applying_deltas();
+            // Mirrors the app: settings store the panel rect and feed it back as
+            // `default_size` on the next session.
+            panel_height = height;
+            sizes.push(height);
+        }
+        let first = sizes[0];
+        let min = sizes.iter().copied().fold(f32::INFINITY, f32::min);
+        let max = sizes.iter().copied().fold(0.0, f32::max);
+        assert!(
+            (max - min).abs() <= 1.5,
+            "docked panel height changed with app theme: first={first} min={min} max={max} frames={:?}",
+            &sizes[..10]
         );
     }
 }

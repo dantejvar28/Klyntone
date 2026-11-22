@@ -12,3 +12,4 @@ packaging/Klyntone.AppDir/
 *.AppImage
 *.pkg.tar.zst
 examples/
+Context/
