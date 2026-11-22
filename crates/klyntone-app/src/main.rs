@@ -2,12 +2,14 @@ mod app;
 mod automation_editor;
 mod catalog;
 mod computer_keyboard;
+mod editor_control_bar;
 mod master_fx;
 mod midi_input;
 mod native_editor;
 mod plugin_instances;
 mod plugin_state;
 mod project_processor;
+mod screen_keyboard;
 mod settings;
 mod windows_bridge;
 

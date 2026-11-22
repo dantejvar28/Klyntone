@@ -51,6 +51,53 @@ pub enum KeyboardCommand {
     AllNotesOff,
 }
 
+/// Etiqueta que se muestra en el piano en pantalla para una tecla de la
+/// computadora (`Num2` se muestra como `2`).
+pub fn key_label(key: Key) -> Option<&'static str> {
+    Some(match key {
+        Key::Z => "Z",
+        Key::S => "S",
+        Key::X => "X",
+        Key::D => "D",
+        Key::C => "C",
+        Key::V => "V",
+        Key::G => "G",
+        Key::B => "B",
+        Key::H => "H",
+        Key::N => "N",
+        Key::J => "J",
+        Key::M => "M",
+        Key::Q => "Q",
+        Key::Num2 => "2",
+        Key::W => "W",
+        Key::Num3 => "3",
+        Key::E => "E",
+        Key::R => "R",
+        Key::Num5 => "5",
+        Key::T => "T",
+        Key::Num6 => "6",
+        Key::Y => "Y",
+        Key::Num7 => "7",
+        Key::U => "U",
+        Key::I => "I",
+        _ => return None,
+    })
+}
+
+/// Etiqueta de la tecla de computadora que toca `note` con la octava dada.
+///
+/// Se usa en el piano en pantalla; devuelve `None` para notas que no tienen
+/// atajo (por ejemplo las que sólo se pueden tocar con el mouse).
+pub fn label_for_note(note: u8, base_octave: u8) -> Option<&'static str> {
+    LOWER_ROW
+        .iter()
+        .chain(UPPER_ROW.iter())
+        .map(|(key, _)| *key)
+        .chain(std::iter::once(Key::I))
+        .find(|key| note_for_key(*key, base_octave) == Some(note))
+        .and_then(key_label)
+}
+
 /// Semitono de una tecla respecto de la octava base.
 pub fn semitone_for_key(key: Key) -> Option<u8> {
     if key == Key::I {
@@ -99,7 +146,10 @@ pub struct KeyboardState {
 impl Default for KeyboardState {
     fn default() -> Self {
         Self {
-            enabled: false,
+            // El teclado MIDI de computadora funciona sin configuración previa:
+            // al abrir Klyntone las teclas Z/S/X… ya tocan el instrumento y el
+            // dock inferior muestra el piano en la pestaña «Teclado».
+            enabled: true,
             octave: DEFAULT_OCTAVE,
             held: BTreeMap::new(),
         }
@@ -113,6 +163,11 @@ impl KeyboardState {
 
     pub fn octave(&self) -> u8 {
         self.octave
+    }
+
+    /// Notas que están sonando ahora mismo. El piano en pantalla las ilumina.
+    pub fn held_notes(&self) -> impl Iterator<Item = u8> + '_ {
+        self.held.values().copied()
     }
 
     /// Activa o desactiva el teclado. Al desactivarlo suelta todas las notas.
@@ -200,6 +255,14 @@ impl KeyboardState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_is_enabled_without_any_configuration() {
+        let state = KeyboardState::default();
+        assert!(state.enabled());
+        assert_eq!(state.octave(), DEFAULT_OCTAVE);
+        assert_eq!(state.held_notes().count(), 0);
+    }
 
     #[test]
     fn maps_two_octaves_and_next_c() {
@@ -293,6 +356,39 @@ mod tests {
                 .is_empty(),
             "a disabled keyboard ignores keys"
         );
+    }
+
+    #[test]
+    fn note_labels_match_the_qwerty_mapping() {
+        assert_eq!(label_for_note(60, 4), Some("Z"));
+        assert_eq!(label_for_note(61, 4), Some("S"));
+        assert_eq!(label_for_note(62, 4), Some("X"));
+        assert_eq!(label_for_note(72, 4), Some("Q"));
+        assert_eq!(label_for_note(73, 4), Some("2"));
+        assert_eq!(label_for_note(84, 4), Some("I"));
+        // The label follows the current octave.
+        assert_eq!(label_for_note(60, 5), None);
+        assert_eq!(label_for_note(72, 5), Some("Z"));
+        assert_eq!(label_for_note(40, 4), None);
+        assert_eq!(key_label(Key::Num2), Some("2"));
+    }
+
+    #[test]
+    fn held_notes_follow_press_and_release_for_highlighting() {
+        let mut state = KeyboardState::default();
+        state.set_enabled(true);
+        assert_eq!(state.held_notes().count(), 0);
+        let _ = state.handle_key(Key::Z, true, false, Modifiers::NONE, true);
+        let _ = state.handle_key(Key::C, true, false, Modifiers::NONE, true);
+        let held: Vec<u8> = state.held_notes().collect();
+        assert!(held.contains(&60), "the piano must light C4 for Z");
+        assert!(held.contains(&64), "the piano must light E4 for C");
+        let _ = state.handle_key(Key::Z, false, false, Modifiers::NONE, true);
+        let held: Vec<u8> = state.held_notes().collect();
+        assert!(!held.contains(&60));
+        assert!(held.contains(&64));
+        state.release_all();
+        assert_eq!(state.held_notes().count(), 0);
     }
 
     #[test]

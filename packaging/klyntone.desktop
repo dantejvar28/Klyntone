@@ -6,6 +6,6 @@ Exec=klyntone %f
 TryExec=klyntone
 Terminal=false
 Type=Application
-Categories=AudioVideo;Audio;Video;Editor;
+Categories=AudioVideo;Audio;Video;
 MimeType=application/x-klyntone;
 StartupWMClass=Klyntone

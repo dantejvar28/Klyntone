@@ -40,6 +40,7 @@ use crate::automation_editor::{
     AutomationEditorAction, AutomationEditorState, show_automation_curve,
 };
 use crate::catalog::{self, CatalogEntry, CatalogFilter};
+use crate::editor_control_bar::{self, BarAction};
 use crate::midi_input::{self, MidiEvent, MidiInputConfig, MidiInputEngine, MidiInputHandle};
 use crate::native_editor::NativeEditor;
 use crate::plugin_instances::{PluginInstances, SharedPlugin};
@@ -47,6 +48,7 @@ use crate::project_processor::{
     AnalysisFrame, BuiltinParamCommand, LiveMidiCommand, LiveMidiMessage, MidiClipStore,
     ProjectProcessor, midi_clips_by_track,
 };
+use crate::screen_keyboard::ScreenKeyboard;
 use crate::settings::{BottomDockTab, PianoRollMode, Settings};
 use crate::windows_bridge::{self, BridgeStatus};
 
@@ -93,6 +95,7 @@ enum MenuAction {
     AddMidiClip,
     ZoomFit,
     ToggleComputerKeyboard,
+    ShowKeyboardTab,
     SetVideoPanel(VideoPanelPosition),
     Settings,
     Catalog,
@@ -446,6 +449,12 @@ pub struct KlyntoneApp {
     native_editors: HashMap<PluginSlotId, NativeEditor>,
     native_parent_x11: Option<u32>,
     pending_native_editors: HashMap<PluginSlotId, Receiver<Result<NativeEditor, String>>>,
+    /// Editors that were open when the audio engine restarted, with the hidden
+    /// (minimized) flag they had, so `start_audio` can reopen them afterwards.
+    native_editors_to_reopen: Vec<(PluginSlotId, bool)>,
+    /// Reopened editors that must be hidden again as soon as their window
+    /// exists (they were minimized before the restart).
+    native_editors_reopen_hidden: HashSet<PluginSlotId>,
     missing_uhe_data: Option<PluginSlotId>,
     midi_engine: Option<MidiInputEngine>,
     midi_handle: Option<MidiInputHandle>,
@@ -465,6 +474,8 @@ pub struct KlyntoneApp {
     live_midi_producer: Option<rtrb::Producer<LiveMidiCommand>>,
     computer_keyboard: crate::computer_keyboard::KeyboardState,
     computer_keyboard_track: Option<klyntone_core::TrackId>,
+    screen_keyboard: ScreenKeyboard,
+    screen_keyboard_track: Option<klyntone_core::TrackId>,
     show_windows_bridge: bool,
     windows_bridge_status: BridgeStatus,
     windows_bridge_busy: bool,
@@ -562,6 +573,8 @@ impl KlyntoneApp {
             native_editors: HashMap::new(),
             native_parent_x11: None,
             pending_native_editors: HashMap::new(),
+            native_editors_to_reopen: Vec::new(),
+            native_editors_reopen_hidden: HashSet::new(),
             missing_uhe_data: None,
             midi_engine: None,
             midi_handle: None,
@@ -581,6 +594,8 @@ impl KlyntoneApp {
             live_midi_producer: None,
             computer_keyboard: crate::computer_keyboard::KeyboardState::default(),
             computer_keyboard_track: None,
+            screen_keyboard: ScreenKeyboard::default(),
+            screen_keyboard_track: None,
             show_windows_bridge: false,
             windows_bridge_status,
             windows_bridge_busy: false,
@@ -626,6 +641,12 @@ impl KlyntoneApp {
             settings,
         };
 
+        // El teclado MIDI arranca activo: mostrar el piano en el dock desde el
+        // primer frame, aunque la configuración guardada apunte a otra pestaña.
+        app.settings.bottom_dock_tab = bottom_dock_tab_for_keyboard(
+            app.computer_keyboard.enabled(),
+            app.settings.bottom_dock_tab,
+        );
         app.start_audio();
         app.refresh_midi_ports();
         if app.settings.midi_input_enabled {
@@ -644,6 +665,7 @@ impl KlyntoneApp {
         if self.recording {
             self.stop_recording();
         }
+        self.capture_native_editors_for_reopen();
         self.close_native_editors();
         self.plugin_instances.clear();
         self.input_engine = None;
@@ -670,6 +692,8 @@ impl KlyntoneApp {
                 self.live_midi_producer = processor.take_live_midi_producer();
                 self.computer_keyboard.forget_notes();
                 self.computer_keyboard_track = None;
+                self.screen_keyboard = ScreenKeyboard::default();
+                self.screen_keyboard_track = None;
                 Some(Box::new(processor) as Box<dyn klyntone_audio::ProjectProcessor>)
             }
             Err(error) => {
@@ -696,6 +720,7 @@ impl KlyntoneApp {
                 self.audio_error = None;
                 self.set_status("Motor de audio iniciado");
                 self.rebuild_snapshot();
+                self.reopen_native_editors();
             }
             Err(error) => {
                 self.audio_error = Some(error.to_string());
@@ -1167,6 +1192,7 @@ impl KlyntoneApp {
                     let was_playing = self.is_playing();
                     self.engine = None;
                     self.handle = None;
+                    self.capture_native_editors_for_reopen();
                     self.close_native_editors();
                     self.plugin_instances.clear();
                     self.processor_params = None;
@@ -1187,6 +1213,8 @@ impl KlyntoneApp {
                             self.live_midi_producer = processor.take_live_midi_producer();
                             self.computer_keyboard.forget_notes();
                             self.computer_keyboard_track = None;
+                            self.screen_keyboard = ScreenKeyboard::default();
+                            self.screen_keyboard_track = None;
                             Some(Box::new(processor) as Box<dyn klyntone_audio::ProjectProcessor>)
                         }
                         Err(error) => {
@@ -1216,6 +1244,7 @@ impl KlyntoneApp {
                             self.handle = Some(handle);
                             self.audio_error = None;
                             self.rebuild_snapshot();
+                            self.reopen_native_editors();
                         }
                         Err(error) => {
                             self.audio_error = Some(error.to_string());
@@ -2505,8 +2534,12 @@ impl KlyntoneApp {
                             )
                             .on_hover_text(
                                 "Toca el instrumento seleccionado con Z/S/X… y Q/2/W…; \
-                                 octava con [ y ]",
+                                 octava con [ y ]. El piano aparece en la pestaña Teclado.",
                             );
+                            if ui.button("Mostrar teclado en pantalla").clicked() {
+                                action = Some(MenuAction::ShowKeyboardTab);
+                                ui.close();
+                            }
                             ui.separator();
                             if ui.button("Ajustes…").clicked() {
                                 action = Some(MenuAction::Settings);
@@ -2816,6 +2849,11 @@ impl KlyntoneApp {
             MenuAction::ToggleComputerKeyboard => {
                 self.set_computer_keyboard_enabled(!self.computer_keyboard.enabled());
             }
+            MenuAction::ShowKeyboardTab => {
+                self.settings.bottom_dock_tab = BottomDockTab::Keyboard;
+                self.settings.save();
+                self.set_status("Piano en pantalla: pestaña Teclado");
+            }
             MenuAction::SetVideoPanel(position) => {
                 self.monitor.position = position;
                 self.settings.video_panel = position;
@@ -2855,6 +2893,7 @@ impl KlyntoneApp {
                         self.settings.save();
                     }
                     if self.piano_roll.is_open()
+                        && self.settings.piano_roll_mode == PianoRollMode::Dock
                         && ui
                             .selectable_label(
                                 self.settings.bottom_dock_tab == BottomDockTab::PianoRoll,
@@ -2865,11 +2904,25 @@ impl KlyntoneApp {
                         self.settings.bottom_dock_tab = BottomDockTab::PianoRoll;
                         self.settings.save();
                     }
+                    if ui
+                        .selectable_label(
+                            self.settings.bottom_dock_tab == BottomDockTab::Keyboard,
+                            "Teclado",
+                        )
+                        .on_hover_text(
+                            "Piano en pantalla: click para tocar la pista de instrumento",
+                        )
+                        .clicked()
+                    {
+                        self.settings.bottom_dock_tab = BottomDockTab::Keyboard;
+                        self.settings.save();
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .button("Flotar")
-                            .on_hover_text("Abrir el piano roll en una ventana flotante")
-                            .clicked()
+                        if self.settings.bottom_dock_tab != BottomDockTab::Keyboard
+                            && ui
+                                .button("Flotar")
+                                .on_hover_text("Abrir el piano roll en una ventana flotante")
+                                .clicked()
                         {
                             self.settings.piano_roll_mode = PianoRollMode::Floating;
                             self.settings.save();
@@ -2884,9 +2937,13 @@ impl KlyntoneApp {
                 ui.separator();
                 if self.settings.bottom_dock_tab == BottomDockTab::PianoRoll
                     && self.piano_roll.is_open()
+                    && self.settings.piano_roll_mode == PianoRollMode::Dock
                 {
                     self.piano_roll.show_docked(ui);
+                } else if self.settings.bottom_dock_tab == BottomDockTab::Keyboard {
+                    self.show_keyboard_tab(ui);
                 } else {
+                    self.release_screen_keyboard_note();
                     self.monitor
                         .show(ui, self.video_texture.as_ref(), &timecode, playing);
                 }
@@ -2917,10 +2974,89 @@ impl KlyntoneApp {
         }
     }
 
+    /// Piano en pantalla (pestaña «Teclado» del dock inferior).
+    fn show_keyboard_tab(&mut self, ui: &mut egui::Ui) {
+        let target = self.computer_keyboard_target();
+        let target_info = target
+            .and_then(|id| self.history.project().track(id))
+            .map(|track| (track.name.clone(), track.instrument.is_some(), track.muted));
+        let mut enabled = self.computer_keyboard.enabled();
+        let mut octave_delta = 0i8;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut enabled, "Teclado MIDI activo")
+                .on_hover_text("También en Ver → Teclado MIDI de computadora");
+            if ui
+                .small_button("−")
+                .on_hover_text("Bajar octava ([)")
+                .clicked()
+            {
+                octave_delta = -1;
+            }
+            ui.label(format!("Octava {}", self.computer_keyboard.octave()));
+            if ui
+                .small_button("+")
+                .on_hover_text("Subir octava (])")
+                .clicked()
+            {
+                octave_delta = 1;
+            }
+            ui.separator();
+            match &target_info {
+                Some((name, true, false)) => {
+                    ui.label(RichText::new(format!("Pista: {name}")).small());
+                }
+                Some((name, false, _)) => {
+                    ui.colored_label(
+                        theme::ACCENT_WARM,
+                        RichText::new(format!("«{name}» no tiene instrumento")).small(),
+                    );
+                }
+                Some((name, _, true)) => {
+                    ui.colored_label(
+                        theme::ACCENT_WARM,
+                        RichText::new(format!("«{name}» está silenciada")).small(),
+                    );
+                }
+                None => {
+                    ui.colored_label(
+                        theme::ACCENT_WARM,
+                        RichText::new(
+                            "Sin pista de instrumento: agregá o seleccioná una para sonar",
+                        )
+                        .small(),
+                    );
+                }
+            }
+        });
+        if enabled != self.computer_keyboard.enabled() {
+            self.set_computer_keyboard_enabled(enabled);
+        }
+        if octave_delta != 0 {
+            self.shift_computer_keyboard_octave(octave_delta);
+        }
+        ui.label(
+            RichText::new(format!(
+                "Teclas: {}  ·  octava con [ ]  ·  click en el piano para tocar",
+                crate::screen_keyboard::shortcut_hint()
+            ))
+            .small()
+            .color(theme::TEXT_DIM),
+        );
+        let held: Vec<u8> = self.computer_keyboard.held_notes().collect();
+        let commands = self
+            .screen_keyboard
+            .show(ui, self.computer_keyboard.octave(), &held);
+        self.send_screen_keyboard_commands(commands);
+    }
+
     fn show_video_panel(&mut self, ui: &mut egui::Ui) {
-        if self.settings.piano_roll_mode == PianoRollMode::Dock {
+        if self.settings.piano_roll_mode == PianoRollMode::Dock
+            || self.settings.bottom_dock_tab == BottomDockTab::Keyboard
+        {
             self.show_bottom_dock(ui);
-            return;
+            if self.settings.piano_roll_mode == PianoRollMode::Dock {
+                return;
+            }
         }
         let position = self.monitor.position;
         if position == VideoPanelPosition::Hidden {
@@ -4397,6 +4533,55 @@ impl KlyntoneApp {
         }
         self.persist_plugin_states(&open);
         self.native_editors.clear();
+        self.native_editors_reopen_hidden.clear();
+    }
+
+    /// Remembers the editors that are open right now (and whether they were
+    /// minimized) so they can be reopened after the audio engine restarts.
+    ///
+    /// Must run before [`Self::close_native_editors`], which empties the live map.
+    fn capture_native_editors_for_reopen(&mut self) {
+        self.native_editors_to_reopen = editors_to_reopen(
+            self.native_editors
+                .iter()
+                .map(|(slot_id, editor)| (*slot_id, editor.is_hidden())),
+        );
+    }
+
+    /// Reopens the editors captured by [`Self::capture_native_editors_for_reopen`]
+    /// once the new audio engine (and its plugin instances) is live.
+    ///
+    /// Slots whose plugin no longer exists after the restart are skipped. A
+    /// failed open is reported once by [`Self::open_native_editor`]; the list is
+    /// consumed here, so it is never retried from the frame loop.
+    fn reopen_native_editors(&mut self) {
+        let captured = std::mem::take(&mut self.native_editors_to_reopen);
+        let candidates = reopen_candidates(captured, |slot_id| {
+            self.plugin_instances.get(slot_id).is_some()
+        });
+        for (slot_id, hidden) in candidates {
+            self.open_native_editor(slot_id);
+            if !hidden {
+                continue;
+            }
+            // VST2/yabridge editors open asynchronously; hide them as soon as
+            // the window exists in `poll_native_editors`.
+            if let Some(editor) = self.native_editors.get_mut(&slot_id) {
+                editor.hide();
+            } else if self.pending_native_editors.contains_key(&slot_id) {
+                self.native_editors_reopen_hidden.insert(slot_id);
+            }
+        }
+    }
+
+    /// Same path as the editor's `WM_DELETE_WINDOW`: close the plugin editor,
+    /// then capture its parameters and state.
+    fn close_native_editor(&mut self, slot_id: PluginSlotId) {
+        if let Some(mut editor) = self.native_editors.remove(&slot_id) {
+            editor.close();
+        }
+        self.sync_external_params(slot_id);
+        self.persist_plugin_states(&[slot_id]);
     }
 
     fn capture_native_parent(&mut self, frame: &eframe::Frame) {
@@ -4428,14 +4613,24 @@ impl KlyntoneApp {
                 Some(Ok(Ok(editor))) => {
                     self.pending_native_editors.remove(&slot_id);
                     self.native_editors.insert(slot_id, editor);
-                    self.set_status("Editor nativo abierto");
+                    let hidden = self.native_editors_reopen_hidden.remove(&slot_id);
+                    if hidden && let Some(editor) = self.native_editors.get_mut(&slot_id) {
+                        editor.hide();
+                    }
+                    self.set_status(if hidden {
+                        "Editor nativo reabierto (minimizado)"
+                    } else {
+                        "Editor nativo abierto"
+                    });
                 }
                 Some(Ok(Err(error))) => {
                     self.pending_native_editors.remove(&slot_id);
+                    self.native_editors_reopen_hidden.remove(&slot_id);
                     self.set_status(error);
                 }
                 Some(Err(TryRecvError::Disconnected)) => {
                     self.pending_native_editors.remove(&slot_id);
+                    self.native_editors_reopen_hidden.remove(&slot_id);
                     self.set_status("El editor nativo terminó inesperadamente");
                 }
                 Some(Err(TryRecvError::Empty)) | None => {
@@ -4454,14 +4649,66 @@ impl KlyntoneApp {
             }
         }
         for slot_id in closed {
-            if let Some(mut editor) = self.native_editors.remove(&slot_id) {
-                editor.close();
-            }
-            self.sync_external_params(slot_id);
-            self.persist_plugin_states(&[slot_id]);
+            self.close_native_editor(slot_id);
         }
         if !self.native_editors.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
+        }
+    }
+
+    /// Draws one control bar per open editor (minimize/restore and close).
+    fn show_native_editor_control_bars(&mut self, ctx: &egui::Context) {
+        if self.native_editors.is_empty() {
+            return;
+        }
+        let entries: Vec<(PluginSlotId, String)> = self
+            .native_editors
+            .keys()
+            .copied()
+            .map(|slot_id| {
+                let name = self
+                    .effect_slot_by_id(slot_id)
+                    .map(|slot| slot.name)
+                    .unwrap_or_else(|| "Plugin".to_string());
+                (slot_id, name)
+            })
+            .collect();
+        let screen = ctx.content_rect();
+        let mut actions = Vec::new();
+        for (index, (slot_id, name)) in entries.iter().enumerate() {
+            let Some(editor) = self.native_editors.get(slot_id) else {
+                continue;
+            };
+            let default_pos = egui::pos2(
+                (screen.right() - 280.0).max(screen.left() + 8.0),
+                (screen.bottom() - 120.0 - 56.0 * index as f32).max(screen.top() + 8.0),
+            );
+            if let Some(action) = editor_control_bar::show(
+                ctx,
+                egui::Id::unique(("native_editor_control_bar", slot_id)),
+                name,
+                editor.is_hidden(),
+                default_pos,
+            ) {
+                actions.push((*slot_id, action));
+            }
+        }
+        for (slot_id, action) in actions {
+            match action {
+                BarAction::Hide => {
+                    if let Some(editor) = self.native_editors.get_mut(&slot_id) {
+                        editor.hide();
+                    }
+                    self.set_status("Editor nativo minimizado");
+                }
+                BarAction::Show => {
+                    if let Some(editor) = self.native_editors.get_mut(&slot_id) {
+                        editor.show();
+                    }
+                    self.set_status("Editor nativo restaurado");
+                }
+                BarAction::Close => self.close_native_editor(slot_id),
+            }
         }
     }
 
@@ -4518,34 +4765,123 @@ impl KlyntoneApp {
         }
     }
 
-    fn send_computer_keyboard_commands(
+    /// Encola un único comando MIDI en vivo para `track`.
+    fn push_live_command(
         &mut self,
         track: Option<klyntone_core::TrackId>,
-        commands: Vec<crate::computer_keyboard::KeyboardCommand>,
+        command: crate::computer_keyboard::KeyboardCommand,
     ) {
+        use crate::computer_keyboard::KeyboardCommand;
+
         let Some(track) = track else {
             return;
         };
         let Some(producer) = self.live_midi_producer.as_mut() else {
             return;
         };
+        let message = match command {
+            KeyboardCommand::NoteOn { note, velocity } => LiveMidiMessage::NoteOn {
+                channel: 0,
+                note,
+                velocity,
+            },
+            KeyboardCommand::NoteOff { note } => LiveMidiMessage::NoteOff { channel: 0, note },
+            KeyboardCommand::AllNotesOff => LiveMidiMessage::AllNotesOff { channel: 0 },
+        };
+        let _ = producer.push(LiveMidiCommand { track, message });
+    }
+
+    fn send_computer_keyboard_commands(
+        &mut self,
+        track: Option<klyntone_core::TrackId>,
+        commands: Vec<crate::computer_keyboard::KeyboardCommand>,
+    ) {
         for command in commands {
-            let message = match command {
-                crate::computer_keyboard::KeyboardCommand::NoteOn { note, velocity } => {
-                    LiveMidiMessage::NoteOn {
-                        channel: 0,
-                        note,
-                        velocity,
-                    }
-                }
-                crate::computer_keyboard::KeyboardCommand::NoteOff { note } => {
-                    LiveMidiMessage::NoteOff { channel: 0, note }
-                }
-                crate::computer_keyboard::KeyboardCommand::AllNotesOff => {
-                    LiveMidiMessage::AllNotesOff { channel: 0 }
-                }
+            self.push_live_command(track, command);
+        }
+    }
+
+    /// Envía los cambios del piano en pantalla. Cada NoteOn usa la pista
+    /// objetivo actual; los NoteOff vuelven a la pista que recibió el NoteOn
+    /// para no dejar notas colgadas si la selección cambió.
+    fn send_screen_keyboard_commands(
+        &mut self,
+        commands: Vec<crate::computer_keyboard::KeyboardCommand>,
+    ) {
+        use crate::computer_keyboard::KeyboardCommand;
+
+        for command in commands {
+            let is_note_on = matches!(command, KeyboardCommand::NoteOn { .. });
+            let target = if is_note_on {
+                self.computer_keyboard_target()
+            } else {
+                self.screen_keyboard_track
+                    .or_else(|| self.computer_keyboard_target())
             };
-            let _ = producer.push(LiveMidiCommand { track, message });
+            if is_note_on {
+                self.screen_keyboard_track = target;
+                if target.is_none() {
+                    self.set_status(self.keyboard_target_problem().unwrap_or_else(|| {
+                        "Piano: no hay pista de instrumento para reproducir la nota".to_string()
+                    }));
+                }
+            }
+            self.push_live_command(target, command);
+            if !is_note_on && self.screen_keyboard.held().is_none() {
+                self.screen_keyboard_track = None;
+            }
+        }
+    }
+
+    fn release_screen_keyboard_note(&mut self) {
+        let commands = self.screen_keyboard.release();
+        if commands.is_empty() {
+            return;
+        }
+        let track = self
+            .screen_keyboard_track
+            .or_else(|| self.computer_keyboard_target());
+        self.send_computer_keyboard_commands(track, commands);
+        self.screen_keyboard_track = None;
+    }
+
+    /// Pista destino del teclado MIDI de computadora y del piano en pantalla.
+    fn computer_keyboard_target(&self) -> Option<klyntone_core::TrackId> {
+        computer_keyboard_target_track(self.history.project(), self.timeline.selected_track)
+    }
+
+    /// Explica por qué el teclado podría no sonar, para la barra de estado.
+    fn keyboard_target_problem(&self) -> Option<String> {
+        let project = self.history.project();
+        let Some(track_id) = self.computer_keyboard_target() else {
+            return Some(
+                "Teclado MIDI: agregá una pista de instrumento para escuchar las notas".to_string(),
+            );
+        };
+        let track = project.track(track_id)?;
+        if track.instrument.is_none() {
+            return Some(format!(
+                "Teclado MIDI: «{}» no tiene un instrumento cargado",
+                track.name
+            ));
+        }
+        if track.muted {
+            return Some(format!("Teclado MIDI: «{}» está silenciada", track.name));
+        }
+        None
+    }
+
+    fn announce_computer_keyboard_target(&mut self) {
+        if let Some(problem) = self.keyboard_target_problem() {
+            self.set_status(problem);
+            return;
+        }
+        let name = self
+            .computer_keyboard_target()
+            .and_then(|id| self.history.project().track(id))
+            .map(|track| track.name.clone());
+        if let Some(name) = name {
+            self.set_status(format!("Teclado MIDI → {name}"));
         }
     }
 
@@ -4553,17 +4889,17 @@ impl KlyntoneApp {
         if !self.computer_keyboard.enabled() {
             return;
         }
-        let target = self.target_midi_track();
+        let target = self.computer_keyboard_target();
         if target != self.computer_keyboard_track {
             let commands = self.computer_keyboard.release_all();
             self.send_computer_keyboard_commands(self.computer_keyboard_track, commands);
             self.computer_keyboard_track = target;
+            self.announce_computer_keyboard_target();
         }
-        let accepts_input = !ctx.egui_wants_keyboard_input()
-            && !ctx.input(|input| {
-                input.modifiers.command || input.modifiers.ctrl || input.modifiers.alt
-            });
-        if !accepts_input {
+        // Sólo un campo de texto (o un DragValue en modo edición) puede
+        // tragarse las teclas de nota. Un botón, slider o menú con foco no
+        // debe impedir tocar el instrumento.
+        if ctx.text_edit_focused() {
             let commands = self.computer_keyboard.release_all();
             self.send_computer_keyboard_commands(target, commands);
             return;
@@ -4592,16 +4928,28 @@ impl KlyntoneApp {
         let commands = self.computer_keyboard.set_enabled(enabled);
         let track = self
             .computer_keyboard_track
-            .or_else(|| self.target_midi_track());
+            .or_else(|| self.computer_keyboard_target());
         self.send_computer_keyboard_commands(track, commands);
         if enabled {
-            self.computer_keyboard_track = self.target_midi_track();
-            self.set_status(format!(
-                "Teclado MIDI activado (octava {})",
-                self.computer_keyboard.octave()
-            ));
+            self.computer_keyboard_track = self.computer_keyboard_target();
+            // El piano en pantalla aparece en la pestaña Teclado del dock,
+            // también cuando el piano roll está flotando.
+            self.settings.bottom_dock_tab =
+                bottom_dock_tab_for_keyboard(true, self.settings.bottom_dock_tab);
+            self.settings.save();
+            if let Some(problem) = self.keyboard_target_problem() {
+                self.set_status(problem);
+            } else if self.live_midi_producer.is_none() {
+                self.set_status("Teclado MIDI activado, pero el motor de audio no está disponible");
+            } else {
+                self.set_status(format!(
+                    "Teclado MIDI activado (octava {}). Tocá Z/S/X… o el piano de la pestaña Teclado.",
+                    self.computer_keyboard.octave()
+                ));
+            }
         } else {
             self.computer_keyboard_track = None;
+            self.release_screen_keyboard_note();
             self.set_status("Teclado MIDI desactivado");
         }
     }
@@ -4610,7 +4958,7 @@ impl KlyntoneApp {
         let commands = self.computer_keyboard.shift_octave(delta);
         let track = self
             .computer_keyboard_track
-            .or_else(|| self.target_midi_track());
+            .or_else(|| self.computer_keyboard_target());
         self.send_computer_keyboard_commands(track, commands);
         if self.computer_keyboard.enabled() {
             self.set_status(format!(
@@ -6655,7 +7003,21 @@ impl KlyntoneApp {
                             {
                                 self.shift_computer_keyboard_octave(-1);
                             }
+                            if self.computer_keyboard_target().is_none() {
+                                ui.colored_label(
+                                    theme::ACCENT_WARM,
+                                    RichText::new("sin pista de instrumento").small(),
+                                );
+                            }
                             ui.separator();
+                        } else if ui
+                            .small_button("Teclado MIDI")
+                            .on_hover_text(
+                                "Activar el teclado MIDI de computadora y mostrar el piano",
+                            )
+                            .clicked()
+                        {
+                            self.set_computer_keyboard_enabled(true);
                         }
                         if let Some(error) = &self.master_fx_error {
                             ui.colored_label(
@@ -7087,6 +7449,7 @@ impl eframe::App for KlyntoneApp {
         self.show_windows_bridge_window(&ctx);
         self.show_effect_editor_window(&ctx);
         self.show_automation_editor_window(&ctx);
+        self.show_native_editor_control_bars(&ctx);
         self.show_about_window(&ctx);
         self.show_confirm_new(&ctx);
         self.sample_editor.show(&ctx);
@@ -7361,6 +7724,45 @@ fn live_midi_track(
     target
 }
 
+/// Dock tab after a keyboard state change. Enabling the MIDI keyboard always
+/// reveals the on-screen piano, regardless of the previously selected tab.
+fn bottom_dock_tab_for_keyboard(enabled: bool, current: BottomDockTab) -> BottomDockTab {
+    if enabled {
+        BottomDockTab::Keyboard
+    } else {
+        current
+    }
+}
+
+/// Resolves where the computer keyboard and the on-screen piano play.
+///
+/// Order: armed instrument, selected instrument, first instrument track. This
+/// guarantees the keyboard still sounds when the project has an instrument
+/// track but the user has neither armed nor selected it.
+fn computer_keyboard_target_track(
+    project: &klyntone_core::Project,
+    selected: Option<klyntone_core::TrackId>,
+) -> Option<klyntone_core::TrackId> {
+    let is_instrument = |track: &klyntone_core::Track| matches!(track.kind, TrackKind::Instrument);
+    if let Some(track) = project
+        .tracks
+        .iter()
+        .find(|track| track.armed && is_instrument(track))
+    {
+        return Some(track.id);
+    }
+    if let Some(track) = selected.and_then(|id| project.track(id))
+        && is_instrument(track)
+    {
+        return Some(track.id);
+    }
+    project
+        .tracks
+        .iter()
+        .find(|track| is_instrument(track))
+        .map(|track| track.id)
+}
+
 fn preview_live_message(event: PreviewEvent) -> LiveMidiMessage {
     match event {
         PreviewEvent::NoteOn { pitch, velocity } => LiveMidiMessage::NoteOn {
@@ -7424,6 +7826,35 @@ fn input_label(input: &InputSource) -> String {
     }
 }
 
+/// Snapshot of the editors that must be reopened after an audio restart.
+///
+/// The input is the set of editors open right now, with `true` meaning the
+/// editor was hidden (minimized) by the control bar. The result is sorted by
+/// slot id so the reopen order is stable, and duplicate slots keep the hidden
+/// flag if any occurrence was hidden.
+fn editors_to_reopen(
+    open: impl IntoIterator<Item = (PluginSlotId, bool)>,
+) -> Vec<(PluginSlotId, bool)> {
+    let mut slots: BTreeMap<PluginSlotId, bool> = BTreeMap::new();
+    for (slot_id, hidden) in open {
+        let entry = slots.entry(slot_id).or_insert(false);
+        *entry |= hidden;
+    }
+    slots.into_iter().collect()
+}
+
+/// Drops reopen candidates whose plugin is no longer loaded (`available`
+/// returns false) while preserving the hidden flag of the remaining ones.
+fn reopen_candidates(
+    captured: Vec<(PluginSlotId, bool)>,
+    available: impl Fn(PluginSlotId) -> bool,
+) -> Vec<(PluginSlotId, bool)> {
+    captured
+        .into_iter()
+        .filter(|(slot_id, _)| available(*slot_id))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7439,6 +7870,71 @@ mod tests {
         assert_eq!(live_midi_track(true, false, Some(track)), Some(track));
         assert_eq!(live_midi_track(false, true, Some(track)), Some(track));
         assert_eq!(live_midi_track(false, false, None), None);
+    }
+
+    #[test]
+    fn enabling_the_keyboard_selects_the_keyboard_dock_tab() {
+        // Both the startup path and the menu/shortcut path use this decision.
+        for previous in [
+            BottomDockTab::Video,
+            BottomDockTab::PianoRoll,
+            BottomDockTab::Keyboard,
+        ] {
+            assert_eq!(
+                bottom_dock_tab_for_keyboard(true, previous),
+                BottomDockTab::Keyboard,
+                "enabling the keyboard must reveal the on-screen piano"
+            );
+            assert_eq!(
+                bottom_dock_tab_for_keyboard(false, previous),
+                previous,
+                "disabling the keyboard must not steal the current tab"
+            );
+        }
+    }
+
+    #[test]
+    fn computer_keyboard_routing_falls_back_to_instrument_tracks() {
+        let mut project = Project::new("routing", 48_000);
+        let audio = project.add_track(TrackKind::Audio, "Audio");
+        assert_eq!(computer_keyboard_target_track(&project, None), None);
+
+        let first = project.add_track(TrackKind::Instrument, "Piano");
+        assert_eq!(
+            computer_keyboard_target_track(&project, None),
+            Some(first),
+            "a project with only one instrument must play it without selecting it"
+        );
+        assert_eq!(
+            computer_keyboard_target_track(&project, Some(audio)),
+            Some(first),
+            "an audio selection must fall back to the first instrument"
+        );
+
+        let second = project.add_track(TrackKind::Instrument, "Cuerdas");
+        assert_eq!(
+            computer_keyboard_target_track(&project, Some(second)),
+            Some(second),
+            "the selected instrument is preferred over the first one"
+        );
+
+        if let Some(track) = project.track_mut(first) {
+            track.armed = true;
+        }
+        assert_eq!(
+            computer_keyboard_target_track(&project, Some(second)),
+            Some(first),
+            "the armed instrument wins"
+        );
+        if let Some(track) = project.track_mut(first) {
+            track.armed = false;
+        }
+        let second_audio = project.add_track(TrackKind::Audio, "Audio 2");
+        assert_eq!(
+            computer_keyboard_target_track(&project, Some(second_audio)),
+            Some(first),
+            "a selected non-instrument track falls back to the first instrument"
+        );
     }
 
     #[test]
@@ -7531,5 +8027,44 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn editors_to_reopen_keeps_open_editors_and_hidden_state() {
+        let visible = PluginSlotId::new();
+        let minimized = PluginSlotId::new();
+        let captured = editors_to_reopen([(visible, false), (minimized, true)]);
+        let mut expected = vec![(visible, false), (minimized, true)];
+        expected.sort();
+        assert_eq!(captured, expected);
+        assert!(editors_to_reopen(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn restart_restore_plan_is_captured_before_editors_are_closed() {
+        // `start_audio` cannot be driven without a live egui/X11 context, so
+        // this exercises its pure part: snapshot the open editors, clear the
+        // live map (what `close_native_editors` does), then rebuild the reopen
+        // plan from the snapshot. A non-empty plan is what keeps
+        // `native_editors` from staying empty after the restart.
+        let minimized = PluginSlotId::new();
+        let mut live: HashMap<PluginSlotId, bool> = HashMap::from([(minimized, true)]);
+        let captured = editors_to_reopen(live.iter().map(|(id, hidden)| (*id, *hidden)));
+        live.clear();
+        assert!(live.is_empty());
+        assert_eq!(
+            reopen_candidates(captured, |_| true),
+            vec![(minimized, true)]
+        );
+    }
+
+    #[test]
+    fn reopen_candidates_skip_plugins_that_disappeared_after_restart() {
+        let still_loaded = PluginSlotId::new();
+        let removed = PluginSlotId::new();
+        let captured = editors_to_reopen([(still_loaded, true), (removed, false)]);
+        let candidates = reopen_candidates(captured, |slot_id| slot_id == still_loaded);
+        assert_eq!(candidates, vec![(still_loaded, true)]);
+        assert!(reopen_candidates(vec![(removed, false)], |_| false).is_empty());
     }
 }

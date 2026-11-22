@@ -16,9 +16,14 @@
 //!
 //! The dialog advertises `_NET_WM_ALLOWED_ACTIONS` (including minimize) and
 //! honors both EWMH `_NET_WM_STATE_HIDDEN` and ICCCM `WM_CHANGE_STATE`
-//! requests by unmapping itself.  Reopening the editor from the app restores
-//! the same window instead of opening a second one, so no extra button is
-//! needed for that.
+//! requests by unmapping itself.  It also publishes `_MOTIF_WM_HINTS` asking
+//! the WM to draw decorations, but Hyprland ignores those hints on dialogs.
+//! Each editor therefore owns a small override-redirect X11 title bar
+//! ([`ControlBarWindow`]) with real minimize and close buttons; it tracks the
+//! editor geometry on every poll and is destroyed with it.  The egui bar in
+//! [`crate::editor_control_bar`] remains as a fallback when X11 is not
+//! available.  Reopening the editor from the app restores the same window
+//! instead of opening a second one.
 
 use std::ffi::c_void;
 use std::process::Command;
@@ -30,8 +35,8 @@ use vst3_host::WindowHandle;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, PropMode, StackMode,
-    WindowClass,
+    AtomEnum, ChangeGCAux, ConfigureWindowAux, ConnectionExt, CreateGCAux, CreateWindowAux,
+    EventMask, PropMode, Rectangle, Segment, StackMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
@@ -49,6 +54,46 @@ const NET_WM_STATE_TOGGLE: u32 = 2;
 // ICCCM `WM_CHANGE_STATE` modes.
 const NORMAL_STATE: u32 = 1;
 const ICONIC_STATE: u32 = 3;
+
+// Motif hints (`_MOTIF_WM_HINTS`).
+const MWM_HINTS_DECORATIONS: u32 = 1 << 1;
+const MWM_DECOR_ALL: u32 = 1 << 0;
+
+// Own title bar: a tiny override-redirect X11 window that follows the editor.
+const CONTROL_BAR_WIDTH: u16 = 180;
+const CONTROL_BAR_HEIGHT: u16 = 28;
+const CONTROL_BAR_BG: u32 = 0x001c_2027;
+const CONTROL_BAR_FG: u32 = 0x00e2_e6ec;
+const CONTROL_BAR_SEPARATOR: u32 = 0x003b_424c;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlBarAction {
+    Minimize,
+    Close,
+}
+
+/// Visible label of each title-bar button.
+fn control_bar_label(action: ControlBarAction) -> &'static str {
+    match action {
+        ControlBarAction::Minimize => "-",
+        ControlBarAction::Close => "x",
+    }
+}
+
+/// Maps a pointer x coordinate inside the title bar to its action.
+///
+/// The bar is split in two equal halves: left minimizes, right closes.  Clicks
+/// outside the window are ignored.
+fn control_bar_action_at(x: i16, width: u16) -> Option<ControlBarAction> {
+    if x < 0 || x as u32 >= width as u32 {
+        return None;
+    }
+    if (x as u32) < width as u32 / 2 {
+        Some(ControlBarAction::Minimize)
+    } else {
+        Some(ControlBarAction::Close)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WindowEvent {
@@ -80,6 +125,19 @@ fn allowed_action_names(can_resize: bool) -> &'static [&'static [u8]] {
         b"_NET_WM_ACTION_CLOSE",
     ];
     if can_resize { RESIZABLE } else { BASE }
+}
+
+/// `_MOTIF_WM_HINTS` payload: `flags, functions, decorations, input_mode,
+/// status`.  `MWM_DECOR_ALL` requests a border, title bar and the WM's
+/// minimize/maximize buttons.
+fn motif_wm_hints(decorations: bool) -> [u32; 5] {
+    [
+        MWM_HINTS_DECORATIONS,
+        0,
+        if decorations { MWM_DECOR_ALL } else { 0 },
+        0,
+        0,
+    ]
 }
 
 fn hidden_change(action: u32) -> Option<HiddenChange> {
@@ -363,10 +421,285 @@ impl Vst2EditorWindow {
     }
 }
 
+/// Small X11 title bar drawn by Klyntone for one plugin editor.
+///
+/// Hyprland does not decorate X11 dialogs, so this window provides real
+/// minimize/close buttons above the editor.  It is override-redirect: the WM
+/// never tiles, reparents or decorates it, and `X11ParentWindow` keeps it
+/// stacked above the editor and follows the editor geometry on every poll.
+struct ControlBarWindow {
+    window: u32,
+    gc: u32,
+    font: Option<u32>,
+}
+
+impl ControlBarWindow {
+    fn create(
+        connection: &RustConnection,
+        root: u32,
+        editor: u32,
+        x: i16,
+        y: i16,
+    ) -> Result<Self, String> {
+        let window = connection
+            .generate_id()
+            .map_err(|error| format!("X11 barra id: {error}"))?;
+        connection
+            .create_window(
+                x11rb::COPY_FROM_PARENT as u8,
+                window,
+                root,
+                x,
+                y,
+                CONTROL_BAR_WIDTH,
+                CONTROL_BAR_HEIGHT,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                x11rb::COPY_FROM_PARENT,
+                &CreateWindowAux::new()
+                    .background_pixel(CONTROL_BAR_BG)
+                    .override_redirect(1)
+                    .event_mask(
+                        EventMask::EXPOSURE | EventMask::BUTTON_PRESS | EventMask::STRUCTURE_NOTIFY,
+                    ),
+            )
+            .map_err(|error| format!("X11 barra create: {error}"))?;
+
+        let wm_transient_for = intern(connection, b"WM_TRANSIENT_FOR")?;
+        connection
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                wm_transient_for,
+                AtomEnum::WINDOW,
+                &[editor],
+            )
+            .map_err(|error| format!("X11 barra transient: {error}"))?;
+        let net_wm_type = intern(connection, b"_NET_WM_WINDOW_TYPE")?;
+        let net_wm_type_utility = intern(connection, b"_NET_WM_WINDOW_TYPE_UTILITY")?;
+        connection
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                net_wm_type,
+                AtomEnum::ATOM,
+                &[net_wm_type_utility],
+            )
+            .map_err(|error| format!("X11 barra tipo: {error}"))?;
+        let net_wm_state = intern(connection, b"_NET_WM_STATE")?;
+        let skip_taskbar = intern(connection, b"_NET_WM_STATE_SKIP_TASKBAR")?;
+        let skip_pager = intern(connection, b"_NET_WM_STATE_SKIP_PAGER")?;
+        connection
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                net_wm_state,
+                AtomEnum::ATOM,
+                &[skip_taskbar, skip_pager],
+            )
+            .map_err(|error| format!("X11 barra estado: {error}"))?;
+        connection
+            .change_property8(
+                PropMode::REPLACE,
+                window,
+                AtomEnum::WM_NAME,
+                AtomEnum::STRING,
+                b"Klyntone - controles del editor",
+            )
+            .map_err(|error| format!("X11 barra titulo: {error}"))?;
+
+        let font = connection.generate_id().ok().and_then(|font| {
+            let cookie = connection.open_font(font, b"fixed").ok()?;
+            cookie.check().ok()?;
+            Some(font)
+        });
+        let gc = connection
+            .generate_id()
+            .map_err(|error| format!("X11 barra gc: {error}"))?;
+        let mut gc_aux = CreateGCAux::new()
+            .foreground(CONTROL_BAR_FG)
+            .background(CONTROL_BAR_BG)
+            .line_width(1);
+        if let Some(font) = font {
+            gc_aux = gc_aux.font(font);
+        }
+        connection
+            .create_gc(gc, window, &gc_aux)
+            .map_err(|error| format!("X11 barra gc: {error}"))?;
+
+        let bar = Self { window, gc, font };
+        connection
+            .map_window(window)
+            .map_err(|error| format!("X11 barra map: {error}"))?;
+        bar.paint(connection);
+        connection
+            .flush()
+            .map_err(|error| format!("X11 barra flush: {error}"))?;
+        Ok(bar)
+    }
+
+    /// Repaints the bar background and the "-" / "x" buttons.
+    fn paint(&self, connection: &RustConnection) {
+        let _ = connection.change_gc(self.gc, &ChangeGCAux::new().foreground(CONTROL_BAR_BG));
+        let _ = connection.poly_fill_rectangle(
+            self.window,
+            self.gc,
+            &[Rectangle {
+                x: 0,
+                y: 0,
+                width: CONTROL_BAR_WIDTH,
+                height: CONTROL_BAR_HEIGHT,
+            }],
+        );
+        let half = CONTROL_BAR_WIDTH as i16 / 2;
+        let _ = connection.change_gc(
+            self.gc,
+            &ChangeGCAux::new().foreground(CONTROL_BAR_SEPARATOR),
+        );
+        let _ = connection.poly_fill_rectangle(
+            self.window,
+            self.gc,
+            &[
+                Rectangle {
+                    x: half,
+                    y: 5,
+                    width: 1,
+                    height: CONTROL_BAR_HEIGHT - 10,
+                },
+                Rectangle {
+                    x: 0,
+                    y: CONTROL_BAR_HEIGHT as i16 - 1,
+                    width: CONTROL_BAR_WIDTH,
+                    height: 1,
+                },
+            ],
+        );
+        let _ = connection.change_gc(self.gc, &ChangeGCAux::new().foreground(CONTROL_BAR_FG));
+        if let Some(font) = self.font {
+            let _ = connection.change_gc(self.gc, &ChangeGCAux::new().font(font));
+            let quarter = half / 2;
+            let _ = connection.image_text8(
+                self.window,
+                self.gc,
+                quarter - 2,
+                18,
+                control_bar_label(ControlBarAction::Minimize).as_bytes(),
+            );
+            let _ = connection.image_text8(
+                self.window,
+                self.gc,
+                half + quarter - 2,
+                18,
+                control_bar_label(ControlBarAction::Close).as_bytes(),
+            );
+        } else {
+            // Sin fuente del servidor X: dibujar los mismos botones con líneas.
+            let quarter = half / 2;
+            let _ = connection.poly_fill_rectangle(
+                self.window,
+                self.gc,
+                &[Rectangle {
+                    x: quarter - 6,
+                    y: 14,
+                    width: 12,
+                    height: 2,
+                }],
+            );
+            let center = half + quarter;
+            let _ = connection.poly_segment(
+                self.window,
+                self.gc,
+                &[
+                    Segment {
+                        x1: center - 5,
+                        y1: 10,
+                        x2: center + 5,
+                        y2: 20,
+                    },
+                    Segment {
+                        x1: center - 5,
+                        y1: 20,
+                        x2: center + 5,
+                        y2: 10,
+                    },
+                ],
+            );
+        }
+        let _ = connection.flush();
+    }
+
+    /// Places the bar right above the editor and keeps it stacked on top.
+    fn update_geometry(
+        &self,
+        connection: &RustConnection,
+        root: u32,
+        editor: u32,
+        screen_width: u16,
+        screen_height: u16,
+    ) {
+        let Ok(geometry) = connection.get_geometry(editor) else {
+            return;
+        };
+        let Ok(geometry) = geometry.reply() else {
+            return;
+        };
+        if geometry.width == 0 || geometry.height == 0 {
+            return;
+        }
+        let Ok(position) = connection.translate_coordinates(editor, root, 0, 0) else {
+            return;
+        };
+        let Ok(position) = position.reply() else {
+            return;
+        };
+        let x = (position.dst_x as i32)
+            .clamp(0, (screen_width as i32 - CONTROL_BAR_WIDTH as i32).max(0));
+        let y = (position.dst_y as i32 - CONTROL_BAR_HEIGHT as i32)
+            .clamp(0, (screen_height as i32 - CONTROL_BAR_HEIGHT as i32).max(0));
+        let _ = connection.configure_window(
+            self.window,
+            &ConfigureWindowAux::new()
+                .x(x)
+                .y(y)
+                .width(CONTROL_BAR_WIDTH as u32)
+                .height(CONTROL_BAR_HEIGHT as u32)
+                .stack_mode(StackMode::ABOVE),
+        );
+        let _ = connection.flush();
+    }
+
+    fn show(&self, connection: &RustConnection) {
+        let _ = connection.map_window(self.window);
+        let _ = connection.configure_window(
+            self.window,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        );
+        let _ = connection.flush();
+    }
+
+    fn hide(&self, connection: &RustConnection) {
+        let _ = connection.unmap_window(self.window);
+        let _ = connection.flush();
+    }
+
+    fn destroy(&self, connection: &RustConnection) {
+        let _ = connection.free_gc(self.gc);
+        if let Some(font) = self.font {
+            let _ = connection.close_font(font);
+        }
+        let _ = connection.destroy_window(self.window);
+        let _ = connection.flush();
+    }
+}
+
 /// X11 top-level parent window for a plugin editor.
 struct X11ParentWindow {
     connection: RustConnection,
     window: u32,
+    root: u32,
+    screen_width: u16,
+    screen_height: u16,
+    control_bar: Option<ControlBarWindow>,
     wm_delete: u32,
     net_wm_state: u32,
     hidden_atom: u32,
@@ -510,6 +843,16 @@ impl X11ParentWindow {
                 title.as_bytes(),
             )
             .map_err(|error| format!("X11 title: {error}"))?;
+        let motif_hints = intern(&connection, b"_MOTIF_WM_HINTS")?;
+        connection
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                motif_hints,
+                motif_hints,
+                &motif_wm_hints(true),
+            )
+            .map_err(|error| format!("X11 motif hints: {error}"))?;
         connection
             .map_window(window)
             .map_err(|error| format!("X11 map: {error}"))?;
@@ -521,9 +864,28 @@ impl X11ParentWindow {
             request_hyprland_floating(title.to_string());
         }
 
+        let bar_x = x.clamp(
+            0,
+            (screen.width_in_pixels as i16 - CONTROL_BAR_WIDTH as i16).max(0),
+        );
+        let bar_y = (y as i32 - CONTROL_BAR_HEIGHT as i32).max(0) as i16;
+        let control_bar =
+            match ControlBarWindow::create(&connection, screen.root, window, bar_x, bar_y) {
+                Ok(bar) => Some(bar),
+                Err(error) => {
+                    // The editor works without the bar; the egui fallback remains.
+                    tracing::warn!(%error, "no se pudo crear la barra del editor");
+                    None
+                }
+            };
+
         Ok(Self {
             connection,
             window,
+            root: screen.root,
+            screen_width: screen.width_in_pixels,
+            screen_height: screen.height_in_pixels,
+            control_bar,
             wm_delete,
             net_wm_state,
             hidden_atom,
@@ -547,10 +909,40 @@ impl X11ParentWindow {
         let _ = self.connection.flush();
     }
 
+    fn update_control_bar(&self) {
+        if let Some(bar) = &self.control_bar {
+            bar.update_geometry(
+                &self.connection,
+                self.root,
+                self.window,
+                self.screen_width,
+                self.screen_height,
+            );
+        }
+    }
+
     fn poll_events(&mut self) -> WindowEvent {
+        // Follow the editor even when the WM moves it without forwarding a
+        // ConfigureNotify we act on.
+        self.update_control_bar();
+        let bar_window = self.control_bar.as_ref().map(|bar| bar.window);
         let mut target_hidden = self.hidden;
         while let Ok(Some(event)) = self.connection.poll_for_event() {
             match event {
+                Event::Expose(expose) if Some(expose.window) == bar_window && expose.count == 0 => {
+                    if let Some(bar) = &self.control_bar {
+                        bar.paint(&self.connection);
+                    }
+                }
+                Event::ButtonPress(press)
+                    if Some(press.event) == bar_window && press.detail == 1 =>
+                {
+                    match control_bar_action_at(press.event_x, CONTROL_BAR_WIDTH) {
+                        Some(ControlBarAction::Minimize) => return WindowEvent::Hide,
+                        Some(ControlBarAction::Close) => return WindowEvent::Close,
+                        None => {}
+                    }
+                }
                 Event::ClientMessage(message) => {
                     let data = message.data.as_data32();
                     if data[0] == self.wm_delete {
@@ -578,6 +970,7 @@ impl X11ParentWindow {
                 _ => {}
             }
         }
+        self.update_control_bar();
         if target_hidden == self.hidden {
             WindowEvent::None
         } else if target_hidden {
@@ -607,6 +1000,9 @@ impl X11ParentWindow {
         }
         self.hidden = true;
         self.set_hidden_state_property(true);
+        if let Some(bar) = &self.control_bar {
+            bar.hide(&self.connection);
+        }
         let _ = self.connection.unmap_window(self.window);
         let _ = self.connection.flush();
     }
@@ -616,15 +1012,22 @@ impl X11ParentWindow {
             self.hidden = false;
             self.set_hidden_state_property(false);
         }
+        self.update_control_bar();
         let _ = self.connection.map_window(self.window);
         let _ = self.connection.configure_window(
             self.window,
             &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
         );
+        if let Some(bar) = &self.control_bar {
+            bar.show(&self.connection);
+        }
         let _ = self.connection.flush();
     }
 
     fn destroy(&self) {
+        if let Some(bar) = &self.control_bar {
+            bar.destroy(&self.connection);
+        }
         let _ = self.connection.destroy_window(self.window);
         let _ = self.connection.flush();
     }
@@ -715,6 +1118,43 @@ mod tests {
             Some(HiddenChange::Show)
         );
         assert_eq!(hidden_change_for_wm_state(0), None);
+    }
+
+    #[test]
+    fn control_bar_buttons_have_labels_and_half_width_actions() {
+        assert_eq!(control_bar_label(ControlBarAction::Minimize), "-");
+        assert_eq!(control_bar_label(ControlBarAction::Close), "x");
+
+        let width = CONTROL_BAR_WIDTH;
+        assert_eq!(
+            control_bar_action_at(0, width),
+            Some(ControlBarAction::Minimize)
+        );
+        assert_eq!(
+            control_bar_action_at(width as i16 / 2 - 1, width),
+            Some(ControlBarAction::Minimize)
+        );
+        // The right half closes, exactly like the WM close button.
+        assert_eq!(
+            control_bar_action_at(width as i16 / 2, width),
+            Some(ControlBarAction::Close)
+        );
+        assert_eq!(
+            control_bar_action_at(width as i16 - 1, width),
+            Some(ControlBarAction::Close)
+        );
+        assert_eq!(control_bar_action_at(-1, width), None);
+        assert_eq!(control_bar_action_at(width as i16, width), None);
+    }
+
+    #[test]
+    fn motif_hints_request_decorations() {
+        let hints = motif_wm_hints(true);
+        assert_eq!(hints.len(), 5);
+        assert_eq!(hints[0], MWM_HINTS_DECORATIONS);
+        assert_eq!(hints[2], MWM_DECOR_ALL);
+        assert_ne!(hints[2] & MWM_DECOR_ALL, 0);
+        assert_eq!(motif_wm_hints(false)[2], 0);
     }
 
     #[test]

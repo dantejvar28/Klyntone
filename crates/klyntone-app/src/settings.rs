@@ -17,6 +17,7 @@ pub enum BottomDockTab {
     #[default]
     Video,
     PianoRoll,
+    Keyboard,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
