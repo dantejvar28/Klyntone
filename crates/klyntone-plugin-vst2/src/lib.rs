@@ -57,6 +57,12 @@ pub struct Vst2Info {
     pub product: String,
     /// Number of automatable parameters.
     pub num_params: i32,
+    /// Number of programs reported by `AEffect::numPrograms`.
+    ///
+    /// Instruments with a single program (for example ZynAddSubFX) must not
+    /// receive an initial program change: program 0 is an empty part that
+    /// replaces the instrument restored from the project state.
+    pub num_programs: i32,
     /// Number of audio input channels.
     pub num_inputs: i32,
     /// Number of audio output channels.
@@ -180,6 +186,7 @@ impl Vst2Plugin {
                 vendor: String::new(),
                 product: String::new(),
                 num_params: 0,
+                num_programs: 0,
                 num_inputs: 0,
                 num_outputs: 0,
                 flags: 0,
@@ -204,6 +211,7 @@ impl Vst2Plugin {
             vendor = %plugin.info.vendor,
             product = %plugin.info.product,
             params = plugin.info.num_params,
+            programs = plugin.info.num_programs,
             inputs = plugin.info.num_inputs,
             outputs = plugin.info.num_outputs,
             instrument = plugin.info.is_instrument,
@@ -822,10 +830,11 @@ impl Vst2Plugin {
     }
 
     fn read_info(&self) -> Result<Vst2Info, Vst2Error> {
-        let (num_params, num_inputs, num_outputs, flags, initial_delay) = unsafe {
+        let (num_params, num_programs, num_inputs, num_outputs, flags, initial_delay) = unsafe {
             let effect = &*self.effect;
             (
                 effect.num_params,
+                effect.num_programs,
                 effect.num_inputs,
                 effect.num_outputs,
                 effect.flags,
@@ -833,9 +842,9 @@ impl Vst2Plugin {
             )
         };
 
-        if num_params < 0 || num_inputs < 0 || num_outputs < 0 {
+        if num_params < 0 || num_programs < 0 || num_inputs < 0 || num_outputs < 0 {
             return Err(Vst2Error::InvalidEffect(format!(
-                "negative counts: params={num_params}, inputs={num_inputs}, outputs={num_outputs}"
+                "negative counts: params={num_params}, programs={num_programs}, inputs={num_inputs}, outputs={num_outputs}"
             )));
         }
 
@@ -856,6 +865,7 @@ impl Vst2Plugin {
             vendor: self.read_plugin_string(effect_opcodes::GET_VENDOR_STRING, 0),
             product: self.read_plugin_string(effect_opcodes::GET_PRODUCT_STRING, 0),
             num_params,
+            num_programs,
             num_inputs,
             num_outputs,
             flags,

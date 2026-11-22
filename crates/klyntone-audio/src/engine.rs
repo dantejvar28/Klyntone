@@ -666,6 +666,14 @@ impl CallbackState {
         } else {
             None
         };
+        // While stopped the timeline is frozen, but instrument tracks still need
+        // the mix settings (mute, gain, pan) to render live MIDI.  `process_live`
+        // deliberately ignores clips, so the snapshot only feeds the live path.
+        let live_snapshot = if !playing && self.project_processor.is_some() {
+            Some(self.shared.snapshot.load())
+        } else {
+            None
+        };
 
         let frames = data.len() / channels;
         let mut peak_left = 0.0_f32;
@@ -700,7 +708,21 @@ impl CallbackState {
                         );
                     }
                 }
-                None => scratch.fill(0.0),
+                None => {
+                    // Transport stopped: render live instrument input (piano
+                    // roll preview, external MIDI keyboard) without clips and
+                    // without moving the playhead.  The buffer starts zeroed so
+                    // a processor that writes nothing leaves silence.
+                    scratch.fill(0.0);
+                    if let (Some(project_processor), Some(live_snapshot)) =
+                        (self.project_processor.as_mut(), live_snapshot.as_ref())
+                        && project_processor
+                            .process_live(live_snapshot, position, scratch, block)
+                            .is_err()
+                    {
+                        self.shared.processor_error.store(true, Ordering::Relaxed);
+                    }
+                }
             }
 
             if snapshot.is_some()
@@ -1053,6 +1075,7 @@ fn collect_device_names(devices: impl Iterator<Item = cpal::Device>) -> Vec<Stri
 mod tests {
     use super::*;
     use crate::mix::{ClipMix, TrackMix};
+    use std::sync::atomic::AtomicUsize;
 
     fn test_handle() -> (EngineHandle, Consumer<QueuedCommand>) {
         let shared = Arc::new(SharedState::new(48_000));
@@ -1246,6 +1269,135 @@ mod tests {
         state.process(&mut data);
         assert!(data.iter().all(|sample| *sample == 0.0));
         assert_eq!(shared.playhead.load(Ordering::Acquire), 0);
+    }
+
+    /// Fake project processor used to check which entry point the callback uses.
+    struct LiveTestProcessor {
+        clip_calls: Arc<AtomicUsize>,
+        live_calls: Arc<AtomicUsize>,
+        sample: f32,
+    }
+
+    impl ProjectProcessor for LiveTestProcessor {
+        fn process(
+            &mut self,
+            _snapshot: &MixSnapshot,
+            _playhead: i64,
+            out: &mut [f32],
+            frames: usize,
+        ) -> Result<(), String> {
+            self.clip_calls.fetch_add(1, Ordering::Relaxed);
+            out[..frames * 2].fill(self.sample);
+            Ok(())
+        }
+
+        fn process_live(
+            &mut self,
+            _snapshot: &MixSnapshot,
+            _playhead: i64,
+            out: &mut [f32],
+            frames: usize,
+        ) -> Result<(), String> {
+            self.live_calls.fetch_add(1, Ordering::Relaxed);
+            out[..frames * 2].fill(self.sample);
+            Ok(())
+        }
+    }
+
+    fn live_test_processor(
+        sample: f32,
+    ) -> (
+        Box<dyn ProjectProcessor>,
+        Arc<AtomicUsize>,
+        Arc<AtomicUsize>,
+    ) {
+        let clip_calls = Arc::new(AtomicUsize::new(0));
+        let live_calls = Arc::new(AtomicUsize::new(0));
+        let processor = LiveTestProcessor {
+            clip_calls: Arc::clone(&clip_calls),
+            live_calls: Arc::clone(&live_calls),
+            sample,
+        };
+        (Box::new(processor), clip_calls, live_calls)
+    }
+
+    fn empty_snapshot() -> Arc<MixSnapshot> {
+        Arc::new(MixSnapshot {
+            sample_rate: 48_000,
+            master_gain_db: 0.0,
+            tracks: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn callback_stopped_renders_project_processor_live_path() {
+        let shared = Arc::new(SharedState::new(48_000));
+        let (_producer, consumer) = RingBuffer::new(8);
+        shared.snapshot.store(empty_snapshot());
+        let (processor, clip_calls, live_calls) = live_test_processor(0.25);
+
+        let mut state = CallbackState::new_with_processors(
+            shared.clone(),
+            consumer,
+            2,
+            48_000,
+            None,
+            None,
+            Some(processor),
+        );
+        let mut data = [0.0_f32; 8];
+        state.process(&mut data);
+
+        // The live path wrote its samples through the master stage untouched.
+        assert!(data.iter().all(|sample| (*sample - 0.25).abs() < 1e-6));
+        assert_eq!(live_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(clip_calls.load(Ordering::Relaxed), 0);
+        // Stopped: the playhead must not move.
+        assert_eq!(shared.playhead.load(Ordering::Acquire), 0);
+        assert!(!shared.playing.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn callback_stopped_without_project_processor_stays_silent() {
+        let shared = Arc::new(SharedState::new(48_000));
+        let (_producer, consumer) = RingBuffer::new(8);
+        let mut state = CallbackState::new(shared.clone(), consumer, 2, 48_000);
+        let mut data = [0.5_f32; 8];
+        state.process(&mut data);
+        assert!(data.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[test]
+    fn callback_playing_uses_project_processor_without_live_path() {
+        let shared = Arc::new(SharedState::new(48_000));
+        let (mut producer, consumer) = RingBuffer::new(8);
+        producer
+            .push(QueuedCommand {
+                sequence: 1,
+                command: AudioCommand::Play,
+            })
+            .unwrap();
+        shared.command_sequence.store(1, Ordering::Release);
+        shared.playing.store(true, Ordering::Release);
+        shared.snapshot.store(empty_snapshot());
+        let (processor, clip_calls, live_calls) = live_test_processor(0.25);
+
+        let mut state = CallbackState::new_with_processors(
+            shared.clone(),
+            consumer,
+            2,
+            48_000,
+            None,
+            None,
+            Some(processor),
+        );
+        let mut data = [0.0_f32; 8];
+        state.process(&mut data);
+
+        assert!(data.iter().all(|sample| (*sample - 0.25).abs() < 1e-6));
+        assert_eq!(clip_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(live_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(shared.playhead.load(Ordering::Acquire), 4);
     }
 
     #[test]

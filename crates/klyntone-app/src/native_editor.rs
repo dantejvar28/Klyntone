@@ -5,6 +5,20 @@
 //! tiling compositors keep it floating.  VST3 editors use the shared instance
 //! from [`crate::plugin_instances`], so the GUI and the audio callback talk to
 //! the same plugin state.
+//!
+//! VST2 editors that need Wine (yabridge) open through
+//! [`NativeEditor::open_vst2_async`], which runs `effEditOpen` on a worker
+//! thread; `effEditIdle` is serviced with `try_lock` so the UI never waits for
+//! the audio thread.  `effEditOpen` still holds the plugin mutex for
+//! 200-300 ms, but the audio callback does not wait for it: it uses `try_lock`
+//! and masks the missed blocks by repeating the previous block with a short
+//! fade (see `project_processor::LockFallback`).
+//!
+//! The dialog advertises `_NET_WM_ALLOWED_ACTIONS` (including minimize) and
+//! honors both EWMH `_NET_WM_STATE_HIDDEN` and ICCCM `WM_CHANGE_STATE`
+//! requests by unmapping itself.  Reopening the editor from the app restores
+//! the same window instead of opening a second one, so no extra button is
+//! needed for that.
 
 use std::ffi::c_void;
 use std::process::Command;
@@ -16,7 +30,8 @@ use vst3_host::WindowHandle;
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xproto::{
-    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, PropMode, WindowClass,
+    AtomEnum, ConfigureWindowAux, ConnectionExt, CreateWindowAux, EventMask, PropMode, StackMode,
+    WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
@@ -25,6 +40,72 @@ use crate::plugin_instances::{SharedPlugin, SharedVst2, SharedVst3};
 
 const EDITOR_IDLE_INTERVAL: Duration = Duration::from_millis(30);
 const HYPRLAND_CLASS: &str = "klyntone-plugin-editor";
+
+// EWMH `_NET_WM_STATE` actions.
+const NET_WM_STATE_REMOVE: u32 = 0;
+const NET_WM_STATE_ADD: u32 = 1;
+const NET_WM_STATE_TOGGLE: u32 = 2;
+
+// ICCCM `WM_CHANGE_STATE` modes.
+const NORMAL_STATE: u32 = 1;
+const ICONIC_STATE: u32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowEvent {
+    None,
+    Close,
+    Hide,
+    Show,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HiddenChange {
+    Hide,
+    Show,
+    Toggle,
+}
+
+/// Actions published through `_NET_WM_ALLOWED_ACTIONS`; both editor window
+/// kinds accept resizes from the plugin.
+fn allowed_action_names(can_resize: bool) -> &'static [&'static [u8]] {
+    const BASE: &[&[u8]] = &[
+        b"_NET_WM_ACTION_MOVE",
+        b"_NET_WM_ACTION_MINIMIZE",
+        b"_NET_WM_ACTION_CLOSE",
+    ];
+    const RESIZABLE: &[&[u8]] = &[
+        b"_NET_WM_ACTION_MOVE",
+        b"_NET_WM_ACTION_RESIZE",
+        b"_NET_WM_ACTION_MINIMIZE",
+        b"_NET_WM_ACTION_CLOSE",
+    ];
+    if can_resize { RESIZABLE } else { BASE }
+}
+
+fn hidden_change(action: u32) -> Option<HiddenChange> {
+    match action {
+        NET_WM_STATE_REMOVE => Some(HiddenChange::Show),
+        NET_WM_STATE_ADD => Some(HiddenChange::Hide),
+        NET_WM_STATE_TOGGLE => Some(HiddenChange::Toggle),
+        _ => None,
+    }
+}
+
+fn hidden_change_for_wm_state(state: u32) -> Option<HiddenChange> {
+    match state {
+        NORMAL_STATE => Some(HiddenChange::Show),
+        ICONIC_STATE => Some(HiddenChange::Hide),
+        _ => None,
+    }
+}
+
+fn hidden_after(current_hidden: bool, change: HiddenChange) -> bool {
+    match change {
+        HiddenChange::Hide => true,
+        HiddenChange::Show => false,
+        HiddenChange::Toggle => !current_hidden,
+    }
+}
 
 pub struct NativeEditor {
     kind: EditorKind,
@@ -93,9 +174,14 @@ impl NativeEditor {
     }
 
     pub fn poll(&mut self) {
-        match &mut self.kind {
+        let event = match &mut self.kind {
             EditorKind::Vst3(window) => window.poll(),
             EditorKind::Vst2(window) => window.poll(),
+        };
+        match event {
+            WindowEvent::Hide => self.hide(),
+            WindowEvent::Show => self.show(),
+            WindowEvent::None | WindowEvent::Close => {}
         }
     }
 
@@ -103,6 +189,28 @@ impl NativeEditor {
         match &self.kind {
             EditorKind::Vst3(window) => !window.close_requested,
             EditorKind::Vst2(window) => !window.close_requested,
+        }
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        match &self.kind {
+            EditorKind::Vst3(window) => window.x11.hidden,
+            EditorKind::Vst2(window) => window.x11.hidden,
+        }
+    }
+
+    /// Restores (maps and raises) an editor minimized from the WM.
+    pub fn show(&mut self) {
+        match &mut self.kind {
+            EditorKind::Vst3(window) => window.x11.show(),
+            EditorKind::Vst2(window) => window.x11.show(),
+        }
+    }
+
+    pub fn hide(&mut self) {
+        match &mut self.kind {
+            EditorKind::Vst3(window) => window.x11.hide(),
+            EditorKind::Vst2(window) => window.x11.hide(),
         }
     }
 
@@ -160,13 +268,14 @@ impl Vst3EditorWindow {
         })
     }
 
-    fn poll(&mut self) {
-        if self.x11.poll_close() {
+    fn poll(&mut self) -> WindowEvent {
+        let event = self.x11.poll_events();
+        if event == WindowEvent::Close {
             self.close_requested = true;
-            return;
+            return WindowEvent::None;
         }
         let Ok(mut plugin) = self.shared.plugin.try_lock() else {
-            return;
+            return event;
         };
         // VSTGUI editors (and other IRunLoop users) only paint and process
         // events when the host services their timers/fds.
@@ -175,6 +284,7 @@ impl Vst3EditorWindow {
             drop(plugin);
             self.x11.resize(width, height);
         }
+        event
     }
 
     fn close(&mut self) {
@@ -223,19 +333,28 @@ impl Vst2EditorWindow {
         })
     }
 
-    fn poll(&mut self) {
-        if self.x11.poll_close() {
+    fn poll(&mut self) -> WindowEvent {
+        let event = self.x11.poll_events();
+        if event == WindowEvent::Close {
             self.close_requested = true;
-            return;
+            return WindowEvent::None;
         }
-        if self.last_idle.elapsed() >= EDITOR_IDLE_INTERVAL {
-            self.last_idle = Instant::now();
-            let mut plugin = self.shared.lock();
-            if let Err(error) = plugin.editor_idle() {
-                tracing::debug!(%error, "VST2 editor idle failed");
-                self.close_requested = true;
-            }
+        if self.last_idle.elapsed() < EDITOR_IDLE_INTERVAL {
+            return event;
         }
+        // Never wait for the audio thread: if the plugin is busy rendering a
+        // block, skip this tick and retry on the next poll.  Leaving
+        // `last_idle` untouched keeps the editor idle as soon as the callback
+        // releases the lock, instead of delaying it by a whole interval.
+        let Some(mut plugin) = self.shared.try_lock() else {
+            return event;
+        };
+        self.last_idle = Instant::now();
+        if let Err(error) = plugin.editor_idle() {
+            tracing::debug!(%error, "VST2 editor idle failed");
+            self.close_requested = true;
+        }
+        event
     }
 
     fn close(&mut self) {
@@ -249,6 +368,12 @@ struct X11ParentWindow {
     connection: RustConnection,
     window: u32,
     wm_delete: u32,
+    net_wm_state: u32,
+    hidden_atom: u32,
+    wm_change_state: u32,
+    skip_taskbar: u32,
+    skip_pager: u32,
+    hidden: bool,
 }
 
 impl X11ParentWindow {
@@ -304,8 +429,11 @@ impl X11ParentWindow {
         let net_wm_type = intern(&connection, b"_NET_WM_WINDOW_TYPE")?;
         let net_wm_type_dialog = intern(&connection, b"_NET_WM_WINDOW_TYPE_DIALOG")?;
         let net_wm_state = intern(&connection, b"_NET_WM_STATE")?;
+        let hidden_atom = intern(&connection, b"_NET_WM_STATE_HIDDEN")?;
         let skip_taskbar = intern(&connection, b"_NET_WM_STATE_SKIP_TASKBAR")?;
         let skip_pager = intern(&connection, b"_NET_WM_STATE_SKIP_PAGER")?;
+        let net_wm_allowed_actions = intern(&connection, b"_NET_WM_ALLOWED_ACTIONS")?;
+        let wm_change_state = intern(&connection, b"WM_CHANGE_STATE")?;
 
         connection
             .change_property32(
@@ -334,6 +462,19 @@ impl X11ParentWindow {
                 &[skip_taskbar, skip_pager],
             )
             .map_err(|error| format!("X11 window state: {error}"))?;
+        let allowed_actions = allowed_action_names(true)
+            .iter()
+            .map(|name| intern(&connection, name))
+            .collect::<Result<Vec<_>, _>>()?;
+        connection
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                net_wm_allowed_actions,
+                AtomEnum::ATOM,
+                &allowed_actions,
+            )
+            .map_err(|error| format!("X11 allowed actions: {error}"))?;
         if let Some(parent) = parent_x11 {
             let wm_transient_for = intern(&connection, b"WM_TRANSIENT_FOR")?;
             connection
@@ -384,6 +525,12 @@ impl X11ParentWindow {
             connection,
             window,
             wm_delete,
+            net_wm_state,
+            hidden_atom,
+            wm_change_state,
+            skip_taskbar,
+            skip_pager,
+            hidden: false,
         })
     }
 
@@ -400,15 +547,81 @@ impl X11ParentWindow {
         let _ = self.connection.flush();
     }
 
-    fn poll_close(&self) -> bool {
+    fn poll_events(&mut self) -> WindowEvent {
+        let mut target_hidden = self.hidden;
         while let Ok(Some(event)) = self.connection.poll_for_event() {
-            if let Event::ClientMessage(message) = event
-                && message.data.as_data32()[0] == self.wm_delete
-            {
-                return true;
+            match event {
+                Event::ClientMessage(message) => {
+                    let data = message.data.as_data32();
+                    if data[0] == self.wm_delete {
+                        return WindowEvent::Close;
+                    }
+                    if message.type_ == self.net_wm_state {
+                        let targets_hidden =
+                            data[1] == self.hidden_atom || data[2] == self.hidden_atom;
+                        if targets_hidden && let Some(change) = hidden_change(data[0]) {
+                            target_hidden = hidden_after(target_hidden, change);
+                        }
+                    } else if message.type_ == self.wm_change_state
+                        && let Some(change) = hidden_change_for_wm_state(data[0])
+                    {
+                        target_hidden = hidden_after(target_hidden, change);
+                    }
+                }
+                Event::MapNotify(notify) if notify.window == self.window => {
+                    target_hidden = false;
+                }
+                // Covers WMs that iconify by unmapping without a ClientMessage.
+                Event::UnmapNotify(notify) if notify.window == self.window => {
+                    target_hidden = true;
+                }
+                _ => {}
             }
         }
-        false
+        if target_hidden == self.hidden {
+            WindowEvent::None
+        } else if target_hidden {
+            WindowEvent::Hide
+        } else {
+            WindowEvent::Show
+        }
+    }
+
+    fn set_hidden_state_property(&self, hidden: bool) {
+        let mut states = vec![self.skip_taskbar, self.skip_pager];
+        if hidden {
+            states.push(self.hidden_atom);
+        }
+        let _ = self.connection.change_property32(
+            PropMode::REPLACE,
+            self.window,
+            self.net_wm_state,
+            AtomEnum::ATOM,
+            &states,
+        );
+    }
+
+    fn hide(&mut self) {
+        if self.hidden {
+            return;
+        }
+        self.hidden = true;
+        self.set_hidden_state_property(true);
+        let _ = self.connection.unmap_window(self.window);
+        let _ = self.connection.flush();
+    }
+
+    fn show(&mut self) {
+        if self.hidden {
+            self.hidden = false;
+            self.set_hidden_state_property(false);
+        }
+        let _ = self.connection.map_window(self.window);
+        let _ = self.connection.configure_window(
+            self.window,
+            &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE),
+        );
+        let _ = self.connection.flush();
     }
 
     fn destroy(&self) {
@@ -460,4 +673,57 @@ fn request_hyprland_floating(title: String) {
             std::thread::sleep(Duration::from_millis(80));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_actions_include_minimize_and_close() {
+        for can_resize in [false, true] {
+            let actions = allowed_action_names(can_resize);
+            assert!(actions.contains(&b"_NET_WM_ACTION_MINIMIZE".as_slice()));
+            assert!(actions.contains(&b"_NET_WM_ACTION_CLOSE".as_slice()));
+            assert!(actions.contains(&b"_NET_WM_ACTION_MOVE".as_slice()));
+            assert_eq!(
+                actions.contains(&b"_NET_WM_ACTION_RESIZE".as_slice()),
+                can_resize
+            );
+        }
+    }
+
+    #[test]
+    fn ewmh_state_action_maps_to_hidden_change() {
+        assert_eq!(hidden_change(NET_WM_STATE_REMOVE), Some(HiddenChange::Show));
+        assert_eq!(hidden_change(NET_WM_STATE_ADD), Some(HiddenChange::Hide));
+        assert_eq!(
+            hidden_change(NET_WM_STATE_TOGGLE),
+            Some(HiddenChange::Toggle)
+        );
+        assert_eq!(hidden_change(99), None);
+    }
+
+    #[test]
+    fn icccm_change_state_maps_to_hidden_change() {
+        assert_eq!(
+            hidden_change_for_wm_state(ICONIC_STATE),
+            Some(HiddenChange::Hide)
+        );
+        assert_eq!(
+            hidden_change_for_wm_state(NORMAL_STATE),
+            Some(HiddenChange::Show)
+        );
+        assert_eq!(hidden_change_for_wm_state(0), None);
+    }
+
+    #[test]
+    fn hidden_transition_is_idempotent() {
+        assert!(hidden_after(false, HiddenChange::Hide));
+        assert!(hidden_after(true, HiddenChange::Hide));
+        assert!(!hidden_after(true, HiddenChange::Show));
+        assert!(!hidden_after(false, HiddenChange::Show));
+        assert!(hidden_after(false, HiddenChange::Toggle));
+        assert!(!hidden_after(true, HiddenChange::Toggle));
+    }
 }

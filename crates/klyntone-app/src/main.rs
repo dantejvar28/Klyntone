@@ -1,6 +1,7 @@
 mod app;
 mod automation_editor;
 mod catalog;
+mod computer_keyboard;
 mod master_fx;
 mod midi_input;
 mod native_editor;

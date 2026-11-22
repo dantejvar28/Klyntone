@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwap;
 use arrayvec::ArrayVec;
@@ -103,6 +104,27 @@ pub fn automation_store(lanes: Vec<AutomationLane>) -> AutomationStore {
     Arc::new(ArcSwap::from_pointee(lanes))
 }
 
+/// MIDI clips shared between the UI and the audio callback.
+///
+/// Note edits publish a new immutable map with [`ArcSwap::store`]; the processor
+/// reads it once per block, so editing MIDI never rebuilds the audio graph.
+pub type MidiClipStore = Arc<ArcSwap<HashMap<TrackId, Vec<MidiClip>>>>;
+
+/// Immutable MIDI clip snapshot for every track.
+pub fn midi_clips_by_track(project: &Project) -> HashMap<TrackId, Vec<MidiClip>> {
+    project
+        .tracks
+        .iter()
+        .filter(|track| !track.midi_clips.is_empty())
+        .map(|track| (track.id, track.midi_clips.clone()))
+        .collect()
+}
+
+/// Creates a store seeded with the project's MIDI clips.
+pub fn midi_clip_store(project: &Project) -> MidiClipStore {
+    Arc::new(ArcSwap::from_pointee(midi_clips_by_track(project)))
+}
+
 /// One analysis update emitted by the audio thread for analyzer inserts.
 #[derive(Clone, Copy)]
 pub struct AnalysisFrame {
@@ -176,7 +198,6 @@ struct TrackLayout {
     id: TrackId,
     kind: TrackKind,
     output: Option<usize>,
-    midi_clips: Vec<MidiClip>,
     instrument: Option<InstrumentProcessor>,
     instrument_slot: Option<PluginSlotId>,
     instrument_latency: usize,
@@ -426,6 +447,149 @@ impl InstrumentProcessor {
     }
 }
 
+/// Decides whether a VST2 instrument gets the initial `0xC0 0` event.
+///
+/// Instruments with a restored state already contain the project preset, and
+/// single-program instruments (ZynAddSubFX) treat program 0 as an empty part
+/// that would replace it. Multi-program instruments without restored state
+/// (Zebralette is the original reason for this workaround) still receive it.
+fn should_send_initial_vst2_program_change(state_restored: bool, num_programs: i32) -> bool {
+    !state_restored && num_programs > 1
+}
+
+/// Frames of crossfade at the seam when the previous block is repeated.
+///
+/// Repeating a block jumps back in time; blending the first samples into the
+/// last rendered frame avoids a step discontinuity at the block boundary.
+const LOCK_SEAM_FRAMES: usize = 48;
+
+/// How often a run of fallback blocks is reported at debug level.
+const LOCK_MISS_LOG_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Advances a linear gain ramp by one frame towards `target`.
+///
+/// Kept as a free function so the fade behaviour can be tested without a
+/// plugin or an audio device.
+fn advance_gain(gain: f32, target: f32, step: f32) -> f32 {
+    if gain < target {
+        (gain + step).min(target)
+    } else if gain > target {
+        (gain - step).max(target)
+    } else {
+        gain
+    }
+}
+
+/// Click-free fallback for blocks where the audio thread cannot lock a plugin.
+///
+/// Locking the shared VST2 instance is unavoidable (the editor and the audio
+/// callback must not run concurrently), but emitting silence for a missed
+/// block is audible as a click.  The first missed block repeats the last
+/// successfully rendered block at full level (with a short crossfade at the
+/// seam), which masks the isolated ~2 ms `effEditIdle` contention without a
+/// dip.  If the lock stays busy, the repeat fades out over roughly 5 ms; the
+/// next processed block is faded back in.  All storage is preallocated;
+/// [`fill_missed`] and [`apply_fade_in`] perform no allocation and take no
+/// locks.
+///
+/// [`fill_missed`]: Self::fill_missed
+/// [`apply_fade_in`]: Self::apply_fade_in
+struct LockFallback {
+    /// Interleaved stereo copy of the last block rendered by the plugin.
+    last: Vec<f32>,
+    last_frames: usize,
+    /// Final stereo frame of the last block, used to crossfade the repeat seam.
+    last_frame: [f32; 2],
+    gain: f32,
+    step: f32,
+    /// Consecutive missed blocks since the last successful render.
+    missed_blocks: u32,
+}
+
+impl LockFallback {
+    fn new(block_size: usize) -> Self {
+        // Half a block is ~5 ms at 48 kHz / 512 frames and scales with the
+        // configured block size.
+        let fade_frames = (block_size / 2).max(1);
+        Self {
+            last: vec![0.0; block_size * 2],
+            last_frames: 0,
+            last_frame: [0.0; 2],
+            gain: 1.0,
+            step: 1.0 / fade_frames as f32,
+            missed_blocks: 0,
+        }
+    }
+
+    /// Saves a successfully rendered block as the source for future fallbacks.
+    fn capture(&mut self, output: &[f32], frames: usize) {
+        let frames = frames.min(output.len() / 2).min(self.last.len() / 2);
+        if frames == 0 {
+            return;
+        }
+        for frame in 0..frames {
+            self.last[frame * 2] = output[frame * 2];
+            self.last[frame * 2 + 1] = output[frame * 2 + 1];
+        }
+        self.last_frames = frames;
+        self.last_frame = [output[(frames - 1) * 2], output[(frames - 1) * 2 + 1]];
+        self.missed_blocks = 0;
+    }
+
+    /// Fills a missed block by repeating the last block, fading only when the
+    /// plugin stays locked for more than one block.
+    fn fill_missed(&mut self, output: &mut [f32], frames: usize) {
+        let frames = frames.min(output.len() / 2);
+        let available = self.last_frames.min(frames);
+        self.missed_blocks = self.missed_blocks.saturating_add(1);
+        let fading = self.missed_blocks > 1;
+        for frame in 0..frames {
+            let (mut left_sample, mut right_sample) = if frame < available {
+                (self.last[frame * 2], self.last[frame * 2 + 1])
+            } else {
+                // The previous block was shorter than this one: hold its tail.
+                (self.last_frame[0], self.last_frame[1])
+            };
+            if available > 0 && frame < LOCK_SEAM_FRAMES {
+                let weight = frame as f32 / LOCK_SEAM_FRAMES as f32;
+                left_sample = self.last_frame[0] * (1.0 - weight) + left_sample * weight;
+                right_sample = self.last_frame[1] * (1.0 - weight) + right_sample * weight;
+            }
+            if fading {
+                self.gain = advance_gain(self.gain, 0.0, self.step);
+            }
+            output[frame * 2] = left_sample * self.gain;
+            output[frame * 2 + 1] = right_sample * self.gain;
+        }
+    }
+
+    /// Fades a freshly rendered block back in after one or more missed blocks.
+    fn apply_fade_in(&mut self, output: &mut [f32], frames: usize) {
+        if self.gain >= 1.0 {
+            self.gain = 1.0;
+            return;
+        }
+        let frames = frames.min(output.len() / 2);
+        for frame in 0..frames {
+            self.gain = advance_gain(self.gain, 1.0, self.step);
+            output[frame * 2] *= self.gain;
+            output[frame * 2 + 1] *= self.gain;
+        }
+    }
+}
+
+/// Writes planar left/right frames into the interleaved stereo callback buffer.
+fn interleave_output(buffer: &mut [f32], left: &[f32], right: &[f32], frames: usize) {
+    let frames = frames
+        .min(buffer.len() / 2)
+        .min(left.len())
+        .min(right.len());
+    for frame in 0..frames {
+        buffer[frame * 2] = left[frame];
+        buffer[frame * 2 + 1] = right[frame];
+    }
+}
+
 struct Vst2Instrument {
     shared: std::sync::Arc<SharedVst2>,
     output_l: Vec<f32>,
@@ -435,6 +599,8 @@ struct Vst2Instrument {
     events: Vec<Vst2MidiEvent>,
     live_events: Vec<Vst2MidiEvent>,
     program_sent: bool,
+    fallback: LockFallback,
+    last_miss_log: Instant,
 }
 
 impl Vst2Instrument {
@@ -452,6 +618,8 @@ impl Vst2Instrument {
             events: Vec::with_capacity(512),
             live_events: Vec::with_capacity(128),
             program_sent: false,
+            fallback: LockFallback::new(block_size),
+            last_miss_log: Instant::now(),
         })
     }
 
@@ -516,7 +684,16 @@ impl Vst2Instrument {
         }
         self.events.clear();
         if !self.program_sent {
-            self.events.push(Vst2MidiEvent::new(0, 0xC0, 0, 0));
+            // ZynAddSubFX declares a single program whose program 0 is an
+            // empty part, so an initial 0xC0 0 after restoring the project
+            // chunk destroys the preset. Only prime multi-program instruments
+            // (for example Zebralette) that have no restored state.
+            if should_send_initial_vst2_program_change(
+                self.shared.state_restored(),
+                self.shared.num_programs,
+            ) {
+                self.events.push(Vst2MidiEvent::new(0, 0xC0, 0, 0));
+            }
             self.program_sent = true;
         }
         let block_end = playhead.saturating_add(frames as i64);
@@ -557,18 +734,32 @@ impl Vst2Instrument {
                 }
             }
         }
-        self.events.append(&mut self.live_events);
-        self.events.sort_by_key(|event| event.delta_frames);
         self.output_l[..frames].fill(0.0);
         self.output_r[..frames].fill(0.0);
         for output in &mut self.extra_outputs {
             output[..frames].fill(0.0);
         }
         let Some(mut plugin) = self.shared.try_lock() else {
-            // The editor is holding the plugin while Wine shows a modal dialog.
-            // Keep the audio callback alive and emit silence for this block.
+            // The editor (effEditOpen / effEditIdle) is holding the plugin.
+            // The first missed block repeats the last one (with a seam
+            // crossfade); sustained contention fades it out.  Neither jumps
+            // abruptly to silence.  Live MIDI stays queued for the next
+            // successful block instead of being dropped.
+            self.shared.record_audio_lock_miss();
+            if self.last_miss_log.elapsed() >= LOCK_MISS_LOG_INTERVAL {
+                self.last_miss_log = Instant::now();
+                tracing::debug!(
+                    misses = self.shared.audio_lock_misses(),
+                    "VST2 audio block used the fade fallback (editor holds the plugin lock)"
+                );
+            }
+            self.fallback.fill_missed(buffer, frames);
             return Ok(());
         };
+        // Only drain live events once the plugin is actually going to process
+        // them; a failed lock keeps them pending for the next block.
+        self.events.append(&mut self.live_events);
+        self.events.sort_by_key(|event| event.delta_frames);
         let outputs = self.shared.outputs;
         let mut output_slices: ArrayVec<&mut [f32], 64> = ArrayVec::new();
         output_slices.push(&mut self.output_l[..frames]);
@@ -589,10 +780,14 @@ impl Vst2Instrument {
             self.output_r[..frames].copy_from_slice(&self.output_l[..frames]);
         }
         drop(plugin);
-        for frame in 0..frames {
-            buffer[frame * 2] = self.output_l[frame];
-            buffer[frame * 2 + 1] = self.output_r[frame];
-        }
+        interleave_output(
+            buffer,
+            &self.output_l[..frames],
+            &self.output_r[..frames],
+            frames,
+        );
+        self.fallback.capture(buffer, frames);
+        self.fallback.apply_fade_in(buffer, frames);
         Ok(())
     }
 }
@@ -603,6 +798,8 @@ struct Vst3Instrument {
     live_events: Vec<Vst3MidiEvent>,
     scheduled: Vec<(i32, Vst3MidiEvent)>,
     program_sent: bool,
+    fallback: LockFallback,
+    last_miss_log: Instant,
 }
 
 impl Vst3Instrument {
@@ -621,6 +818,8 @@ impl Vst3Instrument {
             live_events: Vec::with_capacity(128),
             scheduled: Vec::with_capacity(256),
             program_sent: false,
+            fallback: LockFallback::new(block_size),
+            last_miss_log: Instant::now(),
         })
     }
 
@@ -682,13 +881,17 @@ impl Vst3Instrument {
         let mut scheduled = std::mem::take(&mut self.scheduled);
         scheduled.clear();
         if !self.program_sent {
-            scheduled.push((
-                0,
-                Vst3MidiEvent::ProgramChange {
-                    channel: MidiChannel::Ch1,
-                    program: 0,
-                },
-            ));
+            // The same rationale as VST2: a restored state must not be
+            // replaced by an initial MIDI program change.
+            if !self.shared.state_restored() {
+                scheduled.push((
+                    0,
+                    Vst3MidiEvent::ProgramChange {
+                        channel: MidiChannel::Ch1,
+                        program: 0,
+                    },
+                ));
+            }
             self.program_sent = true;
         }
         for clip in midi_clips {
@@ -727,12 +930,27 @@ impl Vst3Instrument {
                 }
             }
         }
+        // Live events stay queued until the plugin lock is acquired, so a
+        // missed block does not drop a note.
+        let outputs = self.shared.outputs;
+        let Some(mut plugin) = self.shared.try_lock() else {
+            self.shared.record_audio_lock_miss();
+            if self.last_miss_log.elapsed() >= LOCK_MISS_LOG_INTERVAL {
+                self.last_miss_log = Instant::now();
+                tracing::debug!(
+                    misses = self.shared.audio_lock_misses(),
+                    "VST3 audio block used the fade fallback (editor holds the plugin lock)"
+                );
+            }
+            // Keep the preallocated schedules for the next block.
+            self.scheduled = scheduled;
+            self.fallback.fill_missed(buffer, frames);
+            return Ok(());
+        };
         for event in self.live_events.drain(..) {
             scheduled.push((0, event));
         }
         scheduled.sort_by_key(|(offset, _)| *offset);
-        let outputs = self.shared.outputs;
-        let mut plugin = self.shared.lock();
         for (offset, event) in scheduled.drain(..) {
             plugin
                 .send_midi_event_at(event, offset)
@@ -745,14 +963,18 @@ impl Vst3Instrument {
             .process_audio(&mut self.buffers)
             .map_err(|error| format!("VST3 process: {error}"))?;
         drop(plugin);
-        for frame in 0..frames {
-            buffer[frame * 2] = self.buffers.outputs[0][frame];
-            buffer[frame * 2 + 1] = if outputs > 1 {
-                self.buffers.outputs[1][frame]
+        {
+            let left = &self.buffers.outputs[0][..frames];
+            let right = if outputs > 1 {
+                &self.buffers.outputs[1][..frames]
             } else {
-                self.buffers.outputs[0][frame]
+                left
             };
+            interleave_output(buffer, left, right, frames);
         }
+        self.scheduled = scheduled;
+        self.fallback.capture(buffer, frames);
+        self.fallback.apply_fade_in(buffer, frames);
         Ok(())
     }
 }
@@ -831,6 +1053,8 @@ pub struct ProjectProcessor {
     slot_locations: HashMap<PluginSlotId, SlotLocation>,
     /// Latest automation snapshot; the UI publishes a new `Vec` atomically.
     automation: AutomationStore,
+    /// Latest MIDI clips; the UI publishes a new map atomically.
+    midi_clips: MidiClipStore,
     /// Per-block gain/pan overrides filled from active lanes. Preallocated so
     /// the audio callback never allocates.
     track_gain_automation: Vec<Option<f32>>,
@@ -876,6 +1100,21 @@ impl ProjectProcessor {
         Arc::clone(&self.automation)
     }
 
+    /// Handle the UI can use to publish updated MIDI clips without rebuilding
+    /// the processor.
+    pub fn midi_clip_store(&self) -> MidiClipStore {
+        Arc::clone(&self.midi_clips)
+    }
+
+    #[cfg(test)]
+    pub fn midi_clips_for(&self, track: TrackId) -> Vec<MidiClip> {
+        self.midi_clips
+            .load()
+            .get(&track)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn build(
         project: &Project,
         max_block: usize,
@@ -885,6 +1124,7 @@ impl ProjectProcessor {
         let max_block = max_block.max(1);
         let mut layout = Vec::new();
         let mut track_chains = Vec::new();
+        let midi_clips = midi_clip_store(project);
         let samples_per_beat = project.sample_rate as f64 * 60.0 / project.tempo.bpm.max(1.0);
         for track in project.tracks.iter().filter(|track| {
             matches!(
@@ -907,7 +1147,6 @@ impl ProjectProcessor {
                 id: track.id,
                 kind: track.kind,
                 output: None,
-                midi_clips: track.midi_clips.clone(),
                 instrument,
                 instrument_slot: track.instrument.as_ref().map(|slot| slot.id),
                 instrument_latency,
@@ -1070,6 +1309,7 @@ impl ProjectProcessor {
                 track_indexes: indexes,
                 slot_locations,
                 automation,
+                midi_clips,
                 track_gain_automation: vec![None; track_count],
                 track_pan_automation: vec![None; track_count],
                 param_consumer,
@@ -1210,6 +1450,10 @@ impl ProjectProcessor {
         }
     }
 
+    /// Renders one track.
+    ///
+    /// `midi_clips` is `None` in live-only mode (transport stopped): timeline
+    /// clips must stay silent, but live MIDI still reaches the instrument.
     fn process_track(
         &mut self,
         index: usize,
@@ -1217,6 +1461,7 @@ impl ProjectProcessor {
         playhead: i64,
         frames: usize,
         live: &[LiveMidiCommand],
+        midi_clips: Option<&HashMap<TrackId, Vec<MidiClip>>>,
     ) -> Result<(), String> {
         let buffer = &mut self.track_buffers[index][..frames * 2];
         let samples_per_beat = self.samples_per_beat;
@@ -1226,15 +1471,13 @@ impl ProjectProcessor {
             for command in live.iter().filter(|command| command.track == track_id) {
                 instrument.handle_live(command.message);
             }
+            let clips = midi_clips
+                .and_then(|clips| clips.get(&track_id))
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             buffer.fill(0.0);
-            instrument.process(
-                buffer,
-                frames,
-                playhead,
-                &layout.midi_clips,
-                samples_per_beat,
-            )?;
-        } else if layout.kind != TrackKind::Bus {
+            instrument.process(buffer, frames, playhead, clips, samples_per_beat)?;
+        } else if midi_clips.is_some() && layout.kind != TrackKind::Bus {
             render_track_source(snapshot, index, playhead, frames, buffer);
         }
         for effect in &mut self.track_chains[index] {
@@ -1243,32 +1486,21 @@ impl ProjectProcessor {
         self.emit_analysis(Some(index), frames);
         Ok(())
     }
-}
 
-fn add_buffers(buffers: &mut [Vec<f32>], source: usize, destination: usize, frames: usize) {
-    if source == destination {
-        return;
-    }
-    let (source_slice, destination_slice) = if source < destination {
-        let (left, right) = buffers.split_at_mut(destination);
-        (&left[source], &mut right[0])
-    } else {
-        let (left, right) = buffers.split_at_mut(source);
-        (&right[0], &mut left[destination])
-    };
-    for frame in 0..frames {
-        destination_slice[frame * 2] += source_slice[frame * 2];
-        destination_slice[frame * 2 + 1] += source_slice[frame * 2 + 1];
-    }
-}
-
-impl ProjectProcessorTrait for ProjectProcessor {
-    fn process(
+    /// Shared render path for [`ProjectProcessorTrait::process`] and
+    /// [`ProjectProcessorTrait::process_live`].
+    ///
+    /// `render_clips` selects the transport-driven path.  When it is `false`
+    /// (transport stopped) only live MIDI is rendered: no timeline clips and no
+    /// playhead movement, but automation, track gains, inserts and the master
+    /// chain still run at the frozen `playhead`.
+    fn render_block(
         &mut self,
         snapshot: &MixSnapshot,
         playhead: i64,
         out: &mut [f32],
         frames: usize,
+        render_clips: bool,
     ) -> Result<(), String> {
         let frames = frames.min(self.max_block);
         if frames == 0 {
@@ -1277,6 +1509,7 @@ impl ProjectProcessorTrait for ProjectProcessor {
         self.drain_params();
         self.drain_live_midi();
         let mut live = std::mem::take(&mut self.live_commands);
+        let midi_clips = render_clips.then(|| self.midi_clips.load());
         let lanes = self.automation.load();
         let lanes: &[AutomationLane] = &lanes;
         let beat = playhead as f64 / self.samples_per_beat;
@@ -1297,7 +1530,14 @@ impl ProjectProcessorTrait for ProjectProcessor {
             if muted {
                 continue;
             }
-            self.process_track(index, snapshot, playhead, frames, &live)?;
+            self.process_track(
+                index,
+                snapshot,
+                playhead,
+                frames,
+                &live,
+                midi_clips.as_ref().map(|clips| &***clips),
+            )?;
             let (mut gain_db, mut pan) = snapshot
                 .tracks
                 .get(index)
@@ -1347,6 +1587,45 @@ impl ProjectProcessorTrait for ProjectProcessor {
         live.clear();
         self.live_commands = live;
         Ok(())
+    }
+}
+
+fn add_buffers(buffers: &mut [Vec<f32>], source: usize, destination: usize, frames: usize) {
+    if source == destination {
+        return;
+    }
+    let (source_slice, destination_slice) = if source < destination {
+        let (left, right) = buffers.split_at_mut(destination);
+        (&left[source], &mut right[0])
+    } else {
+        let (left, right) = buffers.split_at_mut(source);
+        (&right[0], &mut left[destination])
+    };
+    for frame in 0..frames {
+        destination_slice[frame * 2] += source_slice[frame * 2];
+        destination_slice[frame * 2 + 1] += source_slice[frame * 2 + 1];
+    }
+}
+
+impl ProjectProcessorTrait for ProjectProcessor {
+    fn process(
+        &mut self,
+        snapshot: &MixSnapshot,
+        playhead: i64,
+        out: &mut [f32],
+        frames: usize,
+    ) -> Result<(), String> {
+        self.render_block(snapshot, playhead, out, frames, true)
+    }
+
+    fn process_live(
+        &mut self,
+        snapshot: &MixSnapshot,
+        playhead: i64,
+        out: &mut [f32],
+        frames: usize,
+    ) -> Result<(), String> {
+        self.render_block(snapshot, playhead, out, frames, false)
     }
 
     fn latency_samples(&self) -> usize {
@@ -1904,6 +2183,166 @@ mod tests {
     }
 
     #[test]
+    fn midi_clip_store_updates_without_rebuilding_processor() {
+        let mut project = Project::new("midi-store", 48_000);
+        let track = project.add_track(TrackKind::Instrument, "Instrumento");
+        let mut clip = MidiClip::new("Demo", 0, 96_000);
+        clip.notes.push(MidiNote::new(60, 100, 0.0, 1.0));
+        project.add_midi_clip(track, clip.clone()).unwrap();
+
+        let (processor, _) = ProjectProcessor::new(&project, 1024).unwrap();
+        assert_eq!(processor.midi_clips_for(track), vec![clip.clone()]);
+
+        let store = processor.midi_clip_store();
+        clip.notes[0].pitch = 72;
+        store.store(Arc::new(std::collections::HashMap::from([(
+            track,
+            vec![clip.clone()],
+        )])));
+        assert_eq!(processor.midi_clips_for(track), vec![clip]);
+    }
+
+    #[test]
+    fn live_note_produces_audio_with_transport_stopped() {
+        let path = std::path::Path::new("/usr/lib/vst/ZynAddSubFX.so");
+        if !path.is_file() {
+            return;
+        }
+        let mut project = Project::new("live-vsti", 48_000);
+        let track_id = project.add_track(TrackKind::Instrument, "Instrumento");
+        if let Some(track) = project.track_mut(track_id) {
+            track.instrument = Some(EffectSlot {
+                id: PluginSlotId::new(),
+                name: "ZynAddSubFX".to_string(),
+                format: PluginFormat::Vst2,
+                path: path.to_path_buf(),
+                bypassed: false,
+                state_path: None,
+                builtin: None,
+                params: std::collections::BTreeMap::new(),
+            });
+        }
+        let (mut processor, _param_producer) = ProjectProcessor::new(&project, 1024).unwrap();
+        let mut live_producer = processor
+            .take_live_midi_producer()
+            .expect("the processor exposes a live MIDI producer");
+        live_producer
+            .push(LiveMidiCommand {
+                track: track_id,
+                message: LiveMidiMessage::NoteOn {
+                    channel: 0,
+                    note: 60,
+                    velocity: 100,
+                },
+            })
+            .unwrap();
+
+        let snapshot = MixSnapshot {
+            sample_rate: 48_000,
+            master_gain_db: 0.0,
+            tracks: vec![TrackMix::default()],
+        };
+        // Transport stopped: `process_live` runs at a frozen playhead.
+        let mut buffer = vec![0.0f32; 1024];
+        let mut peak = 0.0f32;
+        for _ in 0..8 {
+            processor
+                .process_live(&snapshot, 0, &mut buffer, 512)
+                .unwrap();
+            peak = buffer
+                .iter()
+                .fold(peak, |peak, sample| peak.max(sample.abs()));
+        }
+        assert!(
+            peak.is_finite(),
+            "the live instrument produced non-finite audio"
+        );
+        assert!(
+            peak > 1e-5,
+            "a live NoteOn with the transport stopped produced silence"
+        );
+    }
+
+    #[test]
+    fn computer_keyboard_note_produces_audio_with_transport_stopped() {
+        let path = std::path::Path::new("/usr/lib/vst/ZynAddSubFX.so");
+        if !path.is_file() {
+            return;
+        }
+        let Some(note) = crate::computer_keyboard::note_for_key(eframe::egui::Key::Z, 4) else {
+            panic!("Z must map to a note");
+        };
+        let mut project = Project::new("computer-keyboard-live", 48_000);
+        let track_id = project.add_track(TrackKind::Instrument, "Instrumento");
+        if let Some(track) = project.track_mut(track_id) {
+            track.instrument = Some(EffectSlot {
+                id: PluginSlotId::new(),
+                name: "ZynAddSubFX".to_string(),
+                format: PluginFormat::Vst2,
+                path: path.to_path_buf(),
+                bypassed: false,
+                state_path: None,
+                builtin: None,
+                params: std::collections::BTreeMap::new(),
+            });
+        }
+        let (mut processor, _param_producer) = ProjectProcessor::new(&project, 1024).unwrap();
+        let mut live_producer = processor
+            .take_live_midi_producer()
+            .expect("the processor exposes a live MIDI producer");
+        live_producer
+            .push(LiveMidiCommand {
+                track: track_id,
+                message: LiveMidiMessage::NoteOn {
+                    channel: 0,
+                    note,
+                    velocity: crate::computer_keyboard::NOTE_VELOCITY,
+                },
+            })
+            .unwrap();
+
+        let snapshot = MixSnapshot {
+            sample_rate: 48_000,
+            master_gain_db: 0.0,
+            tracks: vec![TrackMix::default()],
+        };
+        let mut buffer = vec![0.0f32; 1024];
+        let mut peak = 0.0f32;
+        for _ in 0..8 {
+            processor
+                .process_live(&snapshot, 0, &mut buffer, 512)
+                .unwrap();
+            peak = buffer
+                .iter()
+                .fold(peak, |peak, sample| peak.max(sample.abs()));
+        }
+        assert!(
+            peak.is_finite(),
+            "the computer keyboard note produced non-finite audio"
+        );
+        assert!(
+            peak > 1e-5,
+            "a computer keyboard NoteOn with the transport stopped produced silence"
+        );
+    }
+
+    #[test]
+    fn live_path_ignores_audio_clips() {
+        let mut project = Project::new("live-audio", 48_000);
+        project.add_track(TrackKind::Audio, "Audio");
+        let (mut processor, _) = ProjectProcessor::new(&project, 1024).unwrap();
+        let snapshot = dc_snapshot(0.5);
+        let mut buffer = vec![0.0f32; 512];
+        processor
+            .process_live(&snapshot, 0, &mut buffer, 256)
+            .unwrap();
+        assert!(
+            buffer.iter().all(|sample| sample.abs() < 1e-6),
+            "the live-only path played an audio clip while stopped"
+        );
+    }
+
+    #[test]
     fn vst2_instrument_produces_audio_when_available() {
         let path = std::path::Path::new("/usr/lib/vst/ZynAddSubFX.so");
         if !path.is_file() {
@@ -1940,6 +2379,312 @@ mod tests {
         assert!(
             buffer.iter().any(|sample| sample.abs() > 1e-5),
             "the VST2 instrument produced silence"
+        );
+    }
+}
+
+#[cfg(test)]
+mod program_change_tests {
+    use super::*;
+    use crate::plugin_instances::SharedVst2;
+
+    /// Peak measured for ZynAddSubFX's factory default patch (C4, 512 frames).
+    const ZYN_DEFAULT_PEAK: f32 = 0.054_640_185;
+
+    fn zyn_path() -> &'static std::path::Path {
+        std::path::Path::new("/usr/lib/vst/ZynAddSubFX.so")
+    }
+
+    fn peak(buffer: &[f32]) -> f32 {
+        buffer
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+    }
+
+    /// Builds a valid bank-state blob whose part 0 instrument is 20 dB louder
+    /// than the factory patch, so restoring it is audibly distinguishable.
+    fn modified_zyn_state(shared: &SharedVst2) -> Vec<u8> {
+        let chunk = shared.lock().get_chunk().expect("Zyn bank chunk");
+        let parts: Vec<&[u8]> = chunk.split(|byte| *byte == 0).collect();
+        assert!(parts.len() > 2, "unexpected Zyn chunk layout");
+        let state = String::from_utf8(parts[1].to_vec()).expect("state XML");
+        let modified = state.replace(
+            "<par_real name=\"volume\" value=\"8.29\" exact_value=\"0x4104A3D7\" />",
+            "<par_real name=\"volume\" value=\"20\" exact_value=\"0x41A00000\" />",
+        );
+        assert_ne!(modified, state, "Zyn state XML changed between versions");
+        let mut data = vec![0u8]; // VST2_STATE_BANK
+        data.extend_from_slice(parts[0]);
+        data.push(0);
+        data.extend_from_slice(modified.as_bytes());
+        for part in &parts[2..] {
+            data.push(0);
+            data.extend_from_slice(part);
+        }
+        data
+    }
+
+    #[test]
+    fn initial_program_change_requires_multiple_programs_and_no_state() {
+        assert!(!should_send_initial_vst2_program_change(false, 0));
+        assert!(!should_send_initial_vst2_program_change(false, 1));
+        assert!(
+            should_send_initial_vst2_program_change(false, 2),
+            "multi-program instruments keep the Zebralette workaround"
+        );
+        assert!(!should_send_initial_vst2_program_change(true, 128));
+    }
+
+    #[test]
+    fn single_program_instrument_does_not_emit_initial_program_change() {
+        if !zyn_path().is_file() {
+            return;
+        }
+        let shared = SharedVst2::load(zyn_path(), 48_000, 512, &std::collections::BTreeMap::new())
+            .expect("load ZynAddSubFX");
+        assert_eq!(shared.num_programs, 1, "Zyn declares a single program");
+        let mut instrument = Vst2Instrument::new(shared, 512).expect("instrument");
+        let mut buffer = vec![0.0f32; 1024];
+        instrument
+            .process(&mut buffer, 512, 0, &[], 0.0)
+            .expect("first block");
+        assert!(
+            !instrument
+                .events
+                .iter()
+                .any(|event| event.status & 0xF0 == 0xC0),
+            "a single-program instrument must not receive 0xC0 0"
+        );
+    }
+
+    #[test]
+    fn restored_zyn_state_survives_first_block_and_note() {
+        if !zyn_path().is_file() {
+            return;
+        }
+        let shared = SharedVst2::load(zyn_path(), 48_000, 512, &std::collections::BTreeMap::new())
+            .expect("load ZynAddSubFX");
+        let state = modified_zyn_state(&shared);
+        SharedPlugin::Vst2(shared.clone())
+            .load_state(&state)
+            .expect("restore Zyn state");
+        assert!(shared.state_restored());
+
+        let mut instrument = Vst2Instrument::new(shared, 512).expect("instrument");
+        let mut buffer = vec![0.0f32; 1024];
+        instrument
+            .process(&mut buffer, 512, 0, &[], 0.0)
+            .expect("first block");
+        assert!(
+            !instrument
+                .events
+                .iter()
+                .any(|event| event.status & 0xF0 == 0xC0),
+            "the first block destroyed the restored state with 0xC0 0"
+        );
+
+        instrument.handle_live(LiveMidiMessage::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        });
+        let mut note_peak = 0.0f32;
+        for block in 0..30 {
+            instrument
+                .process(&mut buffer, 512, block * 512, &[], 0.0)
+                .expect("note block");
+            note_peak = note_peak.max(peak(&buffer));
+        }
+        assert!(
+            (note_peak - ZYN_DEFAULT_PEAK).abs() > 0.02,
+            "restored preset fell back to the default peak: {note_peak}"
+        );
+        assert!(
+            note_peak > ZYN_DEFAULT_PEAK * 1.5,
+            "restored preset peak {note_peak} is not the louder 20 dB patch"
+        );
+
+        let chunk = instrument
+            .shared
+            .lock()
+            .get_chunk()
+            .expect("state after processing");
+        let state = String::from_utf8_lossy(&chunk);
+        assert!(
+            state.contains("value=\"20\" exact_value=\"0x41A00000\""),
+            "part 0 lost the restored instrument state"
+        );
+    }
+}
+
+#[cfg(test)]
+mod lock_fallback_tests {
+    use super::*;
+    use crate::plugin_instances::SharedVst2;
+
+    fn peak(buffer: &[f32]) -> f32 {
+        buffer
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+    }
+
+    fn zyn_path() -> &'static std::path::Path {
+        std::path::Path::new("/usr/lib/vst/ZynAddSubFX.so")
+    }
+
+    /// Builds an instrument with a sustained note and returns it with the
+    /// shared instance so the test can hold the plugin lock.
+    fn zyn_with_note() -> Option<(Vst2Instrument, std::sync::Arc<SharedVst2>)> {
+        if !zyn_path().is_file() {
+            return None;
+        }
+        let shared = SharedVst2::load(zyn_path(), 48_000, 512, &std::collections::BTreeMap::new())
+            .expect("load ZynAddSubFX");
+        let mut instrument = Vst2Instrument::new(shared.clone(), 512).expect("instrument");
+        instrument.handle_live(LiveMidiMessage::NoteOn {
+            channel: 0,
+            note: 60,
+            velocity: 100,
+        });
+        let mut buffer = vec![0.0f32; 1024];
+        for block in 0..30 {
+            instrument
+                .process(&mut buffer, 512, block * 512, &[], 0.0)
+                .expect("note block");
+        }
+        Some((instrument, shared))
+    }
+
+    #[test]
+    fn advance_gain_ramps_without_overshoot() {
+        let mut gain = 1.0f32;
+        for _ in 0..16 {
+            gain = advance_gain(gain, 0.0, 1.0 / 8.0);
+            assert!((0.0..=1.0).contains(&gain), "gain out of range: {gain}");
+        }
+        assert_eq!(gain, 0.0);
+
+        let mut gain = 0.0f32;
+        for _ in 0..16 {
+            gain = advance_gain(gain, 1.0, 1.0 / 8.0);
+            assert!((0.0..=1.0).contains(&gain), "gain out of range: {gain}");
+        }
+        assert_eq!(gain, 1.0);
+    }
+
+    #[test]
+    fn fallback_repeats_one_block_then_fades_out_and_in() {
+        let mut fallback = LockFallback::new(512);
+        let mut block = Vec::with_capacity(512 * 2);
+        for _ in 0..512 {
+            block.extend_from_slice(&[0.5, 0.25]);
+        }
+        fallback.capture(&block, 512);
+
+        // An isolated miss (the usual 1.8 ms effEditIdle contention) repeats
+        // the block at full level: no dip and no silence.
+        let mut missed = vec![1.0f32; 512 * 2];
+        fallback.fill_missed(&mut missed, 512);
+        assert!(missed[0] > 0.4, "repeat must keep the block level");
+        assert!(missed[256 * 2] > 0.4);
+        assert_eq!(fallback.gain, 1.0);
+
+        // If the plugin stays locked, the next missed block fades out.
+        let mut held = vec![1.0f32; 512 * 2];
+        fallback.fill_missed(&mut held, 512);
+        assert!(held[0] > 0.4, "fade-out must start at full level");
+        assert!(held[1] > 0.2);
+        assert_eq!(held[256 * 2], 0.0, "fade-out lasts half a block");
+        assert!(held[256 * 2..].iter().all(|sample| *sample == 0.0));
+        assert!(fallback.gain == 0.0);
+
+        // A third missed block stays silent while the lock is still held.
+        let mut still_held = vec![1.0f32; 512 * 2];
+        fallback.fill_missed(&mut still_held, 512);
+        assert!(still_held.iter().all(|sample| *sample == 0.0));
+
+        let mut resumed = vec![0.5f32; 512 * 2];
+        fallback.apply_fade_in(&mut resumed, 512);
+        assert!(resumed[0] > 0.0 && resumed[0] < 0.1);
+        assert_eq!(resumed[511 * 2], 0.5);
+        assert_eq!(fallback.gain, 1.0);
+
+        // Once recovered the fast path leaves blocks untouched.
+        fallback.apply_fade_in(&mut resumed, 512);
+        assert_eq!(resumed[511 * 2], 0.5);
+    }
+
+    #[test]
+    fn missed_block_repeats_the_previous_block_instead_of_silence() {
+        let Some((mut instrument, shared)) = zyn_with_note() else {
+            return;
+        };
+        assert_eq!(shared.audio_lock_misses(), 0);
+
+        let mut buffer = vec![0.0f32; 1024];
+        let guard = shared.lock();
+        instrument.handle_live(LiveMidiMessage::NoteOn {
+            channel: 0,
+            note: 67,
+            velocity: 100,
+        });
+        instrument
+            .process(&mut buffer, 512, 30 * 512, &[], 0.0)
+            .expect("block with the editor lock held");
+        assert!(
+            peak(&buffer) > 1e-5,
+            "a missed try_lock emitted silence instead of the fallback block"
+        );
+        assert_eq!(shared.audio_lock_misses(), 1);
+        assert_eq!(
+            instrument.live_events.len(),
+            1,
+            "live MIDI was dropped by a missed block"
+        );
+        drop(guard);
+
+        // Live MIDI sent while the lock was held must survive the gap.
+        let mut resumed = vec![0.0f32; 1024];
+        instrument
+            .process(&mut resumed, 512, 31 * 512, &[], 0.0)
+            .expect("block after the lock was released");
+        assert!(
+            peak(&resumed) > 1e-5,
+            "the block after the lock was released produced silence"
+        );
+        assert!(instrument.live_events.is_empty());
+        assert_eq!(shared.audio_lock_misses(), 1);
+    }
+
+    /// Deterministic version of the editor/idle contention harness: every
+    /// third block is rendered while another thread owns the plugin lock.
+    /// Before this fix each of those blocks was emitted as silence.
+    #[test]
+    fn lock_contention_produces_no_silent_fallback_blocks() {
+        let Some((mut instrument, shared)) = zyn_with_note() else {
+            return;
+        };
+        let mut buffer = vec![0.0f32; 1024];
+        let mut missed = 0u64;
+        let mut silent_missed = 0u64;
+        for block in 0..30 {
+            let hold_lock = block % 3 == 0;
+            let _guard = hold_lock.then(|| shared.lock());
+            instrument
+                .process(&mut buffer, 512, (30 + block) * 512, &[], 0.0)
+                .expect("contention block");
+            if hold_lock {
+                missed += 1;
+                if peak(&buffer) < 1e-6 {
+                    silent_missed += 1;
+                }
+            }
+        }
+        assert_eq!(missed, 10);
+        assert_eq!(shared.audio_lock_misses(), missed);
+        assert_eq!(
+            silent_missed, 0,
+            "the fallback still emitted silent blocks during lock contention"
         );
     }
 }

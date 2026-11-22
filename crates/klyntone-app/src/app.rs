@@ -29,8 +29,8 @@ use klyntone_plugin::{
     render_plugin_offline, render_vst2_instrument_offline,
 };
 use klyntone_ui::{
-    IconSet, Knob, PianoRoll, SampleEditor, TimelineAction, TimelineState, TimelineWidget,
-    VideoMonitor, VideoPanelPosition, apply_theme, icon_button, icon_button_active,
+    IconSet, Knob, PianoRoll, PreviewEvent, SampleEditor, TimelineAction, TimelineState,
+    TimelineWidget, VideoMonitor, VideoPanelPosition, apply_theme, icon_button, icon_button_active,
     icon_button_framed, icon_label, master_volume, paint_horizontal_gradient, paint_icon,
     paint_vertical_gradient, theme, zoom_slider_sized,
 };
@@ -44,7 +44,8 @@ use crate::midi_input::{self, MidiEvent, MidiInputConfig, MidiInputEngine, MidiI
 use crate::native_editor::NativeEditor;
 use crate::plugin_instances::{PluginInstances, SharedPlugin};
 use crate::project_processor::{
-    AnalysisFrame, BuiltinParamCommand, LiveMidiCommand, LiveMidiMessage, ProjectProcessor,
+    AnalysisFrame, BuiltinParamCommand, LiveMidiCommand, LiveMidiMessage, MidiClipStore,
+    ProjectProcessor, midi_clips_by_track,
 };
 use crate::settings::{BottomDockTab, PianoRollMode, Settings};
 use crate::windows_bridge::{self, BridgeStatus};
@@ -91,6 +92,7 @@ enum MenuAction {
     AddTrack(TrackKind),
     AddMidiClip,
     ZoomFit,
+    ToggleComputerKeyboard,
     SetVideoPanel(VideoPanelPosition),
     Settings,
     Catalog,
@@ -438,6 +440,9 @@ pub struct KlyntoneApp {
     analysis_consumer: Option<rtrb::Consumer<AnalysisFrame>>,
     analysis_frames: HashMap<(Option<usize>, usize), AnalysisFrame>,
     plugin_instances: PluginInstances,
+    /// Latest state captured from closed native editors when the project has no
+    /// path yet, so rebuilding the audio engine does not lose it.
+    pending_plugin_states: HashMap<PluginSlotId, Vec<u8>>,
     native_editors: HashMap<PluginSlotId, NativeEditor>,
     native_parent_x11: Option<u32>,
     pending_native_editors: HashMap<PluginSlotId, Receiver<Result<NativeEditor, String>>>,
@@ -453,10 +458,13 @@ pub struct KlyntoneApp {
     midi_pending_notes: HashMap<u8, (i64, u8)>,
     midi_recorded_notes: Vec<(i64, i64, u8, u8)>,
     automation_store: crate::project_processor::AutomationStore,
+    midi_clips_store: MidiClipStore,
     automation_editor_lane: Option<AutomationLaneId>,
     automation_editor_state: AutomationEditorState,
     automation_choice: Option<u32>,
     live_midi_producer: Option<rtrb::Producer<LiveMidiCommand>>,
+    computer_keyboard: crate::computer_keyboard::KeyboardState,
+    computer_keyboard_track: Option<klyntone_core::TrackId>,
     show_windows_bridge: bool,
     windows_bridge_status: BridgeStatus,
     windows_bridge_busy: bool,
@@ -509,6 +517,7 @@ impl KlyntoneApp {
         project.add_track(TrackKind::Audio, "Audio 1");
         let automation_store =
             crate::project_processor::automation_store(project.automation.clone());
+        let midi_clips_store = crate::project_processor::midi_clip_store(&project);
 
         let mut timeline = TimelineState::default();
         timeline.pixels_per_second = settings.timeline_zoom.clamp(2.0, 6000.0);
@@ -549,6 +558,7 @@ impl KlyntoneApp {
             analysis_consumer: None,
             analysis_frames: HashMap::new(),
             plugin_instances: PluginInstances::default(),
+            pending_plugin_states: HashMap::new(),
             native_editors: HashMap::new(),
             native_parent_x11: None,
             pending_native_editors: HashMap::new(),
@@ -564,10 +574,13 @@ impl KlyntoneApp {
             midi_pending_notes: HashMap::new(),
             midi_recorded_notes: Vec::new(),
             automation_store,
+            midi_clips_store,
             automation_editor_lane: None,
             automation_editor_state: AutomationEditorState::default(),
             automation_choice: None,
             live_midi_producer: None,
+            computer_keyboard: crate::computer_keyboard::KeyboardState::default(),
+            computer_keyboard_track: None,
             show_windows_bridge: false,
             windows_bridge_status,
             windows_bridge_busy: false,
@@ -650,10 +663,13 @@ impl KlyntoneApp {
         ) {
             Ok((mut processor, producer)) => {
                 self.master_fx_error = None;
+                self.midi_clips_store = processor.midi_clip_store();
                 self.processor_params = Some(producer);
                 self.track_peaks = Some(processor.track_peaks());
                 self.analysis_consumer = processor.take_analysis_consumer();
                 self.live_midi_producer = processor.take_live_midi_producer();
+                self.computer_keyboard.forget_notes();
+                self.computer_keyboard_track = None;
                 Some(Box::new(processor) as Box<dyn klyntone_audio::ProjectProcessor>)
             }
             Err(error) => {
@@ -880,18 +896,24 @@ impl KlyntoneApp {
             self.set_status("Seleccioná un clip MIDI");
             return;
         };
-        let project = self.history.project();
-        let Some(clip) = project.midi_clip(track_id, clip_id).cloned() else {
-            self.set_status("El clip MIDI no existe");
-            return;
+        let (clip, sample_rate, bpm) = {
+            let project = self.history.project();
+            let Some(clip) = project.midi_clip(track_id, clip_id).cloned() else {
+                self.set_status("El clip MIDI no existe");
+                return;
+            };
+            (clip, project.sample_rate, project.tempo.bpm)
         };
+        if self.piano_roll.is_open() {
+            self.release_piano_roll_preview();
+        }
         self.piano_roll.open(
             track_id,
             clip_id,
             clip.name,
             clip.notes,
-            project.sample_rate,
-            project.tempo.bpm,
+            sample_rate,
+            bpm,
             clip.duration,
         );
         if self.settings.piano_roll_mode == PianoRollMode::Dock {
@@ -1161,6 +1183,10 @@ impl KlyntoneApp {
                             self.processor_params = Some(producer);
                             self.track_peaks = Some(processor.track_peaks());
                             self.analysis_consumer = processor.take_analysis_consumer();
+                            self.midi_clips_store = processor.midi_clip_store();
+                            self.live_midi_producer = processor.take_live_midi_producer();
+                            self.computer_keyboard.forget_notes();
+                            self.computer_keyboard_track = None;
                             Some(Box::new(processor) as Box<dyn klyntone_audio::ProjectProcessor>)
                         }
                         Err(error) => {
@@ -1170,6 +1196,9 @@ impl KlyntoneApp {
                             None
                         }
                     };
+                    if processor.is_some() {
+                        self.restore_plugin_states();
+                    }
                     match AudioEngine::start_with_project_processor(
                         EngineConfig {
                             sample_rate,
@@ -1355,6 +1384,13 @@ impl KlyntoneApp {
             handle.load_snapshot(Arc::new(snapshot));
         }
         self.last_snapshot_revision = revision;
+    }
+
+    /// Publishes the current MIDI clips to the processor without rebuilding the
+    /// audio graph, so native plugin editors stay open.
+    fn publish_midi_clips(&self) {
+        self.midi_clips_store
+            .store(Arc::new(midi_clips_by_track(self.history.project())));
     }
 
     fn render_project_audio(&self) -> Result<(Vec<f32>, u16), String> {
@@ -1670,7 +1706,10 @@ impl KlyntoneApp {
         }
         let mut project = Project::new("Sin título", self.settings.sample_rate);
         project.add_track(TrackKind::Audio, "Audio 1");
+        // Persist the open editors against the old project before its slots go away.
+        self.close_native_editors();
         self.history.replace(project);
+        self.pending_plugin_states.clear();
         self.audio_cache.clear();
         self.asset_channels.clear();
         self.peaks.clear();
@@ -1712,7 +1751,10 @@ impl KlyntoneApp {
         self.monitor.last_frame_time = 0.0;
         self.automation_store
             .store(Arc::new(project.automation.clone()));
+        // Persist the open editors against the old project before its slots go away.
+        self.close_native_editors();
         self.history.replace(project);
+        self.pending_plugin_states.clear();
         if self.timeline.selected_track.is_none() {
             self.timeline.selected_track = self
                 .history
@@ -1821,6 +1863,7 @@ impl KlyntoneApp {
                 self.settings.push_recent(path);
                 self.settings.save();
                 self.history.mark_saved();
+                self.pending_plugin_states.clear();
                 self.set_status("Proyecto guardado");
             }
             Err(error) => self.set_status(format!("No se pudo guardar: {error}")),
@@ -2242,6 +2285,7 @@ impl KlyntoneApp {
 
     fn undo(&mut self) {
         if self.history.undo() {
+            self.publish_midi_clips();
             self.rebuild_snapshot();
             self.set_status("Deshacer");
         }
@@ -2249,6 +2293,7 @@ impl KlyntoneApp {
 
     fn redo(&mut self) {
         if self.history.redo() {
+            self.publish_midi_clips();
             self.rebuild_snapshot();
             self.set_status("Rehacer");
         }
@@ -2305,6 +2350,7 @@ impl KlyntoneApp {
         let has_recovery = self.recovery_available.is_some();
         let video_position = self.monitor.position;
         let mut test_tone = self.settings.test_tone;
+        let mut computer_keyboard = self.computer_keyboard.enabled();
         let check = |text: &str| RichText::new(text).size(11.0).color(theme::TEXT_DIM);
 
         egui::Panel::top("menu_bar")
@@ -2453,6 +2499,15 @@ impl KlyntoneApp {
                                 RichText::new("Tono de prueba 440 Hz").size(12.0),
                             );
                             ui.separator();
+                            ui.checkbox(
+                                &mut computer_keyboard,
+                                RichText::new("Teclado MIDI de computadora").size(12.0),
+                            )
+                            .on_hover_text(
+                                "Toca el instrumento seleccionado con Z/S/X… y Q/2/W…; \
+                                 octava con [ y ]",
+                            );
+                            ui.separator();
                             if ui.button("Ajustes…").clicked() {
                                 action = Some(MenuAction::Settings);
                                 ui.close();
@@ -2483,6 +2538,9 @@ impl KlyntoneApp {
                 handle.set_test_tone(test_tone);
             }
             self.settings.save();
+        }
+        if computer_keyboard != self.computer_keyboard.enabled() {
+            action = Some(MenuAction::ToggleComputerKeyboard);
         }
         if let Some(action) = action {
             self.handle_menu_action(&ctx, action);
@@ -2755,6 +2813,9 @@ impl KlyntoneApp {
             MenuAction::AddTrack(kind) => self.add_track(kind, false),
             MenuAction::AddMidiClip => self.add_midi_clip_at_playhead(),
             MenuAction::ZoomFit => self.zoom_fit(),
+            MenuAction::ToggleComputerKeyboard => {
+                self.set_computer_keyboard_enabled(!self.computer_keyboard.enabled());
+            }
             MenuAction::SetVideoPanel(position) => {
                 self.monitor.position = position;
                 self.settings.video_panel = position;
@@ -4236,6 +4297,8 @@ impl KlyntoneApp {
                     "El plugin no está cargado; no se puede cargar su preset".to_string()
                 })?;
                 plugin.load_state(&data)?;
+                // The preset is newer than any state captured from a closed editor.
+                self.pending_plugin_states.remove(&slot.id);
                 self.sync_external_params(slot.id);
             }
             Ok(())
@@ -4329,9 +4392,10 @@ impl KlyntoneApp {
 
     fn close_native_editors(&mut self) {
         let open: Vec<PluginSlotId> = self.native_editors.keys().copied().collect();
-        for slot_id in open {
-            self.sync_external_params(slot_id);
+        for slot_id in &open {
+            self.sync_external_params(*slot_id);
         }
+        self.persist_plugin_states(&open);
         self.native_editors.clear();
     }
 
@@ -4394,6 +4458,7 @@ impl KlyntoneApp {
                 editor.close();
             }
             self.sync_external_params(slot_id);
+            self.persist_plugin_states(&[slot_id]);
         }
         if !self.native_editors.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(30));
@@ -4404,11 +4469,11 @@ impl KlyntoneApp {
         let Some(receiver) = self.midi_events.as_ref() else {
             return;
         };
-        let live_track = if self.is_playing() || self.midi_recording {
-            self.target_midi_track()
-        } else {
-            None
-        };
+        let live_track = live_midi_track(
+            self.is_playing(),
+            self.midi_recording,
+            self.target_midi_track(),
+        );
         let mut live = Vec::new();
         while let Ok(event) = receiver.try_recv() {
             if self.midi_recording {
@@ -4451,6 +4516,142 @@ impl KlyntoneApp {
                 message: LiveMidiMessage::AllNotesOff { channel: 0 },
             });
         }
+    }
+
+    fn send_computer_keyboard_commands(
+        &mut self,
+        track: Option<klyntone_core::TrackId>,
+        commands: Vec<crate::computer_keyboard::KeyboardCommand>,
+    ) {
+        let Some(track) = track else {
+            return;
+        };
+        let Some(producer) = self.live_midi_producer.as_mut() else {
+            return;
+        };
+        for command in commands {
+            let message = match command {
+                crate::computer_keyboard::KeyboardCommand::NoteOn { note, velocity } => {
+                    LiveMidiMessage::NoteOn {
+                        channel: 0,
+                        note,
+                        velocity,
+                    }
+                }
+                crate::computer_keyboard::KeyboardCommand::NoteOff { note } => {
+                    LiveMidiMessage::NoteOff { channel: 0, note }
+                }
+                crate::computer_keyboard::KeyboardCommand::AllNotesOff => {
+                    LiveMidiMessage::AllNotesOff { channel: 0 }
+                }
+            };
+            let _ = producer.push(LiveMidiCommand { track, message });
+        }
+    }
+
+    fn process_computer_keyboard(&mut self, ctx: &egui::Context) {
+        if !self.computer_keyboard.enabled() {
+            return;
+        }
+        let target = self.target_midi_track();
+        if target != self.computer_keyboard_track {
+            let commands = self.computer_keyboard.release_all();
+            self.send_computer_keyboard_commands(self.computer_keyboard_track, commands);
+            self.computer_keyboard_track = target;
+        }
+        let accepts_input = !ctx.egui_wants_keyboard_input()
+            && !ctx.input(|input| {
+                input.modifiers.command || input.modifiers.ctrl || input.modifiers.alt
+            });
+        if !accepts_input {
+            let commands = self.computer_keyboard.release_all();
+            self.send_computer_keyboard_commands(target, commands);
+            return;
+        }
+        let events = ctx.input(|input| input.events.clone());
+        let mut commands = Vec::new();
+        for event in events {
+            if let egui::Event::Key {
+                key,
+                pressed,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            {
+                commands.extend(
+                    self.computer_keyboard
+                        .handle_key(key, pressed, repeat, modifiers, true),
+                );
+            }
+        }
+        self.send_computer_keyboard_commands(target, commands);
+    }
+
+    fn set_computer_keyboard_enabled(&mut self, enabled: bool) {
+        let commands = self.computer_keyboard.set_enabled(enabled);
+        let track = self
+            .computer_keyboard_track
+            .or_else(|| self.target_midi_track());
+        self.send_computer_keyboard_commands(track, commands);
+        if enabled {
+            self.computer_keyboard_track = self.target_midi_track();
+            self.set_status(format!(
+                "Teclado MIDI activado (octava {})",
+                self.computer_keyboard.octave()
+            ));
+        } else {
+            self.computer_keyboard_track = None;
+            self.set_status("Teclado MIDI desactivado");
+        }
+    }
+
+    fn shift_computer_keyboard_octave(&mut self, delta: i8) {
+        let commands = self.computer_keyboard.shift_octave(delta);
+        let track = self
+            .computer_keyboard_track
+            .or_else(|| self.target_midi_track());
+        self.send_computer_keyboard_commands(track, commands);
+        if self.computer_keyboard.enabled() {
+            self.set_status(format!(
+                "Octava del teclado MIDI: {}",
+                self.computer_keyboard.octave()
+            ));
+        }
+    }
+
+    fn send_piano_roll_preview(&mut self, track: klyntone_core::TrackId, events: &[PreviewEvent]) {
+        let Some(producer) = self.live_midi_producer.as_mut() else {
+            return;
+        };
+        for event in events {
+            let _ = producer.push(LiveMidiCommand {
+                track,
+                message: preview_live_message(*event),
+            });
+        }
+    }
+
+    fn drain_piano_roll_preview(&mut self) {
+        let Some((track, _)) = self.piano_roll.target() else {
+            return;
+        };
+        let events = self.piano_roll.take_preview();
+        self.send_piano_roll_preview(track, &events);
+    }
+
+    fn release_piano_roll_preview(&mut self) {
+        let Some((track, _)) = self.piano_roll.target() else {
+            return;
+        };
+        self.piano_roll.queue_all_notes_off();
+        let events = self.piano_roll.take_preview();
+        self.send_piano_roll_preview(track, &events);
+    }
+
+    fn close_piano_roll(&mut self) {
+        self.release_piano_roll_preview();
+        self.piano_roll.close();
     }
 
     fn target_midi_track(&self) -> Option<klyntone_core::TrackId> {
@@ -4561,12 +4762,20 @@ impl KlyntoneApp {
     }
 
     fn open_native_editor(&mut self, slot_id: PluginSlotId) {
-        if self
-            .native_editors
-            .get(&slot_id)
-            .is_some_and(NativeEditor::is_open)
+        // Reopening from the app is also the restore path: no separate
+        // "restore" button is needed.
+        if let Some(editor) = self.native_editors.get_mut(&slot_id)
+            && editor.is_open()
         {
-            self.set_status("El editor nativo ya está abierto");
+            let hidden = editor.is_hidden();
+            if hidden {
+                editor.show();
+            }
+            self.set_status(if hidden {
+                "Editor nativo restaurado"
+            } else {
+                "El editor nativo ya está abierto"
+            });
             return;
         }
         self.native_editors.remove(&slot_id);
@@ -6106,21 +6315,72 @@ impl KlyntoneApp {
         }
     }
 
+    /// Captures the live state of the given plugins before they are closed or
+    /// recreated by an engine rebuild.
+    ///
+    /// With a project path the state is written to the usual sidecar. Without
+    /// one it stays in memory and is re-applied by [`Self::restore_plugin_states`],
+    /// so an untitled project does not lose changes made in a native editor.
+    fn persist_plugin_states(&mut self, slot_ids: &[PluginSlotId]) {
+        let project_path = self.project_path.clone();
+        for slot_id in slot_ids {
+            let Some(slot) = self.effect_slot_by_id(*slot_id) else {
+                continue;
+            };
+            let Some(plugin) = self.plugin_instances.get(*slot_id) else {
+                continue;
+            };
+            let data = match plugin.save_state() {
+                Ok(data) => data,
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        plugin = %slot.name,
+                        "plugin editor state serialisation failed"
+                    );
+                    continue;
+                }
+            };
+            let sidecar = project_path
+                .as_deref()
+                .and_then(|project_path| self.plugin_state_path(&slot, Some(project_path)));
+            persist_plugin_state(
+                *slot_id,
+                &slot.name,
+                &data,
+                sidecar.as_deref(),
+                &mut self.pending_plugin_states,
+            );
+        }
+    }
+
     fn restore_plugin_states(&mut self) {
         let project_path = self.project_path.clone();
         let slots = self.plugin_slots();
         let mut restored = 0usize;
         let mut failed = 0usize;
         for slot in slots {
+            let Some(plugin) = self.plugin_instances.get(slot.id) else {
+                continue;
+            };
+            // State captured from a closed editor (untitled or failed sidecar
+            // write) is newer than anything already on disk.
+            if let Some(data) = self.pending_plugin_states.get(&slot.id).cloned() {
+                match plugin.load_state(&data) {
+                    Ok(()) => restored += 1,
+                    Err(error) => {
+                        failed += 1;
+                        tracing::warn!(%error, plugin = %slot.name, "plugin state restore from memory failed");
+                    }
+                }
+                continue;
+            }
             let Some(path) = self.plugin_state_path(&slot, project_path.as_deref()) else {
                 continue;
             };
             if !path.is_file() {
                 continue;
             }
-            let Some(plugin) = self.plugin_instances.get(slot.id) else {
-                continue;
-            };
             match crate::plugin_state::load_state_file(&path)
                 .and_then(|data| plugin.load_state(&data))
             {
@@ -6341,7 +6601,7 @@ impl KlyntoneApp {
 
     fn apply_piano_roll(&mut self) {
         let Some((track_id, clip_id)) = self.piano_roll.target() else {
-            self.piano_roll.close();
+            self.close_piano_roll();
             return;
         };
         let notes = self.piano_roll.notes().to_vec();
@@ -6353,7 +6613,7 @@ impl KlyntoneApp {
         });
         match result {
             Ok(()) => {
-                self.restart_audio_preserving_transport();
+                self.publish_midi_clips();
                 self.set_status("MIDI actualizado");
             }
             Err(error) => self.set_status(format!("No se pudo guardar el MIDI: {error}")),
@@ -6372,6 +6632,31 @@ impl KlyntoneApp {
                             .color(theme::TEXT_DIM),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.computer_keyboard.enabled() {
+                            if ui
+                                .small_button("+")
+                                .on_hover_text("Subir octava (])")
+                                .clicked()
+                            {
+                                self.shift_computer_keyboard_octave(1);
+                            }
+                            ui.label(
+                                RichText::new(format!(
+                                    "Teclado MIDI · octava {}",
+                                    self.computer_keyboard.octave()
+                                ))
+                                .small()
+                                .color(theme::ACCENT_WARM),
+                            );
+                            if ui
+                                .small_button("−")
+                                .on_hover_text("Bajar octava ([)")
+                                .clicked()
+                            {
+                                self.shift_computer_keyboard_octave(-1);
+                            }
+                            ui.separator();
+                        }
                         if let Some(error) = &self.master_fx_error {
                             ui.colored_label(
                                 Color32::from_rgb(220, 150, 80),
@@ -6705,6 +6990,7 @@ impl eframe::App for KlyntoneApp {
         if self.history.revision() != self.last_snapshot_revision {
             self.automation_store
                 .store(Arc::new(self.history.project().automation.clone()));
+            self.publish_midi_clips();
             self.rebuild_snapshot();
         }
         self.maybe_autosave();
@@ -6784,6 +7070,7 @@ impl eframe::App for KlyntoneApp {
         self.was_playing = playing;
 
         self.handle_shortcuts(&ctx);
+        self.process_computer_keyboard(&ctx);
         self.update_video_frame(&ctx);
 
         self.show_menu_bar(ui);
@@ -6849,9 +7136,11 @@ impl eframe::App for KlyntoneApp {
             self.apply_piano_roll();
         }
         if self.piano_roll.take_cancel() {
-            self.piano_roll.close();
+            self.close_piano_roll();
             self.settings.bottom_dock_tab = BottomDockTab::Video;
         }
+        self.piano_roll.poll_pointer_release(&ctx);
+        self.drain_piano_roll_preview();
 
         if let Some(handle) = &self.handle {
             handle.set_test_tone(self.settings.test_tone);
@@ -6859,6 +7148,7 @@ impl eframe::App for KlyntoneApp {
     }
 
     fn on_exit(&mut self) {
+        self.set_computer_keyboard_enabled(false);
         if self.midi_recording {
             self.stop_midi_recording();
         }
@@ -6883,6 +7173,34 @@ impl eframe::App for KlyntoneApp {
         self.settings.timeline_zoom = self.timeline.pixels_per_second;
         self.settings.save();
     }
+}
+
+/// Saves an editor's state to its sidecar, or keeps it in memory when the
+/// project has no path yet.
+///
+/// The memory cache is what [`KlyntoneApp::restore_plugin_states`] applies
+/// after rebuilding the engine, so untitled projects do not lose changes made
+/// in a native editor.
+fn persist_plugin_state(
+    slot_id: PluginSlotId,
+    slot_name: &str,
+    data: &[u8],
+    sidecar: Option<&Path>,
+    cache: &mut HashMap<PluginSlotId, Vec<u8>>,
+) {
+    if let Some(path) = sidecar {
+        match crate::plugin_state::save_state_file(path, data) {
+            Ok(()) => {
+                cache.remove(&slot_id);
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %path.display(), "plugin state save failed");
+            }
+        }
+    }
+    cache.insert(slot_id, data.to_vec());
+    tracing::debug!(plugin = %slot_name, "plugin editor state kept in memory");
 }
 
 fn paint_control_bar_background(painter: &egui::Painter, rect: egui::Rect) {
@@ -7033,6 +7351,31 @@ fn uhe_data_available(slot: &EffectSlot, _parent_x11: Option<u32>) -> bool {
         .any(|path| path.is_dir() && contains_file(&path, 4))
 }
 
+/// Live MIDI follows the selected or armed instrument even while the transport
+/// is stopped: the processor renders instrument tracks unconditionally.
+fn live_midi_track(
+    _playing: bool,
+    _midi_recording: bool,
+    target: Option<klyntone_core::TrackId>,
+) -> Option<klyntone_core::TrackId> {
+    target
+}
+
+fn preview_live_message(event: PreviewEvent) -> LiveMidiMessage {
+    match event {
+        PreviewEvent::NoteOn { pitch, velocity } => LiveMidiMessage::NoteOn {
+            channel: 0,
+            note: pitch,
+            velocity,
+        },
+        PreviewEvent::NoteOff { pitch } => LiveMidiMessage::NoteOff {
+            channel: 0,
+            note: pitch,
+        },
+        PreviewEvent::AllNotesOff => LiveMidiMessage::AllNotesOff { channel: 0 },
+    }
+}
+
 fn live_midi_message(message: &midi_input::MidiMessage) -> Option<LiveMidiMessage> {
     match *message {
         midi_input::MidiMessage::NoteOn {
@@ -7078,5 +7421,115 @@ fn input_label(input: &InputSource) -> String {
         InputSource::Stereo(left, right) => {
             format!("Estéreo {}-{}", left + 1, right + 1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_midi_routes_with_transport_stopped() {
+        let track = klyntone_core::TrackId::new();
+        assert_eq!(
+            live_midi_track(false, false, Some(track)),
+            Some(track),
+            "stopped transport must still reach the target instrument"
+        );
+        assert_eq!(live_midi_track(true, false, Some(track)), Some(track));
+        assert_eq!(live_midi_track(false, true, Some(track)), Some(track));
+        assert_eq!(live_midi_track(false, false, None), None);
+    }
+
+    #[test]
+    fn preview_events_map_to_live_midi() {
+        assert_eq!(
+            preview_live_message(PreviewEvent::NoteOn {
+                pitch: 60,
+                velocity: 100
+            }),
+            LiveMidiMessage::NoteOn {
+                channel: 0,
+                note: 60,
+                velocity: 100
+            }
+        );
+        assert_eq!(
+            preview_live_message(PreviewEvent::NoteOff { pitch: 60 }),
+            LiveMidiMessage::NoteOff {
+                channel: 0,
+                note: 60
+            }
+        );
+        assert_eq!(
+            preview_live_message(PreviewEvent::AllNotesOff),
+            LiveMidiMessage::AllNotesOff { channel: 0 }
+        );
+    }
+
+    #[test]
+    fn editor_state_survives_rebuild_without_project_path() {
+        use crate::plugin_instances::SharedVst2;
+
+        let path = Path::new("/usr/lib/vst/ZynAddSubFX.so");
+        if !path.is_file() {
+            return;
+        }
+        let slot_id = PluginSlotId::new();
+        let parameters = BTreeMap::new();
+        let shared = SharedVst2::load(path, 48_000, 512, &parameters).expect("load Zyn");
+        let state = SharedPlugin::Vst2(shared.clone())
+            .save_state()
+            .expect("serialise editor state");
+
+        let mut cache = HashMap::new();
+        persist_plugin_state(slot_id, "ZynAddSubFX", &state, None, &mut cache);
+        assert_eq!(cache.get(&slot_id), Some(&state));
+
+        // Simulate `start_audio`: a fresh instance receives the cached blob.
+        let rebuilt = SharedVst2::load(path, 48_000, 512, &parameters).expect("reload Zyn");
+        SharedPlugin::Vst2(rebuilt.clone())
+            .load_state(cache.get(&slot_id).expect("cached state"))
+            .expect("restore state");
+        assert!(rebuilt.state_restored());
+        assert_eq!(
+            rebuilt.lock().get_chunk().expect("rebuilt chunk"),
+            shared.lock().get_chunk().expect("original chunk")
+        );
+    }
+
+    #[test]
+    fn editor_state_is_written_to_sidecar_when_project_has_path() {
+        use crate::plugin_instances::SharedVst2;
+
+        let path = Path::new("/usr/lib/vst/ZynAddSubFX.so");
+        if !path.is_file() {
+            return;
+        }
+        let slot_id = PluginSlotId::new();
+        let parameters = BTreeMap::new();
+        let shared = SharedVst2::load(path, 48_000, 512, &parameters).expect("load Zyn");
+        let plugin = SharedPlugin::Vst2(shared);
+        let state = plugin.save_state().expect("serialise editor state");
+        let directory = std::env::temp_dir().join(format!(
+            "klyntone-editor-state-{}-{}",
+            std::process::id(),
+            slot_id
+        ));
+        std::fs::create_dir_all(&directory).expect("create temp dir");
+        let sidecar = directory.join("state.bin");
+
+        let mut cache = HashMap::from([(slot_id, vec![1, 2, 3])]);
+        persist_plugin_state(slot_id, "ZynAddSubFX", &state, Some(&sidecar), &mut cache);
+        assert!(
+            !cache.contains_key(&slot_id),
+            "sidecar write clears the cache"
+        );
+        assert_eq!(
+            crate::plugin_state::load_state_file(&sidecar).expect("read sidecar"),
+            state
+        );
+
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

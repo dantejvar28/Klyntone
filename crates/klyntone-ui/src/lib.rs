@@ -21,7 +21,7 @@ pub use icons::{
     IconSet, icon_button, icon_button_active, icon_button_framed, icon_label, paint_icon,
 };
 pub use knob::{Knob, knob_angle};
-pub use piano_roll::PianoRoll;
+pub use piano_roll::{PianoRoll, PreviewEvent};
 pub use sample_editor::SampleEditor;
 pub use theme::apply_theme;
 pub use timeline::{TimelineAction, TimelineState, TimelineWidget};

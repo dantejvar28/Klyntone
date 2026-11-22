@@ -1,0 +1,349 @@
+//! Teclado de la computadora como teclado MIDI de dos octavas.
+//!
+//! La fila inferior (`Z S X D C V G B H N J M`) toca la octava base y la
+//! superior (`Q 2 W 3 E R 5 T 6 Y 7 U`) la siguiente. `I` es el C de la octava
+//! posterior. La octava se cambia con `[` / `]` (o Mayús+`Z` / Mayús+`X`).
+
+use std::collections::BTreeMap;
+
+use eframe::egui::{Key, Modifiers};
+
+pub const MIN_OCTAVE: u8 = 0;
+pub const MAX_OCTAVE: u8 = 8;
+pub const DEFAULT_OCTAVE: u8 = 4;
+pub const NOTE_VELOCITY: u8 = 100;
+
+const LOWER_ROW: [(Key, u8); 12] = [
+    (Key::Z, 0),
+    (Key::S, 1),
+    (Key::X, 2),
+    (Key::D, 3),
+    (Key::C, 4),
+    (Key::V, 5),
+    (Key::G, 6),
+    (Key::B, 7),
+    (Key::H, 8),
+    (Key::N, 9),
+    (Key::J, 10),
+    (Key::M, 11),
+];
+
+const UPPER_ROW: [(Key, u8); 12] = [
+    (Key::Q, 12),
+    (Key::Num2, 13),
+    (Key::W, 14),
+    (Key::Num3, 15),
+    (Key::E, 16),
+    (Key::R, 17),
+    (Key::Num5, 18),
+    (Key::T, 19),
+    (Key::Num6, 20),
+    (Key::Y, 21),
+    (Key::Num7, 22),
+    (Key::U, 23),
+];
+
+/// Acción MIDI generada por el teclado de la computadora.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyboardCommand {
+    NoteOn { note: u8, velocity: u8 },
+    NoteOff { note: u8 },
+    AllNotesOff,
+}
+
+/// Semitono de una tecla respecto de la octava base.
+pub fn semitone_for_key(key: Key) -> Option<u8> {
+    if key == Key::I {
+        return Some(24);
+    }
+    LOWER_ROW
+        .iter()
+        .chain(UPPER_ROW.iter())
+        .find_map(|(candidate, semitone)| (*candidate == key).then_some(*semitone))
+}
+
+/// Nota MIDI de una tecla para la octava base dada.
+///
+/// Las notas fuera de 0..=127 se descartan: con la octava 8 la fila superior
+/// se acerca al límite de MIDI.
+pub fn note_for_key(key: Key, base_octave: u8) -> Option<u8> {
+    let semitone = semitone_for_key(key)? as u16;
+    let note = (base_octave.min(MAX_OCTAVE) as u16 + 1) * 12 + semitone;
+    (note <= 127).then_some(note as u8)
+}
+
+/// Desplazamiento de octava solicitado por una tecla.
+pub fn octave_delta_for_key(key: Key, modifiers: Modifiers) -> Option<i8> {
+    match key {
+        Key::OpenBracket | Key::Minus => Some(-1),
+        Key::CloseBracket | Key::Equals | Key::Plus => Some(1),
+        Key::Z if modifiers.shift => Some(-1),
+        Key::X if modifiers.shift => Some(1),
+        _ => None,
+    }
+}
+
+/// Aplica `delta` a la octava base respetando los límites.
+pub fn shift_octave(octave: u8, delta: i8) -> u8 {
+    (octave as i16 + delta as i16).clamp(MIN_OCTAVE as i16, MAX_OCTAVE as i16) as u8
+}
+
+/// Estado del teclado de la computadora: octava actual y teclas sostenidas.
+#[derive(Debug, Clone)]
+pub struct KeyboardState {
+    enabled: bool,
+    octave: u8,
+    held: BTreeMap<Key, u8>,
+}
+
+impl Default for KeyboardState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            octave: DEFAULT_OCTAVE,
+            held: BTreeMap::new(),
+        }
+    }
+}
+
+impl KeyboardState {
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn octave(&self) -> u8 {
+        self.octave
+    }
+
+    /// Activa o desactiva el teclado. Al desactivarlo suelta todas las notas.
+    pub fn set_enabled(&mut self, enabled: bool) -> Vec<KeyboardCommand> {
+        if self.enabled == enabled {
+            return Vec::new();
+        }
+        self.enabled = enabled;
+        self.held.clear();
+        if enabled {
+            Vec::new()
+        } else {
+            vec![KeyboardCommand::AllNotesOff]
+        }
+    }
+
+    /// Olvida las notas sostenidas sin emitir MIDI (el motor fue reconstruido).
+    pub fn forget_notes(&mut self) {
+        self.held.clear();
+    }
+
+    /// Cambia la octava; cualquier nota sostenida se suelta antes.
+    pub fn shift_octave(&mut self, delta: i8) -> Vec<KeyboardCommand> {
+        let commands = self.release_all();
+        self.octave = shift_octave(self.octave, delta);
+        commands
+    }
+
+    /// Suelta todas las notas sostenidas con un único All Notes Off.
+    pub fn release_all(&mut self) -> Vec<KeyboardCommand> {
+        if self.held.is_empty() {
+            return Vec::new();
+        }
+        self.held.clear();
+        vec![KeyboardCommand::AllNotesOff]
+    }
+
+    /// Procesa una tecla de egui.
+    ///
+    /// `accepts_input` es falso cuando el foco está en un campo de texto o
+    /// DragValue, o cuando hay Ctrl/Alt: en ese caso se sueltan las notas y no
+    /// se disparan nuevas.
+    pub fn handle_key(
+        &mut self,
+        key: Key,
+        pressed: bool,
+        repeat: bool,
+        modifiers: Modifiers,
+        accepts_input: bool,
+    ) -> Vec<KeyboardCommand> {
+        if !self.enabled {
+            return Vec::new();
+        }
+        if !accepts_input || modifiers.command || modifiers.ctrl || modifiers.alt {
+            return self.release_all();
+        }
+        if !pressed {
+            return self
+                .held
+                .remove(&key)
+                .map(|note| vec![KeyboardCommand::NoteOff { note }])
+                .unwrap_or_default();
+        }
+        if repeat {
+            return Vec::new();
+        }
+        if let Some(delta) = octave_delta_for_key(key, modifiers) {
+            return self.shift_octave(delta);
+        }
+        // Mayús se reserva para los atajos existentes (Mayús+D/S/E/T, etc.).
+        if modifiers.shift || self.held.contains_key(&key) {
+            return Vec::new();
+        }
+        let Some(note) = note_for_key(key, self.octave) else {
+            return Vec::new();
+        };
+        self.held.insert(key, note);
+        vec![KeyboardCommand::NoteOn {
+            note,
+            velocity: NOTE_VELOCITY,
+        }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_two_octaves_and_next_c() {
+        assert_eq!(note_for_key(Key::Z, 4), Some(60));
+        assert_eq!(note_for_key(Key::S, 4), Some(61));
+        assert_eq!(note_for_key(Key::X, 4), Some(62));
+        assert_eq!(note_for_key(Key::M, 4), Some(71));
+        assert_eq!(note_for_key(Key::Q, 4), Some(72));
+        assert_eq!(note_for_key(Key::U, 4), Some(83));
+        assert_eq!(note_for_key(Key::I, 4), Some(84));
+        assert_eq!(note_for_key(Key::Space, 4), None);
+        assert_eq!(note_for_key(Key::Num2, 4), Some(73));
+    }
+
+    #[test]
+    fn octave_is_clamped_to_supported_range() {
+        assert_eq!(shift_octave(MIN_OCTAVE, -1), MIN_OCTAVE);
+        assert_eq!(shift_octave(MAX_OCTAVE, 1), MAX_OCTAVE);
+        assert_eq!(shift_octave(4, 1), 5);
+        assert_eq!(shift_octave(4, -1), 3);
+        assert_eq!(note_for_key(Key::Z, MIN_OCTAVE), Some(12));
+        assert_eq!(note_for_key(Key::Z, MAX_OCTAVE), Some(108));
+    }
+
+    #[test]
+    fn press_and_release_emit_note_on_and_off() {
+        let mut state = KeyboardState::default();
+        state.set_enabled(true);
+        assert_eq!(
+            state.handle_key(Key::Z, true, false, Modifiers::NONE, true),
+            vec![KeyboardCommand::NoteOn {
+                note: 60,
+                velocity: NOTE_VELOCITY,
+            }]
+        );
+        assert_eq!(
+            state.handle_key(Key::Z, true, true, Modifiers::NONE, true),
+            Vec::new(),
+            "key repeat must not retrigger the note"
+        );
+        assert_eq!(
+            state.handle_key(Key::Z, false, false, Modifiers::NONE, true),
+            vec![KeyboardCommand::NoteOff { note: 60 }]
+        );
+        assert_eq!(
+            state.handle_key(Key::Z, false, false, Modifiers::NONE, true),
+            Vec::new(),
+            "a second release is ignored"
+        );
+    }
+
+    #[test]
+    fn focus_or_modifier_blocks_notes_and_releases_held() {
+        let mut state = KeyboardState::default();
+        state.set_enabled(true);
+        assert!(
+            state
+                .handle_key(Key::Z, true, false, Modifiers::NONE, false)
+                .is_empty(),
+            "a focused text field must swallow note keys"
+        );
+        assert!(
+            state
+                .handle_key(Key::Z, true, false, Modifiers::CTRL, true)
+                .is_empty()
+        );
+        assert!(
+            state
+                .handle_key(Key::Z, true, false, Modifiers::ALT, true)
+                .is_empty()
+        );
+
+        let _ = state.handle_key(Key::Z, true, false, Modifiers::NONE, true);
+        assert_eq!(
+            state.handle_key(Key::X, true, false, Modifiers::CTRL, true),
+            vec![KeyboardCommand::AllNotesOff],
+            "holding Ctrl releases the note that is sounding"
+        );
+    }
+
+    #[test]
+    fn disabling_sends_all_notes_off() {
+        let mut state = KeyboardState::default();
+        assert!(state.set_enabled(true).is_empty());
+        let _ = state.handle_key(Key::Z, true, false, Modifiers::NONE, true);
+        assert_eq!(state.set_enabled(false), vec![KeyboardCommand::AllNotesOff]);
+        assert!(!state.enabled());
+        assert!(
+            state
+                .handle_key(Key::Z, true, false, Modifiers::NONE, true)
+                .is_empty(),
+            "a disabled keyboard ignores keys"
+        );
+    }
+
+    #[test]
+    fn octave_keys_shift_and_release_held_notes() {
+        let mut state = KeyboardState::default();
+        state.set_enabled(true);
+        let _ = state.handle_key(Key::Z, true, false, Modifiers::NONE, true);
+        assert_eq!(
+            state.handle_key(Key::CloseBracket, true, false, Modifiers::NONE, true),
+            vec![KeyboardCommand::AllNotesOff]
+        );
+        assert_eq!(state.octave(), 5);
+        assert_eq!(
+            state.handle_key(Key::Z, true, false, Modifiers::NONE, true),
+            vec![KeyboardCommand::NoteOn {
+                note: 72,
+                velocity: NOTE_VELOCITY,
+            }]
+        );
+
+        let mut state = KeyboardState::default();
+        state.set_enabled(true);
+        for _ in 0..20 {
+            let _ = state.shift_octave(1);
+        }
+        assert_eq!(state.octave(), MAX_OCTAVE);
+        for _ in 0..20 {
+            let _ = state.shift_octave(-1);
+        }
+        assert_eq!(state.octave(), MIN_OCTAVE);
+    }
+
+    #[test]
+    fn shift_plus_z_x_changes_octave_without_playing() {
+        let mut state = KeyboardState::default();
+        state.set_enabled(true);
+        assert_eq!(
+            state.handle_key(Key::Z, true, false, Modifiers::SHIFT, true),
+            Vec::new()
+        );
+        assert_eq!(state.octave(), 3);
+        assert_eq!(
+            state.handle_key(Key::X, true, false, Modifiers::SHIFT, true),
+            Vec::new()
+        );
+        assert_eq!(state.octave(), 4);
+        assert!(
+            state
+                .handle_key(Key::D, true, false, Modifiers::SHIFT, true)
+                .is_empty(),
+            "Shift keeps the existing application shortcuts untouched"
+        );
+    }
+}

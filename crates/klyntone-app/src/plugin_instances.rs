@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use klyntone_core::{PluginFormat, PluginSlotId};
@@ -32,6 +33,17 @@ pub struct SharedVst2 {
     pub outputs: usize,
     pub latency: usize,
     pub has_editor: bool,
+    /// `AEffect::numPrograms` reported at load time.
+    pub num_programs: i32,
+    /// Set once a project/preset state blob has been applied to this instance.
+    ///
+    /// The processor uses this to avoid sending an initial program change that
+    /// would replace the restored instrument (ZynAddSubFX has one empty
+    /// program and `0xC0 0` destroys the restored part).
+    state_restored: AtomicBool,
+    /// Audio blocks where `try_lock` failed and the processor had to use the
+    /// previous block as a fallback.  Read by the processor for debug logging.
+    audio_lock_misses: AtomicU64,
 }
 
 // Safety: all plugin access goes through `plugin`; see the type docs.
@@ -48,6 +60,11 @@ pub struct SharedVst3 {
     pub inputs: usize,
     pub outputs: usize,
     pub latency: usize,
+    /// Set once a project/preset state blob has been applied to this instance.
+    state_restored: AtomicBool,
+    /// Audio blocks where `try_lock` failed and the processor had to use the
+    /// previous block as a fallback.  Read by the processor for debug logging.
+    audio_lock_misses: AtomicU64,
 }
 
 /// An LV2 instance shared between playback and the generic parameter panel.
@@ -115,6 +132,9 @@ impl SharedVst2 {
             outputs: info.num_outputs.clamp(1, 64) as usize,
             latency: info.initial_delay.max(0) as usize,
             has_editor: info.has_editor,
+            num_programs: info.num_programs,
+            state_restored: AtomicBool::new(false),
+            audio_lock_misses: AtomicU64::new(0),
         }))
     }
 
@@ -122,6 +142,26 @@ impl SharedVst2 {
         self.plugin
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether a state blob has already been applied to this instance.
+    pub fn state_restored(&self) -> bool {
+        self.state_restored.load(Ordering::Relaxed)
+    }
+
+    fn mark_state_restored(&self) {
+        self.state_restored.store(true, Ordering::Relaxed);
+    }
+
+    /// Records an audio block that could not lock the plugin (the editor held
+    /// it) and therefore used the fallback repeat/fade path.
+    pub fn record_audio_lock_miss(&self) {
+        self.audio_lock_misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Total audio blocks that used the fallback because `try_lock` failed.
+    pub fn audio_lock_misses(&self) -> u64 {
+        self.audio_lock_misses.load(Ordering::Relaxed)
     }
 
     /// Non-blocking variant for the audio callback. Opening a native editor can
@@ -205,6 +245,8 @@ impl SharedVst3 {
             inputs,
             outputs,
             latency,
+            state_restored: AtomicBool::new(false),
+            audio_lock_misses: AtomicU64::new(0),
         }))
     }
 
@@ -212,6 +254,36 @@ impl SharedVst3 {
         self.plugin
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Non-blocking variant for the audio callback; see
+    /// [`SharedVst2::try_lock`].
+    pub fn try_lock(&self) -> Option<MutexGuard<'_, vst3_host::Plugin>> {
+        match self.plugin.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// Whether a state blob has already been applied to this instance.
+    pub fn state_restored(&self) -> bool {
+        self.state_restored.load(Ordering::Relaxed)
+    }
+
+    fn mark_state_restored(&self) {
+        self.state_restored.store(true, Ordering::Relaxed);
+    }
+
+    /// Records an audio block that could not lock the plugin (the editor held
+    /// it) and therefore used the fallback repeat/fade path.
+    pub fn record_audio_lock_miss(&self) {
+        self.audio_lock_misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Total audio blocks that used the fallback because `try_lock` failed.
+    pub fn audio_lock_misses(&self) -> u64 {
+        self.audio_lock_misses.load(Ordering::Relaxed)
     }
 
     pub fn parameters(&self) -> Vec<PluginParameterInfo> {
@@ -287,19 +359,25 @@ fn load_vst2_state(plugin: &SharedVst2, data: &[u8]) -> Result<(), String> {
     let (kind, payload) = data
         .split_first()
         .ok_or_else(|| "estado VST2 vacío".to_string())?;
-    let mut plugin = plugin.lock();
-    if *kind == VST2_STATE_PARAMETERS {
-        return load_vst2_parameters(&mut plugin, payload);
-    }
-    if payload.is_empty() {
-        return Err("estado VST2 sin datos de chunk".to_string());
-    }
-    let result = match *kind {
-        VST2_STATE_BANK => plugin.set_chunk(payload),
-        VST2_STATE_PROGRAM => plugin.set_program_chunk(payload),
-        other => return Err(format!("tipo de estado VST2 desconocido: {other}")),
+    let result = {
+        let mut guard = plugin.lock();
+        if *kind == VST2_STATE_PARAMETERS {
+            load_vst2_parameters(&mut guard, payload)
+        } else if payload.is_empty() {
+            Err("estado VST2 sin datos de chunk".to_string())
+        } else {
+            let result = match *kind {
+                VST2_STATE_BANK => guard.set_chunk(payload),
+                VST2_STATE_PROGRAM => guard.set_program_chunk(payload),
+                other => return Err(format!("tipo de estado VST2 desconocido: {other}")),
+            };
+            result.map_err(|error| format!("estado VST2: {error}"))
+        }
     };
-    result.map_err(|error| format!("estado VST2: {error}"))
+    if result.is_ok() {
+        plugin.mark_state_restored();
+    }
+    result
 }
 
 fn load_vst2_parameters(plugin: &mut Vst2Plugin, data: &[u8]) -> Result<(), String> {
@@ -421,10 +499,14 @@ impl SharedPlugin {
         }
         match self {
             Self::Vst2(plugin) => load_vst2_state(plugin, data),
-            Self::Vst3(plugin) => plugin
-                .lock()
-                .load_state(data)
-                .map_err(|error| format!("estado VST3: {error}")),
+            Self::Vst3(plugin) => {
+                plugin
+                    .lock()
+                    .load_state(data)
+                    .map_err(|error| format!("estado VST3: {error}"))?;
+                plugin.mark_state_restored();
+                Ok(())
+            }
             Self::Lv2(plugin) => plugin.lock().load_state(data),
         }
     }
@@ -588,6 +670,24 @@ mod tests {
         plugin.set_parameter(0, 0.1).expect("set parameter");
         plugin.load_state(&state).expect("load VST2 state");
         assert!((plugin.parameters()[0].value - 0.8).abs() < 0.01);
+    }
+
+    #[test]
+    fn vst2_state_load_marks_state_restored() {
+        let path = Path::new("/usr/lib/vst/ZynAddSubFX.so");
+        if !path.is_file() {
+            return;
+        }
+        let plugin = load_vst2(path, 48_000, 512, &BTreeMap::new()).expect("load Zyn");
+        assert_eq!(plugin.num_programs, 1);
+        assert!(!plugin.state_restored());
+        let state = SharedPlugin::Vst2(plugin.clone())
+            .save_state()
+            .expect("save Zyn state");
+        SharedPlugin::Vst2(plugin.clone())
+            .load_state(&state)
+            .expect("restore Zyn state");
+        assert!(plugin.state_restored());
     }
 
     #[test]

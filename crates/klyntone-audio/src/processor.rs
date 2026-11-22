@@ -45,6 +45,29 @@ pub trait ProjectProcessor: Send {
         frames: usize,
     ) -> Result<(), String>;
 
+    /// Renders live input only, with the transport stopped.
+    ///
+    /// The engine calls this instead of [`Self::process`] while playback is
+    /// paused, so that live MIDI (the piano-roll preview, an external keyboard)
+    /// still reaches the instruments.  Implementations must render instrument
+    /// tracks and the master chain but must *not* render timeline clips, and
+    /// must not advance any playhead; `playhead` is the frozen transport
+    /// position, useful for automation and clip-independent scheduling.
+    ///
+    /// With no live input the output is silence.  The default implementation
+    /// writes nothing, leaving the caller's buffer untouched (the engine hands
+    /// over a zeroed buffer, so the result is silence).
+    fn process_live(
+        &mut self,
+        snapshot: &crate::MixSnapshot,
+        playhead: i64,
+        out: &mut [f32],
+        frames: usize,
+    ) -> Result<(), String> {
+        let _ = (snapshot, playhead, out, frames);
+        Ok(())
+    }
+
     /// Reported latency in samples. No automatic delay compensation is done.
     fn latency_samples(&self) -> usize {
         0

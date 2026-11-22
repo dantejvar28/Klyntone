@@ -63,6 +63,7 @@ fn loads_metadata_parameters_and_state() {
     assert_eq!(info.vendor, "Klyntone Tests");
     assert_eq!(info.product, "Mock VST2");
     assert_eq!(info.num_params, 1);
+    assert_eq!(info.num_programs, 1);
     assert_eq!(info.num_inputs, 2);
     assert_eq!(info.num_outputs, 2);
     assert_eq!(info.initial_delay, 0);
