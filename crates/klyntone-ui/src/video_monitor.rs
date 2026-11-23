@@ -42,6 +42,9 @@ pub struct VideoMonitor {
     pub maximized: bool,
     pub last_frame_size: Option<(u32, u32)>,
     pub last_frame_time: f64,
+    /// When true the monitor stays black instead of drawing the test pattern
+    /// (used when the playhead is past the end of the video asset).
+    pub blank: bool,
 }
 
 impl Default for VideoMonitor {
@@ -51,6 +54,7 @@ impl Default for VideoMonitor {
             maximized: false,
             last_frame_size: None,
             last_frame_time: 0.0,
+            blank: false,
         }
     }
 }
@@ -59,6 +63,14 @@ impl VideoMonitor {
     pub fn set_frame(&mut self, width: u32, height: u32, time: f64) {
         self.last_frame_size = Some((width, height));
         self.last_frame_time = time;
+        self.blank = false;
+    }
+
+    /// Forces the monitor to render a black frame, for example past the end of
+    /// the video asset where no real frame exists.
+    pub fn set_blank(&mut self) {
+        self.last_frame_size = None;
+        self.blank = true;
     }
 
     /// Draws the monitor inside the current ui. The caller is responsible for
@@ -99,7 +111,7 @@ impl VideoMonitor {
                 Stroke::new(1.0, Color32::from_white_alpha(30)),
                 egui::StrokeKind::Inside,
             );
-        } else {
+        } else if !self.blank {
             self.paint_test_pattern(&painter, content);
         }
 

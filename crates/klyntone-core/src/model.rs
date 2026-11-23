@@ -8,6 +8,211 @@ use crate::ids::{AssetId, AutomationLaneId, ClipId, MarkerId, MidiNoteId, Plugin
 
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Supported range for the per-track waveform drawing amplitude.
+pub const MIN_WAVEFORM_SCALE: f32 = 0.5;
+pub const MAX_WAVEFORM_SCALE: f32 = 8.0;
+pub const DEFAULT_WAVEFORM_SCALE: f32 = 1.0;
+
+/// Clamps a waveform drawing scale, falling back to the default for NaN or
+/// infinite values.
+pub fn clamp_waveform_scale(scale: f32) -> f32 {
+    if scale.is_finite() {
+        scale.clamp(MIN_WAVEFORM_SCALE, MAX_WAVEFORM_SCALE)
+    } else {
+        DEFAULT_WAVEFORM_SCALE
+    }
+}
+
+fn default_waveform_scale() -> f32 {
+    DEFAULT_WAVEFORM_SCALE
+}
+
+/// Lowest value accepted by a clip volume envelope (silence).
+pub const MIN_VOLUME_ENVELOPE: f32 = 0.0;
+/// Highest value accepted by a clip volume envelope (about +6 dB).
+pub const MAX_VOLUME_ENVELOPE: f32 = 2.0;
+/// Neutral volume envelope value (no change).
+pub const DEFAULT_VOLUME_ENVELOPE: f32 = 1.0;
+/// Leftmost value accepted by a clip pan envelope.
+pub const MIN_PAN_ENVELOPE: f32 = -1.0;
+/// Rightmost value accepted by a clip pan envelope.
+pub const MAX_PAN_ENVELOPE: f32 = 1.0;
+/// Neutral pan envelope value (center).
+pub const DEFAULT_PAN_ENVELOPE: f32 = 0.0;
+/// Two envelope points closer than this are the same position. Keeps a
+/// dragged vertex from producing zero-length segments.
+pub const ENVELOPE_POSITION_EPSILON: f64 = 0.001;
+
+/// One vertex of a clip-local linear envelope.
+///
+/// `position` is relative to the clip: `0.0` is the clip start and `1.0` the
+/// clip end, so trimming or moving a clip keeps the envelope attached to its
+/// content.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EnvelopePoint {
+    pub position: f64,
+    pub value: f32,
+}
+
+/// Clamps a volume envelope value to `0.0..=2.0`, mapping non-finite input to
+/// the neutral value.
+pub fn clamp_volume_envelope(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(MIN_VOLUME_ENVELOPE, MAX_VOLUME_ENVELOPE)
+    } else {
+        DEFAULT_VOLUME_ENVELOPE
+    }
+}
+
+/// Clamps a pan envelope value to `-1.0..=1.0`, mapping non-finite input to the
+/// neutral value.
+pub fn clamp_pan_envelope(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(MIN_PAN_ENVELOPE, MAX_PAN_ENVELOPE)
+    } else {
+        DEFAULT_PAN_ENVELOPE
+    }
+}
+
+/// Linearly interpolates an envelope at a clip-local `position`.
+///
+/// Empty envelopes return `default`. Before the first point and after the last
+/// point the boundary value is held.
+pub fn envelope_value_at(points: &[EnvelopePoint], position: f64, default: f32) -> f32 {
+    if points.is_empty() {
+        return default;
+    }
+    if !position.is_finite() {
+        return default;
+    }
+    match points.binary_search_by(|point| point.position.total_cmp(&position)) {
+        Ok(index) => points[index].value,
+        Err(0) => points[0].value,
+        Err(index) if index >= points.len() => points[points.len() - 1].value,
+        Err(index) => {
+            let left = points[index - 1];
+            let right = points[index];
+            let span = right.position - left.position;
+            if span <= f64::EPSILON {
+                left.value
+            } else {
+                let t = ((position - left.position) / span).clamp(0.0, 1.0) as f32;
+                left.value + (right.value - left.value) * t
+            }
+        }
+    }
+}
+
+/// Sorts, clamps and deduplicates envelope points in place.
+///
+/// Non-finite points and values are dropped, positions are clamped to
+/// `0.0..=1.0`, values to `min..=max` and points closer than
+/// [`ENVELOPE_POSITION_EPSILON`] collapse into the last one.
+pub fn normalize_envelope(points: &mut Vec<EnvelopePoint>, min: f32, max: f32) {
+    let (min, max) = if min <= max { (min, max) } else { (max, min) };
+    points.retain(|point| point.position.is_finite() && point.value.is_finite());
+    for point in points.iter_mut() {
+        point.position = point.position.clamp(0.0, 1.0);
+        point.value = point.value.clamp(min, max);
+    }
+    points.sort_by(|a, b| a.position.total_cmp(&b.position));
+    points.dedup_by(|current, previous| {
+        if (current.position - previous.position).abs() < ENVELOPE_POSITION_EPSILON {
+            previous.value = current.value;
+            true
+        } else {
+            false
+        }
+    });
+}
+
+/// Inserts an envelope point, keeping the list ordered and never creating two
+/// points closer than [`ENVELOPE_POSITION_EPSILON`].
+///
+/// When a point already exists at `position`, only its value is updated.
+/// Returns `false` for non-finite input.
+pub fn insert_envelope_point(
+    points: &mut Vec<EnvelopePoint>,
+    position: f64,
+    value: f32,
+    min: f32,
+    max: f32,
+) -> bool {
+    if !position.is_finite() || !value.is_finite() {
+        return false;
+    }
+    let (min, max) = if min <= max { (min, max) } else { (max, min) };
+    let position = position.clamp(0.0, 1.0);
+    let value = value.clamp(min, max);
+    if let Some(point) = points
+        .iter_mut()
+        .find(|point| (point.position - position).abs() < ENVELOPE_POSITION_EPSILON)
+    {
+        point.value = value;
+        return true;
+    }
+    points.push(EnvelopePoint { position, value });
+    points.sort_by(|a, b| a.position.total_cmp(&b.position));
+    true
+}
+
+/// Removes the envelope point at `index`. Returns `false` when out of bounds.
+pub fn remove_envelope_point(points: &mut Vec<EnvelopePoint>, index: usize) -> bool {
+    if index >= points.len() {
+        return false;
+    }
+    points.remove(index);
+    true
+}
+
+fn envelope_is_valid(points: &[EnvelopePoint], min: f32, max: f32) -> bool {
+    points.iter().all(|point| {
+        point.position.is_finite()
+            && (0.0..=1.0).contains(&point.position)
+            && point.value.is_finite()
+            && (min..=max).contains(&point.value)
+    }) && points
+        .windows(2)
+        .all(|window| window[0].position < window[1].position)
+}
+
+/// Slices `points` into the sub-range `start..=end` and remaps it to
+/// `0.0..=1.0`, adding boundary points with the interpolated values.
+fn split_envelope(
+    points: &[EnvelopePoint],
+    start: f64,
+    end: f64,
+    default: f32,
+    min: f32,
+    max: f32,
+) -> Vec<EnvelopePoint> {
+    if points.is_empty() || end <= start {
+        return Vec::new();
+    }
+    let span = end - start;
+    let mut result: Vec<EnvelopePoint> = points
+        .iter()
+        .filter(|point| {
+            point.position > start + ENVELOPE_POSITION_EPSILON
+                && point.position < end - ENVELOPE_POSITION_EPSILON
+        })
+        .map(|point| EnvelopePoint {
+            position: ((point.position - start) / span).clamp(0.0, 1.0),
+            value: point.value,
+        })
+        .collect();
+    result.push(EnvelopePoint {
+        position: 0.0,
+        value: envelope_value_at(points, start, default).clamp(min, max),
+    });
+    result.push(EnvelopePoint {
+        position: 1.0,
+        value: envelope_value_at(points, end, default).clamp(min, max),
+    });
+    normalize_envelope(&mut result, min, max);
+    result
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
     #[error("track {0} not found")]
@@ -220,6 +425,19 @@ pub struct Clip {
     pub gain_db: f32,
     #[serde(default)]
     pub color: Option<[u8; 3]>,
+    /// Clip-local linear volume envelope (0.0 = start, 1.0 = end).
+    ///
+    /// Values are a linear gain multiplier in `0.0..=2.0` applied on top of
+    /// `gain_db` (`1.0` is unity, `2.0` is about +6 dB). An empty envelope is
+    /// neutral and leaves the clip untouched.
+    #[serde(default)]
+    pub volume_envelope: Vec<EnvelopePoint>,
+    /// Clip-local pan envelope (0.0 = start, 1.0 = end).
+    ///
+    /// Values are `-1.0` (left) ..= `1.0` (right). An empty envelope is neutral
+    /// (the clip is not panned on its own).
+    #[serde(default)]
+    pub pan_envelope: Vec<EnvelopePoint>,
 }
 
 impl Clip {
@@ -235,6 +453,8 @@ impl Clip {
             fade_out: 0,
             gain_db: 0.0,
             color: None,
+            volume_envelope: Vec::new(),
+            pan_envelope: Vec::new(),
         }
     }
 
@@ -248,6 +468,65 @@ impl Clip {
 
     pub fn contains(&self, sample: i64) -> bool {
         sample >= self.start && sample < self.end()
+    }
+
+    /// Interpolated clip volume multiplier at `position` (`0.0..=1.0`).
+    pub fn volume_at(&self, position: f64) -> f32 {
+        envelope_value_at(&self.volume_envelope, position, DEFAULT_VOLUME_ENVELOPE)
+    }
+
+    /// Interpolated clip pan at `position` (`0.0..=1.0`).
+    pub fn pan_at(&self, position: f64) -> f32 {
+        envelope_value_at(&self.pan_envelope, position, DEFAULT_PAN_ENVELOPE)
+    }
+
+    /// Replaces and normalizes the volume envelope.
+    pub fn set_volume_envelope(&mut self, points: Vec<EnvelopePoint>) {
+        self.volume_envelope = points;
+        normalize_envelope(
+            &mut self.volume_envelope,
+            MIN_VOLUME_ENVELOPE,
+            MAX_VOLUME_ENVELOPE,
+        );
+    }
+
+    /// Replaces and normalizes the pan envelope.
+    pub fn set_pan_envelope(&mut self, points: Vec<EnvelopePoint>) {
+        self.pan_envelope = points;
+        normalize_envelope(&mut self.pan_envelope, MIN_PAN_ENVELOPE, MAX_PAN_ENVELOPE);
+    }
+
+    /// Adds (or updates) a volume envelope vertex. See
+    /// [`insert_envelope_point`].
+    pub fn add_volume_point(&mut self, position: f64, value: f32) -> bool {
+        insert_envelope_point(
+            &mut self.volume_envelope,
+            position,
+            value,
+            MIN_VOLUME_ENVELOPE,
+            MAX_VOLUME_ENVELOPE,
+        )
+    }
+
+    /// Adds (or updates) a pan envelope vertex. See [`insert_envelope_point`].
+    pub fn add_pan_point(&mut self, position: f64, value: f32) -> bool {
+        insert_envelope_point(
+            &mut self.pan_envelope,
+            position,
+            value,
+            MIN_PAN_ENVELOPE,
+            MAX_PAN_ENVELOPE,
+        )
+    }
+
+    /// Removes a volume envelope vertex by index.
+    pub fn remove_volume_point(&mut self, index: usize) -> bool {
+        remove_envelope_point(&mut self.volume_envelope, index)
+    }
+
+    /// Removes a pan envelope vertex by index.
+    pub fn remove_pan_point(&mut self, index: usize) -> bool {
+        remove_envelope_point(&mut self.pan_envelope, index)
     }
 }
 
@@ -320,6 +599,10 @@ pub struct Track {
     pub input: InputSource,
     pub height: f32,
     pub color: [u8; 3],
+    /// Vertical drawing amplitude for this track's waveform (`0.5..=8.0`).
+    /// Purely visual: it never affects playback or rendering.
+    #[serde(default = "default_waveform_scale")]
+    pub waveform_scale: f32,
     #[serde(default)]
     pub clips: Vec<Clip>,
     #[serde(default)]
@@ -348,12 +631,18 @@ impl Track {
             input: InputSource::None,
             height: kind.default_height(),
             color: kind.default_color(),
+            waveform_scale: DEFAULT_WAVEFORM_SCALE,
             clips: Vec::new(),
             midi_clips: Vec::new(),
             effects: Vec::new(),
             instrument: None,
             output: None,
         }
+    }
+
+    /// Sets the waveform drawing amplitude, clamped to the supported range.
+    pub fn set_waveform_scale(&mut self, scale: f32) {
+        self.waveform_scale = clamp_waveform_scale(scale);
     }
 
     pub fn clip(&self, id: ClipId) -> Option<&Clip> {
@@ -695,11 +984,28 @@ impl Project {
 
         let left_len = at - original.start;
         let right_len = original.duration - left_len;
+        let split_ratio = left_len as f64 / original.duration.max(1) as f64;
 
         let mut left = original.clone();
         left.duration = left_len;
         left.fade_in = left.fade_in.clamp(0, left_len);
         left.fade_out = 0;
+        left.volume_envelope = split_envelope(
+            &original.volume_envelope,
+            0.0,
+            split_ratio,
+            DEFAULT_VOLUME_ENVELOPE,
+            MIN_VOLUME_ENVELOPE,
+            MAX_VOLUME_ENVELOPE,
+        );
+        left.pan_envelope = split_envelope(
+            &original.pan_envelope,
+            0.0,
+            split_ratio,
+            DEFAULT_PAN_ENVELOPE,
+            MIN_PAN_ENVELOPE,
+            MAX_PAN_ENVELOPE,
+        );
 
         let mut right = original.clone();
         right.id = ClipId::new();
@@ -708,6 +1014,22 @@ impl Project {
         right.duration = right_len;
         right.fade_in = 0;
         right.fade_out = right.fade_out.clamp(0, right_len);
+        right.volume_envelope = split_envelope(
+            &original.volume_envelope,
+            split_ratio,
+            1.0,
+            DEFAULT_VOLUME_ENVELOPE,
+            MIN_VOLUME_ENVELOPE,
+            MAX_VOLUME_ENVELOPE,
+        );
+        right.pan_envelope = split_envelope(
+            &original.pan_envelope,
+            split_ratio,
+            1.0,
+            DEFAULT_PAN_ENVELOPE,
+            MIN_PAN_ENVELOPE,
+            MAX_PAN_ENVELOPE,
+        );
 
         let right_id = right.id;
         track.clips[index] = left;
@@ -764,6 +1086,41 @@ impl Project {
         clip.duration = new_end - clip.start;
         clip.fade_in = clip.fade_in.clamp(0, clip.duration);
         clip.fade_out = clip.fade_out.clamp(0, clip.duration);
+        Ok(())
+    }
+
+    /// Trims a MIDI clip from its left edge. Only the clip bounds change; the
+    /// notes keep their clip-relative timing.
+    pub fn trim_midi_clip_start(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+        new_start: i64,
+    ) -> ProjectResult<()> {
+        let clip = self
+            .midi_clip_mut(track_id, clip_id)
+            .ok_or(ProjectError::ClipNotFound(clip_id))?;
+        let max = clip.end();
+        let new_start = new_start.clamp(0, max - 1);
+        let delta = new_start - clip.start;
+        clip.start = new_start;
+        clip.duration = (clip.duration - delta).max(1);
+        Ok(())
+    }
+
+    /// Trims a MIDI clip from its right edge. Notes are never removed, so the
+    /// clip can later be stretched again without losing content.
+    pub fn trim_midi_clip_end(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+        new_end: i64,
+    ) -> ProjectResult<()> {
+        let clip = self
+            .midi_clip_mut(track_id, clip_id)
+            .ok_or(ProjectError::ClipNotFound(clip_id))?;
+        let new_end = new_end.max(clip.start + 1);
+        clip.duration = new_end - clip.start;
         Ok(())
     }
 
@@ -887,6 +1244,16 @@ impl Project {
                 }
                 if self.asset(clip.asset_id).is_none() {
                     return Err(ProjectError::AssetNotFound(clip.asset_id));
+                }
+                if !envelope_is_valid(
+                    &clip.volume_envelope,
+                    MIN_VOLUME_ENVELOPE,
+                    MAX_VOLUME_ENVELOPE,
+                ) || !envelope_is_valid(&clip.pan_envelope, MIN_PAN_ENVELOPE, MAX_PAN_ENVELOPE)
+                {
+                    return Err(ProjectError::InvalidEdit(
+                        "clip envelopes must be finite, sorted and in range",
+                    ));
                 }
             }
         }
@@ -1073,6 +1440,58 @@ mod tests {
 
         project.move_clip(track, clip_id, 10_000).unwrap();
         assert_eq!(project.clip(track, clip_id).unwrap().start, 10_000);
+    }
+
+    #[test]
+    fn trim_clip_start_clamps_offset_and_can_extend_duration() {
+        let (mut project, track, asset) = fixture_project();
+        let clip_id = project
+            .add_clip(track, Clip::new(asset, "clip", 2_000, 4_000))
+            .unwrap();
+
+        // Extending left while the offset is already 0 grows the clip but the
+        // source offset must stay non-negative.
+        project.trim_clip_start(track, clip_id, 500).unwrap();
+        let clip = project.clip(track, clip_id).unwrap();
+        assert_eq!(clip.start, 500);
+        assert_eq!(clip.offset, 0);
+        assert_eq!(clip.duration, 5_500);
+
+        // Trimming right past the content keeps at least one sample.
+        project.trim_clip_end(track, clip_id, -10).unwrap();
+        let clip = project.clip(track, clip_id).unwrap();
+        assert!(clip.duration >= 1);
+        assert_eq!(clip.start, 500);
+    }
+
+    #[test]
+    fn trim_midi_clip_updates_bounds_without_touching_notes() {
+        let mut project = Project::new("MIDI", 48_000);
+        let track = project.add_track(TrackKind::Instrument, "Synth");
+        let mut clip = MidiClip::new("Demo", 1_000, 8_000);
+        clip.notes.push(MidiNote::new(60, 100, 0.5, 1.0));
+        clip.notes.push(MidiNote::new(64, 100, 2.0, 1.0));
+        let notes = clip.notes.clone();
+        let clip_id = project.add_midi_clip(track, clip).unwrap();
+
+        project.trim_midi_clip_start(track, clip_id, 3_000).unwrap();
+        let clipped = project.midi_clip(track, clip_id).unwrap();
+        assert_eq!(clipped.start, 3_000);
+        assert_eq!(clipped.duration, 6_000);
+        assert_eq!(clipped.notes, notes);
+
+        project.trim_midi_clip_end(track, clip_id, 12_000).unwrap();
+        let clipped = project.midi_clip(track, clip_id).unwrap();
+        assert_eq!(clipped.start, 3_000);
+        assert_eq!(clipped.duration, 9_000);
+        assert_eq!(clipped.notes, notes);
+
+        // The clip can grow again after shrinking; notes were not cut.
+        project.trim_midi_clip_start(track, clip_id, 0).unwrap();
+        let clipped = project.midi_clip(track, clip_id).unwrap();
+        assert_eq!(clipped.start, 0);
+        assert_eq!(clipped.duration, 12_000);
+        assert_eq!(clipped.notes, notes);
     }
 
     #[test]
@@ -1269,6 +1688,239 @@ mod tests {
         });
         assert!(project.validate().is_err(), "non-finite values must fail");
     }
+
+    #[test]
+    fn clip_envelope_interpolates_and_holds_boundaries() {
+        let clip = Clip {
+            volume_envelope: vec![
+                EnvelopePoint {
+                    position: 0.25,
+                    value: 0.0,
+                },
+                EnvelopePoint {
+                    position: 0.75,
+                    value: 2.0,
+                },
+            ],
+            pan_envelope: vec![EnvelopePoint {
+                position: 0.5,
+                value: -0.5,
+            }],
+            ..Clip::new(AssetId::new(), "clip", 0, 100)
+        };
+
+        // Empty envelope is neutral.
+        let neutral = Clip::new(AssetId::new(), "neu", 0, 100);
+        assert_eq!(neutral.volume_at(0.5), DEFAULT_VOLUME_ENVELOPE);
+        assert_eq!(neutral.pan_at(0.5), DEFAULT_PAN_ENVELOPE);
+
+        // Boundary values are held, the middle is linear.
+        assert_eq!(clip.volume_at(0.0), 0.0);
+        assert_eq!(clip.volume_at(0.25), 0.0);
+        assert!((clip.volume_at(0.5) - 1.0).abs() < 1e-6);
+        assert_eq!(clip.volume_at(0.75), 2.0);
+        assert_eq!(clip.volume_at(1.0), 2.0);
+        assert_eq!(clip.pan_at(0.0), -0.5);
+        assert_eq!(clip.pan_at(1.0), -0.5);
+    }
+
+    #[test]
+    fn envelope_insert_keeps_order_and_updates_near_duplicates() {
+        let mut points = Vec::new();
+        assert!(insert_envelope_point(
+            &mut points,
+            0.75,
+            0.25,
+            MIN_VOLUME_ENVELOPE,
+            MAX_VOLUME_ENVELOPE
+        ));
+        assert!(insert_envelope_point(
+            &mut points,
+            0.25,
+            1.5,
+            MIN_VOLUME_ENVELOPE,
+            MAX_VOLUME_ENVELOPE
+        ));
+        assert_eq!(points.len(), 2);
+        assert!((points[0].position - 0.25).abs() < 1e-9);
+        assert!((points[1].position - 0.75).abs() < 1e-9);
+
+        // Values are clamped and near-duplicate positions update in place.
+        assert!(insert_envelope_point(
+            &mut points,
+            0.2505,
+            99.0,
+            MIN_VOLUME_ENVELOPE,
+            MAX_VOLUME_ENVELOPE
+        ));
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].value, MAX_VOLUME_ENVELOPE);
+
+        assert!(!insert_envelope_point(
+            &mut points,
+            f64::NAN,
+            1.0,
+            MIN_VOLUME_ENVELOPE,
+            MAX_VOLUME_ENVELOPE
+        ));
+        assert!(remove_envelope_point(&mut points, 1));
+        assert_eq!(points.len(), 1);
+        assert!(!remove_envelope_point(&mut points, 5));
+    }
+
+    #[test]
+    fn clip_envelope_roundtrips_and_legacy_clips_stay_neutral() {
+        let clip = Clip {
+            volume_envelope: vec![
+                EnvelopePoint {
+                    position: 0.0,
+                    value: 1.0,
+                },
+                EnvelopePoint {
+                    position: 1.0,
+                    value: 0.0,
+                },
+            ],
+            pan_envelope: vec![EnvelopePoint {
+                position: 0.5,
+                value: 0.75,
+            }],
+            ..Clip::new(AssetId::new(), "clip", 0, 100)
+        };
+        let decoded: Clip = serde_json::from_str(&serde_json::to_string(&clip).unwrap()).unwrap();
+        assert_eq!(decoded, clip);
+
+        // Projects saved before the envelope fields existed must load neutral.
+        let legacy = r#"{
+            "id": "00000000-0000-4000-8000-000000000001",
+            "asset_id": "00000000-0000-4000-8000-000000000002",
+            "name": "legacy",
+            "start": 0,
+            "offset": 0,
+            "duration": 100,
+            "fade_in": 0,
+            "fade_out": 0,
+            "gain_db": 0.0
+        }"#;
+        let decoded: Clip = serde_json::from_str(legacy).unwrap();
+        assert!(decoded.volume_envelope.is_empty());
+        assert!(decoded.pan_envelope.is_empty());
+        assert_eq!(decoded.volume_at(0.5), DEFAULT_VOLUME_ENVELOPE);
+        assert_eq!(decoded.pan_at(0.5), DEFAULT_PAN_ENVELOPE);
+    }
+
+    #[test]
+    fn legacy_project_without_clip_envelopes_loads_neutral() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "name": "legacy",
+            "sample_rate": 48000,
+            "tempo": { "bpm": 120.0, "time_sig_num": 4, "time_sig_den": 4 },
+            "master_gain_db": 0.0,
+            "tracks": [{
+                "id": "00000000-0000-4000-8000-000000000001",
+                "name": "Audio",
+                "kind": "audio",
+                "gain_db": 0.0,
+                "pan": 0.0,
+                "muted": false,
+                "solo": false,
+                "armed": false,
+                "input": "none",
+                "height": 88.0,
+                "color": [61, 156, 190],
+                "clips": [{
+                    "id": "00000000-0000-4000-8000-000000000002",
+                    "asset_id": "00000000-0000-4000-8000-000000000003",
+                    "name": "clip",
+                    "start": 0,
+                    "offset": 0,
+                    "duration": 1000,
+                    "fade_in": 0,
+                    "fade_out": 0,
+                    "gain_db": 0.0
+                }]
+            }],
+            "assets": [{
+                "id": "00000000-0000-4000-8000-000000000003",
+                "path": "/tmp/test.wav",
+                "kind": "audio",
+                "name": "test.wav",
+                "sample_rate": 48000,
+                "channels": 2,
+                "duration_samples": 1000
+            }]
+        }"#;
+        let project = Project::from_json(legacy).expect("legacy project must load");
+        let clip = &project.tracks[0].clips[0];
+        assert!(clip.volume_envelope.is_empty());
+        assert!(clip.pan_envelope.is_empty());
+        assert_eq!(clip.volume_at(0.5), DEFAULT_VOLUME_ENVELOPE);
+        assert_eq!(clip.pan_at(0.5), DEFAULT_PAN_ENVELOPE);
+    }
+
+    #[test]
+    fn validate_rejects_invalid_clip_envelopes() {
+        let (mut project, track, asset) = fixture_project();
+        let clip_id = project
+            .add_clip(track, Clip::new(asset, "clip", 0, 1_000))
+            .unwrap();
+        project.clip_mut(track, clip_id).unwrap().volume_envelope = vec![
+            EnvelopePoint {
+                position: 0.75,
+                value: 1.0,
+            },
+            EnvelopePoint {
+                position: 0.25,
+                value: 1.0,
+            },
+        ];
+        assert!(project.validate().is_err(), "unsorted points must fail");
+
+        project.clip_mut(track, clip_id).unwrap().volume_envelope = vec![EnvelopePoint {
+            position: 0.5,
+            value: 3.0,
+        }];
+        assert!(project.validate().is_err(), "out-of-range values must fail");
+
+        project
+            .clip_mut(track, clip_id)
+            .unwrap()
+            .volume_envelope
+            .clear();
+        project.clip_mut(track, clip_id).unwrap().pan_envelope = vec![EnvelopePoint {
+            position: 0.5,
+            value: f32::NAN,
+        }];
+        assert!(project.validate().is_err(), "non-finite values must fail");
+    }
+
+    #[test]
+    fn split_clip_remaps_envelopes_to_each_half() {
+        let (mut project, track, asset) = fixture_project();
+        let clip = Clip {
+            volume_envelope: vec![
+                EnvelopePoint {
+                    position: 0.0,
+                    value: 0.0,
+                },
+                EnvelopePoint {
+                    position: 1.0,
+                    value: 1.0,
+                },
+            ],
+            ..Clip::new(asset, "clip", 0, 8_000)
+        };
+        let clip_id = project.add_clip(track, clip).unwrap();
+        let right = project.split_clip(track, clip_id, 4_000).unwrap();
+
+        let left = project.clip(track, clip_id).unwrap();
+        assert_eq!(left.volume_at(0.0), 0.0);
+        assert!((left.volume_at(1.0) - 0.5).abs() < 1e-6);
+        let right = project.clip(track, right).unwrap();
+        assert!((right.volume_at(0.0) - 0.5).abs() < 1e-6);
+        assert!((right.volume_at(1.0) - 1.0).abs() < 1e-6);
+    }
 }
 
 #[cfg(test)]
@@ -1347,6 +1999,49 @@ mod routing_tests {
         assert!(audible.contains(&bus));
         assert!(audible.contains(&first));
         assert!(!audible.contains(&second));
+    }
+
+    #[test]
+    fn waveform_scale_is_clamped() {
+        assert_eq!(clamp_waveform_scale(1.0), 1.0);
+        assert_eq!(clamp_waveform_scale(0.1), MIN_WAVEFORM_SCALE);
+        assert_eq!(clamp_waveform_scale(20.0), MAX_WAVEFORM_SCALE);
+        assert_eq!(clamp_waveform_scale(f32::NAN), DEFAULT_WAVEFORM_SCALE);
+        assert_eq!(clamp_waveform_scale(f32::INFINITY), DEFAULT_WAVEFORM_SCALE);
+
+        let mut track = Track::new(TrackKind::Audio, "Audio");
+        track.set_waveform_scale(4.0);
+        assert_eq!(track.waveform_scale, 4.0);
+        track.set_waveform_scale(0.0);
+        assert_eq!(track.waveform_scale, MIN_WAVEFORM_SCALE);
+        track.set_waveform_scale(f32::NAN);
+        assert_eq!(track.waveform_scale, DEFAULT_WAVEFORM_SCALE);
+    }
+
+    #[test]
+    fn waveform_scale_roundtrips_and_legacy_tracks_default_to_one() {
+        let mut track = Track::new(TrackKind::Audio, "Audio");
+        track.set_waveform_scale(3.5);
+        let json = serde_json::to_string(&track).unwrap();
+        let decoded: Track = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded.waveform_scale, 3.5);
+
+        // Projects saved before the field existed must load at 1.0.
+        let legacy = r#"{
+            "id": "00000000-0000-4000-8000-000000000001",
+            "name": "Audio",
+            "kind": "audio",
+            "gain_db": 0.0,
+            "pan": 0.0,
+            "muted": false,
+            "solo": false,
+            "armed": false,
+            "input": "none",
+            "height": 88.0,
+            "color": [61, 156, 190]
+        }"#;
+        let decoded: Track = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.waveform_scale, DEFAULT_WAVEFORM_SCALE);
     }
 
     #[test]

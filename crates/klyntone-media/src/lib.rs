@@ -4,9 +4,12 @@
 //!
 //! * [`probe`] reports container duration and stream properties.
 //! * [`decode_audio`] decodes any supported audio stream to interleaved `f32`
-//!   at a requested sample rate using libswresample.
+//!   at a requested sample rate using libswresample. [`decode_audio_with_progress`]
+//!   and [`decode_audio_with_control`] add progress reporting and cancellation.
 //! * [`extract_frame`] / [`extract_frame_scaled`] decode a video frame at a
 //!   timestamp and convert it to RGBA8 using libswscale.
+//! * [`VideoFrameReader`] keeps a video file open for low-latency sequential
+//!   frame previews.
 //! * [`compute_peaks`] builds multi-resolution waveform data.
 //! * [`write_wav_f32`] / [`write_wav_pcm16`] export WAV files.
 //! * [`mux_video_with_audio`] attaches audio to a video using the `ffmpeg`
@@ -25,9 +28,12 @@ mod stretch;
 
 use std::sync::OnceLock;
 
-pub use audio::{DecodedAudio, decode_audio, write_wav_f32, write_wav_pcm16};
+pub use audio::{
+    DecodedAudio, decode_audio, decode_audio_with_control, decode_audio_with_progress,
+    write_wav_f32, write_wav_pcm16,
+};
 pub use error::MediaError;
-pub use frame::{RgbaFrame, extract_frame, extract_frame_scaled};
+pub use frame::{RgbaFrame, VideoFrame, VideoFrameReader, extract_frame, extract_frame_scaled};
 pub use loudness::ffmpeg_loudnorm;
 pub use mux::mux_video_with_audio;
 pub use peaks::{PEAK_BUCKET_SIZES, PeakLevel, PeakPyramid, compute_peaks};

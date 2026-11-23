@@ -23,6 +23,10 @@ pub enum MediaError {
     #[error("decode error: {0}")]
     Decode(String),
 
+    /// The caller asked to stop a long-running decode.
+    #[error("decode cancelled")]
+    Cancelled,
+
     /// Resampling or sample-format conversion failed.
     #[error("resample error: {0}")]
     Resample(String),

@@ -1,9 +1,11 @@
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use klyntone_media::{
-    AudioStreamInfo, MediaError, PEAK_BUCKET_SIZES, compute_peaks, decode_audio, extract_frame,
-    extract_frame_scaled, init, mux_video_with_audio, probe, write_wav_f32, write_wav_pcm16,
+    AudioStreamInfo, MediaError, PEAK_BUCKET_SIZES, VideoFrameReader, compute_peaks, decode_audio,
+    decode_audio_with_control, decode_audio_with_progress, extract_frame, extract_frame_scaled,
+    init, mux_video_with_audio, probe, write_wav_f32, write_wav_pcm16,
 };
 
 /// Runs the system `ffmpeg` CLI and panics on failure.
@@ -95,6 +97,25 @@ fn make_video_only_mp4(path: &Path) {
         "ultrafast",
         "-pix_fmt",
         "yuv420p",
+        "-an",
+        path.to_str().unwrap(),
+    ]);
+}
+
+/// 1 s 320x240 dark-grey fixture encoded as the deprecated full-range
+/// `yuvj420p` format (the kind produced by many cameras and JPEG pipelines).
+fn make_yuvj_mp4(path: &Path) {
+    ffmpeg(&[
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=0x202020:size=320x240:rate=25:duration=1",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-pix_fmt",
+        "yuvj420p",
         "-an",
         path.to_str().unwrap(),
     ]);
@@ -402,6 +423,107 @@ fn extracts_1080p_h264_frame() {
 }
 
 #[test]
+fn frame_reader_keeps_file_open_and_matches_extract_frame() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mp4 = dir.path().join("reader.mp4");
+    make_av_mp4(&mp4);
+
+    let mut reader = VideoFrameReader::open(&mp4).expect("open frame reader");
+    assert_eq!(reader.file_opens(), 1);
+    assert_eq!(reader.path(), mp4.as_path());
+
+    // Small forward steps decode sequentially without reopening the file.
+    for time in [0.0, 0.2, 0.4] {
+        let decoded = reader.frame_at(time, 160).expect("reader frame");
+        assert_eq!(
+            reader.file_opens(),
+            1,
+            "reader reopened the file at {time}s"
+        );
+        let expected = extract_frame_scaled(&mp4, time, 160).expect("reference frame");
+        assert_eq!(
+            decoded.frame, expected,
+            "reader frame differs from extract_frame_scaled at {time}s"
+        );
+        assert!(
+            (decoded.timestamp_seconds - time).abs() < 0.05,
+            "unexpected timestamp {} for {time}s",
+            decoded.timestamp_seconds
+        );
+    }
+
+    // A jump forward beyond the threshold seeks but still reuses the open
+    // decoder and produces the same frame as the one-shot path.
+    let jumped = reader.frame_at(0.9, 160).expect("reader frame after jump");
+    assert_eq!(reader.file_opens(), 1);
+    assert_eq!(
+        jumped.frame,
+        extract_frame_scaled(&mp4, 0.9, 160).expect("reference frame after jump")
+    );
+
+    // Times beyond the end keep returning the last frame, like the one-shot
+    // path, without seeking or reopening.
+    let past_eof = reader.frame_at(5.0, 160).expect("frame past EOF");
+    let further_past_eof = reader.frame_at(6.0, 160).expect("frame further past EOF");
+    assert_eq!(past_eof.frame, further_past_eof.frame);
+    assert_eq!(
+        past_eof.frame,
+        extract_frame_scaled(&mp4, 5.0, 160).expect("reference frame past EOF")
+    );
+    assert_eq!(reader.file_opens(), 1);
+}
+
+#[test]
+fn frame_reader_seeks_backwards_and_matches_extract_frame() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mp4 = dir.path().join("reader_back.mp4");
+    make_av_mp4(&mp4);
+
+    let mut reader = VideoFrameReader::open(&mp4).expect("open frame reader");
+    reader.frame_at(0.8, 160).expect("forward frame");
+
+    let backward = reader.frame_at(0.2, 160).expect("backward frame");
+    assert_eq!(reader.file_opens(), 1, "backward seek reopened the file");
+    assert_eq!(
+        backward.frame,
+        extract_frame_scaled(&mp4, 0.2, 160).expect("reference backward frame")
+    );
+
+    // Repeating the same timestamp is served from the cached conversion.
+    let repeated = reader.frame_at(0.2, 160).expect("repeated frame");
+    assert_eq!(repeated.frame, backward.frame);
+    assert_eq!(reader.file_opens(), 1);
+}
+
+#[test]
+fn frame_reader_next_frame_advances_monotonically() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mp4 = dir.path().join("reader_next.mp4");
+    make_av_mp4(&mp4);
+
+    let mut reader = VideoFrameReader::open(&mp4).expect("open frame reader");
+    let mut previous = -1.0f64;
+    let mut decoded = 0usize;
+
+    while let Some(frame) = reader.next_frame_scaled(160).expect("next frame") {
+        assert_eq!(frame.frame.width, 160);
+        assert!(
+            frame.timestamp_seconds > previous,
+            "timestamps did not advance: {previous} -> {}",
+            frame.timestamp_seconds
+        );
+        previous = frame.timestamp_seconds;
+        decoded += 1;
+    }
+
+    assert!(
+        decoded >= 24,
+        "expected a full second of frames, got {decoded}"
+    );
+    assert_eq!(reader.file_opens(), 1);
+}
+
+#[test]
 fn mux_video_with_audio_round_trip() {
     let dir = tempfile::tempdir().expect("tempdir");
     let video = dir.path().join("video.mp4");
@@ -434,4 +556,116 @@ fn mux_video_with_audio_round_trip() {
     let decoded = decode_audio(&output, 48_000).expect("decode muxed audio");
     assert_eq!(decoded.channels, 2);
     assert!(!decoded.samples.is_empty());
+}
+
+#[test]
+fn yuvj_fixture_decodes_with_full_range_colors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mp4 = dir.path().join("yuvj.mp4");
+    make_yuvj_mp4(&mp4);
+
+    let frame = extract_frame(&mp4, 0.2).expect("extract yuvj frame");
+    assert_eq!((frame.width, frame.height), (320, 240));
+
+    // The fixture is RGB(32, 32, 32). Treating its full-range samples as
+    // limited range would darken it to roughly RGB(19, 19, 19).
+    let center = ((frame.height / 2) * frame.width + frame.width / 2) * 4;
+    let rgb = &frame.pixels[center..center + 3];
+    for (channel, value) in rgb.iter().enumerate() {
+        assert!(
+            (26..=38).contains(value),
+            "channel {channel} = {value}, expected about 32 (full range)"
+        );
+    }
+}
+
+#[test]
+fn yuvj_fixture_does_not_emit_the_deprecated_pixel_format_warning() {
+    // Child mode: the test re-executes itself so the parent can inspect the
+    // process-level stderr that libswscale writes to.
+    if let Ok(path) = std::env::var("KLYNTONE_YUVJ_FIXTURE") {
+        init().expect("init");
+        extract_frame(Path::new(&path), 0.2).expect("extract yuvj frame");
+        return;
+    }
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mp4 = dir.path().join("yuvj-warning.mp4");
+    make_yuvj_mp4(&mp4);
+
+    let output = Command::new(std::env::current_exe().expect("current test exe"))
+        .arg("yuvj_fixture_does_not_emit_the_deprecated_pixel_format_warning")
+        .arg("--exact")
+        .arg("--nocapture")
+        .env("KLYNTONE_YUVJ_FIXTURE", &mp4)
+        .output()
+        .expect("run the extraction in a child test process");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "child extraction failed with {}:\n{stderr}",
+        output.status
+    );
+    assert!(
+        !stderr.contains("deprecated pixel format"),
+        "libswscale still emits the deprecated format warning:\n{stderr}"
+    );
+}
+
+#[test]
+fn decode_progress_is_monotonic_and_reaches_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("progress.wav");
+    let samples = make_sine_samples(44_100, 2, 2.0);
+    write_wav_pcm16(&path, 44_100, 2, &samples).expect("write wav");
+
+    let mut reported = Vec::new();
+    let audio = decode_audio_with_progress(&path, 48_000, |fraction| reported.push(fraction))
+        .expect("decode with progress");
+    assert!(!audio.samples.is_empty(), "decoded audio must not be empty");
+    assert!(!reported.is_empty(), "progress callback was never called");
+
+    let mut previous = 0.0;
+    for fraction in &reported {
+        assert!(
+            (0.0..=1.0).contains(fraction),
+            "progress out of range: {fraction}"
+        );
+        assert!(
+            *fraction >= previous,
+            "progress regressed: {previous} -> {fraction}"
+        );
+        previous = *fraction;
+    }
+    assert_eq!(reported.last().copied(), Some(1.0));
+}
+
+#[test]
+fn cancelling_decode_stops_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("cancel.wav");
+    let samples = make_sine_samples(44_100, 2, 2.0);
+    write_wav_pcm16(&path, 44_100, 2, &samples).expect("write wav");
+
+    let cancel = AtomicBool::new(false);
+    let mut calls = 0usize;
+    let result = decode_audio_with_control(&path, 48_000, Some(&cancel), |fraction| {
+        calls += 1;
+        if fraction >= 0.05 {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(
+        matches!(result, Err(MediaError::Cancelled)),
+        "expected cancellation, got {:?}",
+        result.map(|audio| audio.samples.len())
+    );
+    assert!(calls > 0, "cancellation happened before decoding started");
+
+    let already_cancelled = AtomicBool::new(true);
+    assert!(matches!(
+        decode_audio_with_control(&path, 48_000, Some(&already_cancelled), |_| {}),
+        Err(MediaError::Cancelled)
+    ));
 }

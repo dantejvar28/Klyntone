@@ -69,6 +69,20 @@ pub struct LiveMidiCommand {
     pub message: LiveMidiMessage,
 }
 
+/// Clears an instrument's note-on bookkeeping.
+///
+/// The array is indexed by MIDI pitch.  Instruments keep it in sync with the
+/// notes they send to the plugin so overlapping blocks do not retrigger a
+/// sustained note.  A transport pause must clear it together with the
+/// All-Notes-Off message, otherwise the first block after resuming would think
+/// the note is still held and never send the new note-on.
+///
+/// Kept as a free function so the reset policy can be tested without loading a
+/// plugin.
+fn clear_active_notes(active: &mut [bool; 128]) {
+    active.fill(false);
+}
+
 fn vst3_channel(channel: u8) -> MidiChannel {
     match channel.min(15) {
         0 => MidiChannel::Ch1,
@@ -434,6 +448,14 @@ impl InstrumentProcessor {
         }
     }
 
+    /// Clears the tracked note state and queues All-Notes-Off for the plugin.
+    fn reset_notes(&mut self) {
+        match self {
+            Self::Vst2(instrument) => instrument.reset_notes(),
+            Self::Vst3(instrument) => instrument.reset_notes(),
+        }
+    }
+
     /// Applies an automation value to the shared instrument instance.
     fn set_parameter(&mut self, param: u32, value: f32) {
         match self {
@@ -596,6 +618,9 @@ struct Vst2Instrument {
     output_r: Vec<f32>,
     extra_outputs: Vec<Vec<f32>>,
     active: [bool; 128],
+    /// Set by All-Notes-Off and consumed after the clip pass, so a note-on
+    /// scheduled in the same block cannot leave `active` dirty.
+    reset_pending: bool,
     events: Vec<Vst2MidiEvent>,
     live_events: Vec<Vst2MidiEvent>,
     program_sent: bool,
@@ -615,6 +640,7 @@ impl Vst2Instrument {
             output_r: vec![0.0; block_size],
             extra_outputs,
             active: [false; 128],
+            reset_pending: false,
             events: Vec::with_capacity(512),
             live_events: Vec::with_capacity(128),
             program_sent: false,
@@ -661,13 +687,24 @@ impl Vst2Instrument {
             LiveMidiMessage::ProgramChange { channel, program } => self.live_events.push(
                 Vst2MidiEvent::new(0, 0xC0 | channel_nibble(channel), program.min(127), 0),
             ),
-            LiveMidiMessage::AllNotesOff { channel } => self.live_events.push(Vst2MidiEvent::new(
-                0,
-                0xB0 | channel_nibble(channel),
-                123,
-                0,
-            )),
+            LiveMidiMessage::AllNotesOff { channel } => {
+                self.reset_pending = true;
+                self.live_events.push(Vst2MidiEvent::new(
+                    0,
+                    0xB0 | channel_nibble(channel),
+                    123,
+                    0,
+                ));
+            }
         }
+    }
+
+    /// Clears the tracked note state and queues an All-Notes-Off (CC 123).
+    ///
+    /// Called when the transport leaves the clip-rendering path so a note that
+    /// was held when playback paused cannot stay stuck in the plugin.
+    fn reset_notes(&mut self) {
+        self.handle_live(LiveMidiMessage::AllNotesOff { channel: 0 });
     }
 
     fn process(
@@ -734,6 +771,11 @@ impl Vst2Instrument {
                 }
             }
         }
+        // The clip pass above may have re-marked a pitch as active; the reset
+        // must win so the next clip block starts from a clean state.
+        if std::mem::take(&mut self.reset_pending) {
+            clear_active_notes(&mut self.active);
+        }
         self.output_l[..frames].fill(0.0);
         self.output_r[..frames].fill(0.0);
         for output in &mut self.extra_outputs {
@@ -795,6 +837,10 @@ impl Vst2Instrument {
 struct Vst3Instrument {
     shared: std::sync::Arc<SharedVst3>,
     buffers: vst3_host::audio::AudioBuffers,
+    active: [bool; 128],
+    /// Set by All-Notes-Off and consumed after the clip pass, so a note-on
+    /// scheduled in the same block cannot leave `active` dirty.
+    reset_pending: bool,
     live_events: Vec<Vst3MidiEvent>,
     scheduled: Vec<(i32, Vst3MidiEvent)>,
     program_sent: bool,
@@ -815,6 +861,8 @@ impl Vst3Instrument {
         Ok(Self {
             shared,
             buffers,
+            active: [false; 128],
+            reset_pending: false,
             live_events: Vec::with_capacity(128),
             scheduled: Vec::with_capacity(256),
             program_sent: false,
@@ -856,13 +904,24 @@ impl Vst3Instrument {
                 channel: vst3_channel(channel),
                 program: program.min(127),
             },
-            LiveMidiMessage::AllNotesOff { channel } => Vst3MidiEvent::ControlChange {
-                channel: vst3_channel(channel),
-                controller: 123,
-                value: 0,
-            },
+            LiveMidiMessage::AllNotesOff { channel } => {
+                self.reset_pending = true;
+                Vst3MidiEvent::ControlChange {
+                    channel: vst3_channel(channel),
+                    controller: 123,
+                    value: 0,
+                }
+            }
         };
         self.live_events.push(event);
+    }
+
+    /// Clears the tracked note state and queues an All-Notes-Off (CC 123).
+    ///
+    /// Called when the transport leaves the clip-rendering path so a note that
+    /// was held when playback paused cannot stay stuck in the plugin.
+    fn reset_notes(&mut self) {
+        self.handle_live(LiveMidiMessage::AllNotesOff { channel: 0 });
     }
 
     fn process(
@@ -910,14 +969,18 @@ impl Vst3Instrument {
                 } else {
                     (start - playhead) as i32
                 };
-                scheduled.push((
-                    on_offset,
-                    Vst3MidiEvent::NoteOn {
-                        channel: MidiChannel::Ch1,
-                        note: note.pitch.min(127),
-                        velocity: note.velocity.clamp(1, 127),
-                    },
-                ));
+                let pitch = note.pitch.min(127) as usize;
+                if !self.active[pitch] {
+                    scheduled.push((
+                        on_offset,
+                        Vst3MidiEvent::NoteOn {
+                            channel: MidiChannel::Ch1,
+                            note: note.pitch.min(127),
+                            velocity: note.velocity.clamp(1, 127),
+                        },
+                    ));
+                    self.active[pitch] = true;
+                }
                 if end >= playhead && end < block_end {
                     scheduled.push((
                         (end - playhead) as i32,
@@ -927,8 +990,14 @@ impl Vst3Instrument {
                             velocity: 0,
                         },
                     ));
+                    self.active[pitch] = false;
                 }
             }
+        }
+        // The clip pass above may have re-marked a pitch as active; the reset
+        // must win so the next clip block starts from a clean state.
+        if std::mem::take(&mut self.reset_pending) {
+            clear_active_notes(&mut self.active);
         }
         // Live events stay queued until the plugin lock is acquired, so a
         // missed block does not drop a note.
@@ -1067,6 +1136,9 @@ pub struct ProjectProcessor {
     live_midi_consumer: Consumer<LiveMidiCommand>,
     live_midi_producer: Option<Producer<LiveMidiCommand>>,
     live_commands: Vec<LiveMidiCommand>,
+    /// Whether the previous block rendered timeline clips.  A true-to-false
+    /// transition (pause or stop) is where held notes are reset.
+    was_rendering_clips: bool,
 }
 
 // Safety: the processor is built on the control thread and moved once into the
@@ -1320,6 +1392,7 @@ impl ProjectProcessor {
                 live_midi_consumer,
                 live_midi_producer: Some(live_midi_producer),
                 live_commands: Vec::with_capacity(LIVE_MIDI_CAPACITY),
+                was_rendering_clips: false,
             },
             param_producer,
         ))
@@ -1424,6 +1497,19 @@ impl ProjectProcessor {
         }
     }
 
+    /// Clears every instrument's note bookkeeping and queues All-Notes-Off.
+    ///
+    /// The queued events are drained by the next [`Self::render_block`], which
+    /// still runs (live-only) while the transport is paused, so the plugin
+    /// receives CC 123 even though no clip is rendered.
+    fn reset_instruments(&mut self) {
+        for node in &mut self.layout {
+            if let Some(instrument) = node.instrument.as_mut() {
+                instrument.reset_notes();
+            }
+        }
+    }
+
     fn emit_analysis(&mut self, track: Option<usize>, frames: usize) {
         if frames == 0 {
             return;
@@ -1506,6 +1592,14 @@ impl ProjectProcessor {
         if frames == 0 {
             return Ok(());
         }
+        // Pausing or stopping switches from the clip path to the live-only
+        // path.  Reset every instrument exactly at that boundary so a note
+        // that was held when the transport froze receives its All-Notes-Off
+        // and does not block the note-on after resuming.
+        if !render_clips && self.was_rendering_clips {
+            self.reset_instruments();
+        }
+        self.was_rendering_clips = render_clips;
         self.drain_params();
         self.drain_live_midi();
         let mut live = std::mem::take(&mut self.live_commands);
@@ -1654,6 +1748,8 @@ mod tests {
             fade_in: 0,
             fade_out: 0,
             gain_db: 0.0,
+            volume_envelope: Vec::new(),
+            pan_envelope: Vec::new(),
             channels: 1,
             pcm: Arc::new(vec![value; 48_000]),
         });
@@ -1718,6 +1814,8 @@ mod tests {
             fade_in: 0,
             fade_out: 0,
             gain_db: 0.0,
+            volume_envelope: Vec::new(),
+            pan_envelope: Vec::new(),
             channels: 1,
             pcm: Arc::new(pcm),
         });
@@ -2339,6 +2437,97 @@ mod tests {
         assert!(
             buffer.iter().all(|sample| sample.abs() < 1e-6),
             "the live-only path played an audio clip while stopped"
+        );
+    }
+
+    #[test]
+    fn all_notes_off_clears_every_active_pitch() {
+        let mut active = [true; 128];
+        clear_active_notes(&mut active);
+        assert!(
+            active.iter().all(|active| !*active),
+            "the reset helper left a pitch marked as active"
+        );
+    }
+
+    fn vst2_active(processor: &ProjectProcessor) -> &[bool; 128] {
+        match processor.layout[0]
+            .instrument
+            .as_ref()
+            .expect("the track has an instrument")
+        {
+            InstrumentProcessor::Vst2(instrument) => &instrument.active,
+            InstrumentProcessor::Vst3(_) => panic!("the test track must use VST2"),
+        }
+    }
+
+    #[test]
+    fn pausing_clears_active_notes_and_resuming_plays_them_again() {
+        let path = std::path::Path::new("/usr/lib/vst/ZynAddSubFX.so");
+        if !path.is_file() {
+            return;
+        }
+        let mut project = Project::new("pause-reset", 48_000);
+        let track_id = project.add_track(TrackKind::Instrument, "Instrumento");
+        let mut clip = MidiClip::new("Demo", 0, 96_000);
+        clip.notes.push(MidiNote::new(60, 100, 0.0, 4.0));
+        project.add_midi_clip(track_id, clip).unwrap();
+        if let Some(track) = project.track_mut(track_id) {
+            track.instrument = Some(EffectSlot {
+                id: PluginSlotId::new(),
+                name: "ZynAddSubFX".to_string(),
+                format: PluginFormat::Vst2,
+                path: path.to_path_buf(),
+                bypassed: false,
+                state_path: None,
+                builtin: None,
+                params: std::collections::BTreeMap::new(),
+            });
+        }
+        let (mut processor, _producer) = ProjectProcessor::new(&project, 1024).unwrap();
+        let snapshot = MixSnapshot {
+            sample_rate: 48_000,
+            master_gain_db: 0.0,
+            tracks: vec![TrackMix::default()],
+        };
+        let mut buffer = vec![0.0f32; 1024];
+
+        // Playback starts in the middle of a long note: the clip path sends
+        // Note-On and marks pitch 60 as active.
+        processor.process(&snapshot, 0, &mut buffer, 512).unwrap();
+        assert!(
+            vst2_active(&processor)[60],
+            "the timeline note was not marked as active"
+        );
+
+        // Pause: the engine switches to the live-only path at the frozen
+        // playhead.  The instrument must forget the note it was holding.
+        processor
+            .process_live(&snapshot, 0, &mut buffer, 512)
+            .unwrap();
+        assert!(
+            vst2_active(&processor).iter().all(|active| !*active),
+            "pausing left active notes in the instrument"
+        );
+
+        // Resume from the same playhead: the clip must be retriggered and
+        // produce audio again.
+        let mut peak = 0.0f32;
+        for block in 0..30 {
+            processor
+                .process(&snapshot, block * 512, &mut buffer, 512)
+                .unwrap();
+            peak = buffer
+                .iter()
+                .fold(peak, |peak, sample| peak.max(sample.abs()));
+        }
+        assert!(
+            vst2_active(&processor)[60],
+            "resuming did not mark the timeline note as active"
+        );
+        assert!(
+            peak > 1e-5,
+            "the timeline note was silent after resuming playback"
         );
     }
 

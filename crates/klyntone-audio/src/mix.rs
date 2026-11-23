@@ -68,6 +68,16 @@ impl Default for TrackMix {
     }
 }
 
+/// A point of a clip-local linear envelope.
+///
+/// `position` is relative to the clip (`0.0` = clip start, `1.0` = clip end),
+/// so trimming or moving a clip keeps the envelope attached to its content.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnvelopePoint {
+    pub position: f64,
+    pub value: f32,
+}
+
 /// A region of interleaved PCM placed on the timeline.
 #[derive(Debug, Clone)]
 pub struct ClipMix {
@@ -82,6 +92,17 @@ pub struct ClipMix {
     /// Linear fade length at the end, in samples.
     pub fade_out: i64,
     pub gain_db: f32,
+    /// Clip-local volume envelope. Values are linear gain multipliers in
+    /// `0.0..=2.0` applied on top of `gain_db`; empty means unity.
+    pub volume_envelope: Vec<EnvelopePoint>,
+    /// Clip-local pan envelope in `-1.0..=1.0`; empty leaves the clip unpanned.
+    ///
+    /// A non-empty envelope engages a clip pan stage that uses the same
+    /// constant-power law as track pan (centre is -3.01 dB per channel), and
+    /// the track pan multiplies these gains afterwards. An empty envelope
+    /// bypasses the stage entirely, so legacy clips and clips without vertices
+    /// keep their previous level.
+    pub pan_envelope: Vec<EnvelopePoint>,
     /// Source channel count.  1 = mono, 2 = stereo, >2 = first two channels.
     pub channels: u16,
     /// Interleaved PCM at the snapshot sample rate.
@@ -266,6 +287,9 @@ fn render_track_clips(
 
         let first_frame = (first_i - playhead_i) as usize;
         let last_frame = (last_i - playhead_i) as usize;
+        let duration = clip.duration.max(1);
+        let has_volume_envelope = !clip.volume_envelope.is_empty();
+        let has_pan_envelope = !clip.pan_envelope.is_empty();
 
         for frame in first_frame..last_frame {
             let position_i = playhead_i + frame as i128 - clip.start as i128;
@@ -280,10 +304,60 @@ fn render_track_clips(
                 continue;
             }
 
+            // Clip-local 0.0..=1.0 position used by both envelopes.
+            let relative = position as f64 / duration as f64;
+            let volume = if has_volume_envelope {
+                envelope_value(&clip.volume_envelope, relative, 1.0).clamp(0.0, 2.0)
+            } else {
+                1.0
+            };
+            let gain = clip_gain * envelope * volume;
+            if gain <= 0.0 {
+                continue;
+            }
+
             let (clip_left, clip_right) = read_clip_frame(clip, source_i as i64);
-            let gain = clip_gain * envelope;
-            out[frame * 2] += clip_left * gain * gain_left;
-            out[frame * 2 + 1] += clip_right * gain * gain_right;
+            if has_pan_envelope {
+                // The clip envelope pans the clip before the track pan stage,
+                // which multiplies these gains afterwards.
+                let pan = envelope_value(&clip.pan_envelope, relative, 0.0);
+                let (clip_pan_left, clip_pan_right) = pan_gains(pan);
+                out[frame * 2] += clip_left * gain * clip_pan_left * gain_left;
+                out[frame * 2 + 1] += clip_right * gain * clip_pan_right * gain_right;
+            } else {
+                out[frame * 2] += clip_left * gain * gain_left;
+                out[frame * 2 + 1] += clip_right * gain * gain_right;
+            }
+        }
+    }
+}
+
+/// Linearly interpolates a clip-local envelope.
+///
+/// Empty envelopes return `default`; positions before the first point and
+/// after the last point hold the boundary values.
+#[inline]
+fn envelope_value(points: &[EnvelopePoint], position: f64, default: f32) -> f32 {
+    if points.is_empty() {
+        return default;
+    }
+    if !position.is_finite() {
+        return default;
+    }
+    match points.binary_search_by(|point| point.position.total_cmp(&position)) {
+        Ok(index) => points[index].value,
+        Err(0) => points[0].value,
+        Err(index) if index >= points.len() => points[points.len() - 1].value,
+        Err(index) => {
+            let left = points[index - 1];
+            let right = points[index];
+            let span = right.position - left.position;
+            if span <= f64::EPSILON {
+                left.value
+            } else {
+                let t = ((position - left.position) / span).clamp(0.0, 1.0) as f32;
+                left.value + (right.value - left.value) * t
+            }
         }
     }
 }
@@ -390,6 +464,8 @@ mod tests {
             fade_in: 0,
             fade_out: 0,
             gain_db: 0.0,
+            volume_envelope: Vec::new(),
+            pan_envelope: Vec::new(),
             channels: 1,
             pcm: Arc::new(pcm),
         }
@@ -516,6 +592,106 @@ mod tests {
         }
     }
 
+    fn render_source(snapshot: &MixSnapshot, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        assert!(render_track_source(snapshot, 0, 0, frames, &mut out));
+        out
+    }
+
+    fn envelope(points: &[(f64, f32)]) -> Vec<EnvelopePoint> {
+        points
+            .iter()
+            .map(|(position, value)| EnvelopePoint {
+                position: *position,
+                value: *value,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn volume_envelope_produces_a_linear_fade() {
+        let snapshot = snapshot(TrackMix {
+            clips: vec![ClipMix {
+                volume_envelope: envelope(&[(0.0, 1.0), (1.0, 0.0)]),
+                ..clip(vec![1.0; 4])
+            }],
+            ..TrackMix::default()
+        });
+        let out = render_source(&snapshot, 4);
+        // Positions 0.0, 0.25, 0.5, 0.75 -> gains 1.0, 0.75, 0.5, 0.25.
+        let expected = [1.0, 0.75, 0.5, 0.25];
+        for (frame, expected) in out.chunks_exact(2).zip(expected) {
+            assert_relative_eq!(frame[0], expected, epsilon = 1e-6);
+            assert_relative_eq!(frame[1], expected, epsilon = 1e-6);
+        }
+    }
+
+    #[test]
+    fn volume_envelope_multiplies_clip_gain() {
+        let half_db = 20.0 * 0.5_f32.log10();
+        let snapshot = snapshot(TrackMix {
+            clips: vec![ClipMix {
+                gain_db: half_db,
+                volume_envelope: envelope(&[(0.5, 0.5)]),
+                ..clip(vec![0.5; 2])
+            }],
+            ..TrackMix::default()
+        });
+        let out = render_source(&snapshot, 2);
+        // 0.5 * 0.5 (clip gain) * 0.5 (envelope) = 0.125.
+        for frame in out.chunks_exact(2) {
+            assert_relative_eq!(frame[0], 0.125, epsilon = 1e-6);
+            assert_relative_eq!(frame[1], 0.125, epsilon = 1e-6);
+        }
+    }
+
+    #[test]
+    fn pan_envelope_places_the_clip_on_one_channel() {
+        let left = snapshot(TrackMix {
+            clips: vec![ClipMix {
+                pan_envelope: envelope(&[(0.0, -1.0)]),
+                ..clip(vec![0.5; 2])
+            }],
+            ..TrackMix::default()
+        });
+        let out = render_source(&left, 2);
+        for frame in out.chunks_exact(2) {
+            assert_relative_eq!(frame[0], 0.5, epsilon = 1e-6);
+            assert_relative_eq!(frame[1], 0.0, epsilon = 1e-6);
+        }
+
+        let right = snapshot(TrackMix {
+            clips: vec![ClipMix {
+                pan_envelope: envelope(&[(0.0, 1.0)]),
+                ..clip(vec![0.5; 2])
+            }],
+            ..TrackMix::default()
+        });
+        let out = render_source(&right, 2);
+        for frame in out.chunks_exact(2) {
+            assert_relative_eq!(frame[0], 0.0, epsilon = 1e-6);
+            assert_relative_eq!(frame[1], 0.5, epsilon = 1e-6);
+        }
+    }
+
+    #[test]
+    fn pan_envelope_in_between_sweeps_and_clamps() {
+        let snapshot = snapshot(TrackMix {
+            clips: vec![ClipMix {
+                pan_envelope: envelope(&[(0.0, -1.0), (1.0, 1.0)]),
+                ..clip(vec![1.0; 4])
+            }],
+            ..TrackMix::default()
+        });
+        let out = render_source(&snapshot, 4);
+        // Pan -1.0, -0.5, 0.0, 0.5 across the clip.
+        for (frame, pan) in out.chunks_exact(2).zip([-1.0, -0.5, 0.0, 0.5]) {
+            let (left, right) = pan_gains(pan);
+            assert_relative_eq!(frame[0], left, epsilon = 1e-6);
+            assert_relative_eq!(frame[1], right, epsilon = 1e-6);
+        }
+    }
+
     #[test]
     fn offset_selects_source_frames() {
         let pcm = vec![0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7];
@@ -536,6 +712,26 @@ mod tests {
         render_block(&snapshot, 11, &mut out, 2);
         assert_relative_eq!(out[0], 0.3 * CENTER, epsilon = 1e-6);
         assert_relative_eq!(out[1], 0.3 * CENTER, epsilon = 1e-6);
+    }
+
+    #[test]
+    fn clip_extended_beyond_its_pcm_renders_silence_after_the_source_end() {
+        // Stretching a clip to the right must not repeat the last source
+        // sample: the portion beyond the PCM buffer has to stay silent.
+        let snapshot = snapshot(TrackMix {
+            clips: vec![ClipMix {
+                duration: 8,
+                ..clip(vec![0.5; 4])
+            }],
+            ..TrackMix::default()
+        });
+
+        let out = render(&snapshot, 8, 2);
+        for (index, frame) in out.chunks_exact(2).enumerate() {
+            let expected = if index < 4 { 0.5 * CENTER } else { 0.0 };
+            assert_relative_eq!(frame[0], expected, epsilon = 1e-6);
+            assert_relative_eq!(frame[1], expected, epsilon = 1e-6);
+        }
     }
 
     #[test]

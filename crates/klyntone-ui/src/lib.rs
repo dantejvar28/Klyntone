@@ -24,6 +24,9 @@ pub use knob::{Knob, knob_angle};
 pub use piano_roll::{PianoRoll, PreviewEvent};
 pub use sample_editor::SampleEditor;
 pub use theme::apply_theme;
-pub use timeline::{TimelineAction, TimelineState, TimelineWidget};
+pub use timeline::{
+    MAX_TRACK_HEIGHT, MIN_TRACK_HEIGHT, TimelineAction, TimelineState, TimelineWidget,
+    clamp_track_height,
+};
 pub use video_monitor::{VideoMonitor, VideoPanelPosition};
 pub use zoom::{zoom_slider, zoom_slider_sized};

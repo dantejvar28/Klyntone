@@ -12,6 +12,81 @@ const KEYBOARD_WIDTH: f32 = 56.0;
 const RULER_HEIGHT: f32 = 24.0;
 const EDGE_GRAB: f32 = 10.0;
 const PREVIEW_VELOCITY: u8 = 100;
+/// Limits of the vertical scale, in pixels per semitone. Six pixels keeps a
+/// bit more than ten octaves on screen; forty pixels show about one octave.
+const MIN_PIXELS_PER_SEMITONE: f32 = 6.0;
+const MAX_PIXELS_PER_SEMITONE: f32 = 40.0;
+const DEFAULT_PIXELS_PER_SEMITONE: f32 = 14.0;
+/// Multiplier applied by the toolbar zoom buttons.
+const VERTICAL_ZOOM_STEP: f32 = 1.25;
+
+/// Clamps the vertical scale to the supported range, falling back to the
+/// default when the value is not finite.
+fn clamp_pixels_per_semitone(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(MIN_PIXELS_PER_SEMITONE, MAX_PIXELS_PER_SEMITONE)
+    } else {
+        DEFAULT_PIXELS_PER_SEMITONE
+    }
+}
+
+/// Fractional pitch under a screen `y`, given the bottom edge of the grid and
+/// the current vertical view. The inverse of [`y_for_pitch`].
+fn pitch_at_y(y: f32, grid_bottom: f32, scroll_pitch: f32, pixels_per_semitone: f32) -> f32 {
+    scroll_pitch + (grid_bottom - y) / pixels_per_semitone - 0.5
+}
+
+/// Horizontal line `y` of a pitch (semitone rows are centred on their key).
+fn y_for_pitch(pitch: f32, grid_bottom: f32, scroll_pitch: f32, pixels_per_semitone: f32) -> f32 {
+    grid_bottom - ((pitch - scroll_pitch + 0.5) * pixels_per_semitone)
+}
+
+/// Scroll value that keeps the pitch under `anchor_y` fixed after the vertical
+/// scale changes from `old_pps` to `new_pps`.
+fn zoom_scroll_for_anchor(
+    scroll_pitch: f32,
+    anchor_y: f32,
+    grid_bottom: f32,
+    old_pps: f32,
+    new_pps: f32,
+) -> f32 {
+    let anchor_pitch = pitch_at_y(anchor_y, grid_bottom, scroll_pitch, old_pps);
+    anchor_pitch - (grid_bottom - anchor_y) / new_pps + 0.5
+}
+
+/// What a wheel gesture over the grid should do. Ctrl+Shift and Alt resize the
+/// vertical scale; plain Ctrl keeps resizing the time scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollIntent {
+    VerticalZoom,
+    HorizontalZoom,
+    ScrollBeats,
+    ScrollPitch,
+}
+
+fn scroll_intent(
+    scroll: egui::Vec2,
+    zoom_delta: f32,
+    modifiers: egui::Modifiers,
+) -> Option<ScrollIntent> {
+    let command = modifiers.ctrl || modifiers.command;
+    let zooming = (zoom_delta - 1.0).abs() > f32::EPSILON;
+    // egui turns Ctrl+wheel into `zoom_delta` and Alt+wheel into vertical
+    // scrolling, so both gestures need their own source of magnitude.
+    let vertical_zoom = (modifiers.alt && (zooming || scroll != egui::Vec2::ZERO))
+        || (command && modifiers.shift && zooming);
+    if vertical_zoom {
+        Some(ScrollIntent::VerticalZoom)
+    } else if command && zooming {
+        Some(ScrollIntent::HorizontalZoom)
+    } else if scroll == egui::Vec2::ZERO {
+        None
+    } else if modifiers.shift || scroll.x != 0.0 {
+        Some(ScrollIntent::ScrollBeats)
+    } else {
+        Some(ScrollIntent::ScrollPitch)
+    }
+}
 
 /// A note preview event emitted while the user holds the pointer on a note or
 /// on the piano keyboard.
@@ -107,6 +182,7 @@ pub struct PianoRoll {
     pending_apply: bool,
     pending_cancel: bool,
     pending_dock: bool,
+    pending_fit_range: bool,
     pending_preview: Vec<PreviewEvent>,
     held_preview: Option<u8>,
     window_size: Option<egui::Vec2>,
@@ -115,6 +191,9 @@ pub struct PianoRoll {
     snap: f64,
     status: String,
     footer_height: Option<f32>,
+    /// Last measured grid height, so toolbar zoom actions can anchor on the
+    /// view centre before the grid is laid out this frame.
+    view_height: f32,
 }
 
 impl Default for PianoRoll {
@@ -131,7 +210,7 @@ impl Default for PianoRoll {
             bpm: 120.0,
             duration_beats: 16.0,
             pixels_per_beat: 64.0,
-            pixels_per_semitone: 14.0,
+            pixels_per_semitone: DEFAULT_PIXELS_PER_SEMITONE,
             scroll_beat: 0.0,
             scroll_pitch: 36.0,
             tool: Tool::Draw,
@@ -143,6 +222,7 @@ impl Default for PianoRoll {
             pending_apply: false,
             pending_cancel: false,
             pending_dock: false,
+            pending_fit_range: false,
             pending_preview: Vec::new(),
             held_preview: None,
             window_size: None,
@@ -151,6 +231,7 @@ impl Default for PianoRoll {
             snap: 0.25,
             status: "Lápiz: click añade · borde derecho dura · Shift selecciona".to_string(),
             footer_height: None,
+            view_height: 260.0,
         }
     }
 }
@@ -186,6 +267,7 @@ impl PianoRoll {
         self.pending_apply = false;
         self.pending_cancel = false;
         self.pending_dock = false;
+        self.pending_fit_range = false;
         self.pending_preview.clear();
         self.held_preview = None;
         self.scroll_beat = 0.0;
@@ -205,6 +287,7 @@ impl PianoRoll {
         self.press = None;
         self.drag = None;
         self.marquee = None;
+        self.pending_fit_range = false;
         self.pending_preview.clear();
         self.held_preview = None;
     }
@@ -268,6 +351,61 @@ impl PianoRoll {
     /// Latest floating-window geometry, updated while the window is visible.
     pub fn window_geometry(&self) -> Option<(egui::Vec2, Option<egui::Pos2>)> {
         self.window_size.map(|size| (size, self.window_pos))
+    }
+
+    /// Current vertical scale, in pixels per semitone.
+    pub fn pixels_per_semitone(&self) -> f32 {
+        self.pixels_per_semitone
+    }
+
+    /// Restores a vertical scale (clamped to the supported range). Kept for a
+    /// future settings round-trip; the editor currently keeps the zoom for the
+    /// whole session but does not persist it to disk.
+    pub fn set_pixels_per_semitone(&mut self, value: f32) {
+        self.pixels_per_semitone = clamp_pixels_per_semitone(value);
+    }
+
+    /// Changes the vertical scale by `factor`, keeping the view centre fixed.
+    fn zoom_vertical_centered(&mut self, factor: f32) {
+        let target = clamp_pixels_per_semitone(self.pixels_per_semitone * factor);
+        self.set_pixels_per_semitone_centered(target);
+    }
+
+    /// Sets the vertical scale while keeping the pitch at the view centre on
+    /// screen. The grid height is the last one measured by [`Self::show_grid`].
+    fn set_pixels_per_semitone_centered(&mut self, target: f32) {
+        let target = clamp_pixels_per_semitone(target);
+        let height = self.view_height.max(1.0);
+        let old_visible = height / self.pixels_per_semitone;
+        let new_visible = height / target;
+        self.pixels_per_semitone = target;
+        self.scroll_pitch = (self.scroll_pitch + (old_visible - new_visible) * 0.5)
+            .clamp(0.0, (127.0 - new_visible).max(0.0));
+        self.status = format!("Zoom vertical: {target:.0} px/sem");
+    }
+
+    /// Frames the min/max pitch of the current notes with a small margin.
+    /// Returns `false` when the clip has no notes.
+    fn fit_pitch_range(&mut self, grid_height: f32) -> bool {
+        let Some(min) = self.notes.iter().map(|note| note.pitch).min() else {
+            return false;
+        };
+        let max = self
+            .notes
+            .iter()
+            .map(|note| note.pitch)
+            .max()
+            .unwrap_or(min);
+        let margin = 2.0;
+        let span = (max - min + 1) as f32 + margin * 2.0;
+        let height = grid_height.max(1.0);
+        let target = clamp_pixels_per_semitone(height / span.max(1.0));
+        let new_visible = height / target;
+        let center = (min as f32 + max as f32) * 0.5;
+        self.pixels_per_semitone = target;
+        self.scroll_pitch = (center - new_visible * 0.5).clamp(0.0, (127.0 - new_visible).max(0.0));
+        self.status = format!("Rango ajustado: notas {min}–{max} ({target:.0} px/sem)");
+        true
     }
 
     pub fn show(&mut self, ctx: &egui::Context) {
@@ -427,6 +565,52 @@ impl PianoRoll {
             {
                 self.quantize_selected();
             }
+            ui.separator();
+            ui.label("Zoom vertical");
+            if ui
+                .add_enabled(
+                    self.pixels_per_semitone > MIN_PIXELS_PER_SEMITONE + 0.05,
+                    egui::Button::new("−"),
+                )
+                .on_hover_text("Alejar el piano (Ctrl+Shift+rueda sobre la grilla)")
+                .clicked()
+            {
+                self.zoom_vertical_centered(1.0 / VERTICAL_ZOOM_STEP);
+            }
+            ui.label(
+                RichText::new(format!("{:.0} px/sem", self.pixels_per_semitone))
+                    .small()
+                    .color(TEXT_DIM),
+            );
+            if ui
+                .add_enabled(
+                    self.pixels_per_semitone < MAX_PIXELS_PER_SEMITONE - 0.05,
+                    egui::Button::new("+"),
+                )
+                .on_hover_text("Acercar el piano (Ctrl+Shift+rueda sobre la grilla)")
+                .clicked()
+            {
+                self.zoom_vertical_centered(VERTICAL_ZOOM_STEP);
+            }
+            if ui
+                .button("Ajustar rango")
+                .on_hover_text("Encuadrar el rango de notas del clip con margen")
+                .clicked()
+            {
+                self.pending_fit_range = true;
+            }
+            if ui
+                .add_enabled(
+                    (self.pixels_per_semitone - DEFAULT_PIXELS_PER_SEMITONE).abs() > 0.05,
+                    egui::Button::new("↺"),
+                )
+                .on_hover_text(format!(
+                    "Volver al zoom vertical por defecto ({DEFAULT_PIXELS_PER_SEMITONE:.0} px/sem)"
+                ))
+                .clicked()
+            {
+                self.set_pixels_per_semitone_centered(DEFAULT_PIXELS_PER_SEMITONE);
+            }
         });
     }
 
@@ -479,34 +663,76 @@ impl PianoRoll {
         if grid.width() < 30.0 || grid.height() < 30.0 {
             return;
         }
+        self.view_height = grid.height();
+
+        if self.pending_fit_range {
+            self.pending_fit_range = false;
+            if !self.fit_pitch_range(grid.height()) {
+                self.status = "No hay notas para ajustar el rango".to_string();
+            }
+        }
 
         let ppb = self.pixels_per_beat.max(4.0);
-        let pps = self.pixels_per_semitone.max(4.0);
+        let pps = clamp_pixels_per_semitone(self.pixels_per_semitone);
         let visible_beats = grid.width() as f64 / ppb as f64;
         let visible_semitones = grid.height() / pps;
 
         if response.hovered() {
-            let (scroll, modifiers) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
-            if scroll == egui::Vec2::ZERO {
+            let (scroll, modifiers, zoom_delta) =
+                ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
+            match scroll_intent(scroll, zoom_delta, modifiers) {
                 // Hovering alone must never mutate the view or request a new
                 // layout pass.
-            } else if modifiers.ctrl || modifiers.command {
-                if let Some(pointer) = response.hover_pos() {
-                    let anchor = self.scroll_beat + ((pointer.x - grid.left()) / ppb) as f64;
-                    let factor = (scroll.y * 0.0025).exp();
-                    self.pixels_per_beat = (ppb * factor).clamp(16.0, 400.0);
-                    let new_ppb = self.pixels_per_beat;
-                    self.scroll_beat =
-                        (anchor - ((pointer.x - grid.left()) / new_ppb) as f64).max(0.0);
+                None => {}
+                Some(ScrollIntent::VerticalZoom) => {
+                    // Anchored on the semitone under the pointer.
+                    if let Some(pointer) = response.hover_pos() {
+                        let factor = if (zoom_delta - 1.0).abs() > f32::EPSILON {
+                            zoom_delta
+                        } else {
+                            (scroll.y * 0.0025).exp()
+                        };
+                        let new_pps = clamp_pixels_per_semitone(pps * factor);
+                        if (new_pps - pps).abs() > f32::EPSILON {
+                            self.scroll_pitch = zoom_scroll_for_anchor(
+                                self.scroll_pitch,
+                                pointer.y,
+                                grid.bottom(),
+                                pps,
+                                new_pps,
+                            )
+                            .clamp(0.0, (127.0 - grid.height() / new_pps).max(0.0));
+                            self.pixels_per_semitone = new_pps;
+                        }
+                    }
                 }
-            } else if modifiers.shift || scroll.x != 0.0 {
-                let delta = if modifiers.shift { scroll.y } else { scroll.x };
-                self.scroll_beat = (self.scroll_beat - delta as f64 / ppb as f64).max(0.0);
-            } else {
-                self.scroll_pitch =
-                    (self.scroll_pitch + scroll.y / pps).clamp(0.0, 127.0 - visible_semitones);
+                Some(ScrollIntent::HorizontalZoom) => {
+                    if let Some(pointer) = response.hover_pos() {
+                        let anchor = self.scroll_beat + ((pointer.x - grid.left()) / ppb) as f64;
+                        let factor = if (zoom_delta - 1.0).abs() > f32::EPSILON {
+                            zoom_delta
+                        } else {
+                            (scroll.y * 0.0025).exp()
+                        };
+                        self.pixels_per_beat = (ppb * factor).clamp(16.0, 400.0);
+                        let new_ppb = self.pixels_per_beat;
+                        self.scroll_beat =
+                            (anchor - ((pointer.x - grid.left()) / new_ppb) as f64).max(0.0);
+                    }
+                }
+                Some(ScrollIntent::ScrollBeats) => {
+                    let delta = if modifiers.shift { scroll.y } else { scroll.x };
+                    self.scroll_beat = (self.scroll_beat - delta as f64 / ppb as f64).max(0.0);
+                }
+                Some(ScrollIntent::ScrollPitch) => {
+                    self.scroll_pitch =
+                        (self.scroll_pitch + scroll.y / pps).clamp(0.0, 127.0 - visible_semitones);
+                }
             }
         }
+        self.pixels_per_semitone = clamp_pixels_per_semitone(self.pixels_per_semitone);
+        let pps = self.pixels_per_semitone;
+        let visible_semitones = grid.height() / pps;
         self.scroll_beat = self
             .scroll_beat
             .clamp(0.0, (self.duration_beats - visible_beats).max(0.0));
@@ -520,8 +746,8 @@ impl PianoRoll {
             move |beat: f64| -> f32 { grid.left() + ((beat - scroll_beat) * ppb as f64) as f32 };
         let x_to_beat = move |x: f32| -> f64 { scroll_beat + ((x - grid.left()) / ppb) as f64 };
         let pitch_to_y =
-            move |pitch: f32| -> f32 { grid.bottom() - ((pitch - scroll_pitch + 0.5) * pps) };
-        let y_to_pitch = move |y: f32| -> f32 { scroll_pitch + (grid.bottom() - y) / pps - 0.5 };
+            move |pitch: f32| -> f32 { y_for_pitch(pitch, grid.bottom(), scroll_pitch, pps) };
+        let y_to_pitch = move |y: f32| -> f32 { pitch_at_y(y, grid.bottom(), scroll_pitch, pps) };
 
         // Ruler.
         painter.rect_filled(ruler, CornerRadius::ZERO, BG_PANEL);
@@ -586,7 +812,7 @@ impl PianoRoll {
                     pos2(keyboard.left() + 4.0, y),
                     Align2::LEFT_CENTER,
                     format!("C{}", pitch / 12 - 1),
-                    FontId::monospace(10.0),
+                    FontId::monospace((pps * 0.55).clamp(7.0, 11.0)),
                     Color32::from_rgb(40, 44, 52),
                 );
             }
@@ -924,7 +1150,7 @@ impl PianoRoll {
                         self.snap,
                     )
                     .max(0.0);
-                    let pitch = (self.scroll_pitch + (grid.bottom() - pointer.y) / pps - 0.5)
+                    let pitch = pitch_at_y(pointer.y, grid.bottom(), self.scroll_pitch, pps)
                         .round()
                         .clamp(0.0, 127.0) as i32;
                     (beat, pitch)
@@ -998,7 +1224,7 @@ impl PianoRoll {
     fn note_rect(&self, note: &MidiNote, grid: Rect, ppb: f32, pps: f32) -> Rect {
         let x0 = grid.left() + ((note.start_beats - self.scroll_beat) * ppb as f64) as f32;
         let x1 = grid.left() + ((note.end_beats() - self.scroll_beat) * ppb as f64) as f32;
-        let y = grid.bottom() - ((note.pitch as f32 - self.scroll_pitch + 0.5) * pps);
+        let y = y_for_pitch(note.pitch as f32, grid.bottom(), self.scroll_pitch, pps);
         Rect::from_min_max(
             pos2(x0, y - pps * 0.45),
             pos2(x1.max(x0 + 3.0), y + pps * 0.45),
@@ -1040,7 +1266,7 @@ impl PianoRoll {
         if beat >= self.duration_beats {
             return;
         }
-        let pitch = (self.scroll_pitch + (grid.bottom() - pointer.y) / pps - 0.5)
+        let pitch = pitch_at_y(pointer.y, grid.bottom(), self.scroll_pitch, pps)
             .round()
             .clamp(0.0, 127.0) as u8;
         let duration = self
@@ -1563,6 +1789,291 @@ mod tests {
         assert_eq!(grid_height(f32::INFINITY, true, 34.0), 286.0);
         assert_eq!(grid_height(20.0, true, 34.0), 0.0);
         assert!(grid_height(3000.0, false, 34.0) <= 520.0);
+    }
+
+    #[test]
+    fn vertical_zoom_is_clamped_to_supported_range() {
+        assert_eq!(clamp_pixels_per_semitone(0.1), MIN_PIXELS_PER_SEMITONE);
+        assert_eq!(clamp_pixels_per_semitone(1_000.0), MAX_PIXELS_PER_SEMITONE);
+        assert_eq!(
+            clamp_pixels_per_semitone(f32::NAN),
+            DEFAULT_PIXELS_PER_SEMITONE
+        );
+        assert!((clamp_pixels_per_semitone(20.0) - 20.0).abs() < 1e-6);
+
+        let mut roll = new_roll(Vec::new());
+        roll.set_pixels_per_semitone(0.1);
+        assert_eq!(roll.pixels_per_semitone(), MIN_PIXELS_PER_SEMITONE);
+        roll.set_pixels_per_semitone(10_000.0);
+        assert_eq!(roll.pixels_per_semitone(), MAX_PIXELS_PER_SEMITONE);
+    }
+
+    #[test]
+    fn scroll_intent_separates_vertical_and_horizontal_zoom() {
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        let wheel = Vec2::new(0.0, 24.0);
+
+        assert_eq!(scroll_intent(Vec2::ZERO, 1.0, ctrl_shift), None);
+        assert_eq!(
+            scroll_intent(Vec2::ZERO, 1.1, ctrl_shift),
+            Some(ScrollIntent::VerticalZoom)
+        );
+        assert_eq!(
+            scroll_intent(Vec2::ZERO, 1.1, Modifiers::CTRL),
+            Some(ScrollIntent::HorizontalZoom)
+        );
+        assert_eq!(
+            scroll_intent(wheel, 1.0, Modifiers::ALT),
+            Some(ScrollIntent::VerticalZoom)
+        );
+        assert_eq!(
+            scroll_intent(wheel, 1.0, Modifiers::NONE),
+            Some(ScrollIntent::ScrollPitch)
+        );
+        assert_eq!(
+            scroll_intent(wheel, 1.0, Modifiers::SHIFT),
+            Some(ScrollIntent::ScrollBeats)
+        );
+        assert_eq!(
+            scroll_intent(Vec2::new(24.0, 0.0), 1.0, Modifiers::NONE),
+            Some(ScrollIntent::ScrollBeats)
+        );
+    }
+
+    #[test]
+    fn wheel_zoom_in_keeps_the_pitch_under_the_pointer() {
+        let ctrl_shift = Modifiers {
+            ctrl: true,
+            shift: true,
+            ..Modifiers::NONE
+        };
+        for modifiers in [ctrl_shift, Modifiers::ALT] {
+            let mut harness = Harness::new(Vec::new());
+            let grid = harness.grid();
+            // Row of pitch 60 at the default scale.
+            let pointer = Pos2::new(
+                grid.center().x,
+                grid.bottom() - 24.5 * DEFAULT_PIXELS_PER_SEMITONE,
+            );
+            harness.move_pointer(pointer);
+            let before_pps = harness.roll.pixels_per_semitone();
+            let before_pitch = pitch_at_y(
+                pointer.y,
+                grid.bottom(),
+                harness.roll.scroll_pitch,
+                before_pps,
+            );
+
+            harness.run(
+                vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, 100.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers,
+                }],
+                modifiers,
+            );
+            // Wheel notches are smoothed over several frames by egui.
+            for _ in 0..10 {
+                harness.run(Vec::new(), modifiers);
+            }
+
+            let after_pps = harness.roll.pixels_per_semitone();
+            assert!(
+                after_pps > before_pps + 0.5,
+                "vertical zoom did not grow the scale: {before_pps} -> {after_pps}"
+            );
+            let after_pitch = pitch_at_y(
+                pointer.y,
+                grid.bottom(),
+                harness.roll.scroll_pitch,
+                after_pps,
+            );
+            assert!(
+                (after_pitch - before_pitch).abs() < 0.05,
+                "pitch under the pointer moved: {before_pitch} -> {after_pitch}"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_wheel_still_zooms_horizontally() {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::NONE
+        };
+        let mut harness = Harness::new(Vec::new());
+        let grid = harness.grid();
+        let pointer = grid.center();
+        harness.move_pointer(pointer);
+        let before_beat = harness.roll.pixels_per_beat;
+        let before_pps = harness.roll.pixels_per_semitone();
+        let before_scroll = harness.roll.scroll_pitch;
+
+        harness.run(
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 100.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: ctrl,
+            }],
+            ctrl,
+        );
+        for _ in 0..10 {
+            harness.run(Vec::new(), ctrl);
+        }
+
+        assert!(harness.roll.pixels_per_beat > before_beat + 0.5);
+        assert_eq!(harness.roll.pixels_per_semitone(), before_pps);
+        assert!((harness.roll.scroll_pitch - before_scroll).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vertical_zoom_keeps_the_pitch_under_the_pointer() {
+        let bottom = 544.0;
+        let scroll = 36.0;
+        let anchor_y = y_for_pitch(60.0, bottom, scroll, DEFAULT_PIXELS_PER_SEMITONE);
+        let anchor_pitch = pitch_at_y(anchor_y, bottom, scroll, DEFAULT_PIXELS_PER_SEMITONE);
+
+        for new_pps in [MIN_PIXELS_PER_SEMITONE, 20.0, MAX_PIXELS_PER_SEMITONE] {
+            let new_scroll = zoom_scroll_for_anchor(
+                scroll,
+                anchor_y,
+                bottom,
+                DEFAULT_PIXELS_PER_SEMITONE,
+                new_pps,
+            );
+            let pitch = pitch_at_y(anchor_y, bottom, new_scroll, new_pps);
+            assert!(
+                (pitch - anchor_pitch).abs() < 1e-4,
+                "pitch under pointer changed: {anchor_pitch} -> {pitch} at {new_pps} px/sem"
+            );
+            assert!(
+                (y_for_pitch(pitch, bottom, new_scroll, new_pps) - anchor_y).abs() < 1e-3,
+                "screen row under pointer changed at {new_pps} px/sem"
+            );
+        }
+    }
+
+    #[test]
+    fn centered_zoom_keeps_the_view_center() {
+        let mut roll = new_roll(Vec::new());
+        roll.view_height = 520.0;
+        roll.pixels_per_semitone = DEFAULT_PIXELS_PER_SEMITONE;
+        roll.scroll_pitch = 48.0;
+        let center = |roll: &PianoRoll| roll.scroll_pitch + 520.0 / roll.pixels_per_semitone * 0.5;
+        let before = center(&roll);
+
+        roll.zoom_vertical_centered(VERTICAL_ZOOM_STEP);
+        assert!(roll.pixels_per_semitone() > DEFAULT_PIXELS_PER_SEMITONE);
+        assert!((center(&roll) - before).abs() < 1e-4);
+
+        roll.set_pixels_per_semitone_centered(DEFAULT_PIXELS_PER_SEMITONE);
+        assert_eq!(roll.pixels_per_semitone(), DEFAULT_PIXELS_PER_SEMITONE);
+    }
+
+    #[test]
+    fn fit_range_frames_every_note() {
+        let mut roll = new_roll(vec![
+            MidiNote::new(48, 100, 0.0, 1.0),
+            MidiNote::new(52, 100, 1.0, 1.0),
+            MidiNote::new(55, 100, 2.0, 1.0),
+        ]);
+        let height = 520.0;
+        let bottom = 544.0;
+        assert!(roll.fit_pitch_range(height));
+        assert!(
+            (MIN_PIXELS_PER_SEMITONE..=MAX_PIXELS_PER_SEMITONE)
+                .contains(&roll.pixels_per_semitone())
+        );
+        for note in roll.notes() {
+            let y = y_for_pitch(
+                note.pitch as f32,
+                bottom,
+                roll.scroll_pitch,
+                roll.pixels_per_semitone,
+            );
+            assert!(
+                y >= bottom - height - 0.5 && y <= bottom + 0.5,
+                "note {} outside the fitted range: y={y}",
+                note.pitch
+            );
+        }
+
+        let mut empty = new_roll(Vec::new());
+        assert!(!empty.fit_pitch_range(height));
+    }
+
+    #[test]
+    fn click_maps_to_the_correct_pitch_at_extreme_zoom() {
+        for (pps, scroll, pitch) in [
+            (MIN_PIXELS_PER_SEMITONE, 30.0_f32, 60_u8),
+            (MAX_PIXELS_PER_SEMITONE, 54.0, 60),
+            (MAX_PIXELS_PER_SEMITONE, 70.0, 75),
+        ] {
+            // Drawing on an empty row must create that exact pitch.
+            let mut harness = Harness::new(Vec::new());
+            harness.roll.pixels_per_semitone = pps;
+            harness.roll.scroll_pitch = scroll;
+            let pos = harness.note_pos(pitch, 2.0);
+            harness.click(pos);
+            assert_eq!(harness.roll.notes().len(), 1);
+            assert_eq!(
+                harness.roll.notes()[0].pitch,
+                pitch,
+                "click mapped to the wrong pitch at {pps} px/sem"
+            );
+            assert!((harness.roll.notes()[0].start_beats - 2.0).abs() < 1e-9);
+
+            // Pressing an existing note must preview its own pitch, which also
+            // proves hit-testing uses the same vertical scale.
+            let mut harness = Harness::new(vec![MidiNote::new(pitch, 100, 2.0, 1.0)]);
+            harness.roll.pixels_per_semitone = pps;
+            harness.roll.scroll_pitch = scroll;
+            let pos = harness.note_pos(pitch, 2.5);
+            harness.move_pointer(pos);
+            harness.press(pos, Modifiers::NONE);
+            assert!(
+                matches!(
+                    harness.roll.take_preview().last(),
+                    Some(PreviewEvent::NoteOn { pitch: previewed, .. }) if *previewed == pitch
+                ),
+                "preview pitch mismatch at {pps} px/sem"
+            );
+            harness.release(pos, Modifiers::NONE);
+            assert_eq!(harness.roll.notes().len(), 1, "click created a stray note");
+        }
+    }
+
+    #[test]
+    fn keyboard_click_previews_pitch_at_extreme_zoom() {
+        for (pps, scroll) in [
+            (MIN_PIXELS_PER_SEMITONE, 30.0_f32),
+            (MAX_PIXELS_PER_SEMITONE, 54.0),
+        ] {
+            let mut harness = Harness::new(Vec::new());
+            harness.roll.pixels_per_semitone = pps;
+            harness.roll.scroll_pitch = scroll;
+            let pos = Pos2::new(KEYBOARD_WIDTH * 0.5, harness.note_pos(60, 0.0).y);
+
+            harness.move_pointer(pos);
+            harness.press(pos, Modifiers::NONE);
+            assert_eq!(
+                harness.roll.take_preview(),
+                vec![PreviewEvent::NoteOn {
+                    pitch: 60,
+                    velocity: PREVIEW_VELOCITY
+                }],
+                "keyboard pitch mismatch at {pps} px/sem"
+            );
+            harness.release(pos, Modifiers::NONE);
+        }
     }
 
     #[test]

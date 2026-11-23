@@ -16,23 +16,24 @@ use klyntone_audio::{
     list_output_devices,
 };
 use klyntone_core::{
-    Asset, AssetId, AssetKind, AutomationLaneId, AutomationTarget, Clip, EffectSlot, InputSource,
-    MidiClip, PluginFormat, PluginSlotId, Project, ProjectHistory, ProjectResult, TrackKind,
-    VideoInfo, format_timecode, samples_to_seconds, seconds_to_samples,
+    Asset, AssetId, AssetKind, AutomationLaneId, AutomationTarget, Clip, ClipId, EffectSlot,
+    InputSource, MidiClip, MidiNoteId, PluginFormat, PluginSlotId, Project, ProjectError,
+    ProjectHistory, ProjectResult, TrackId, TrackKind, format_timecode, samples_to_seconds,
+    seconds_to_samples,
 };
 use klyntone_dsp::builtin::{
     EffectDescriptor, ParamDescriptor, catalog as builtin_catalog, descriptor as builtin_descriptor,
 };
-use klyntone_media::{PeakPyramid, RgbaFrame};
+use klyntone_media::{PeakPyramid, RgbaFrame, VideoFrameReader};
 use klyntone_plugin::{
     MidiNoteSpec, OfflineRenderOptions, PluginCache, PluginInfo, PluginScanner,
     render_plugin_offline, render_vst2_instrument_offline,
 };
 use klyntone_ui::{
     IconSet, Knob, PianoRoll, PreviewEvent, SampleEditor, TimelineAction, TimelineState,
-    TimelineWidget, VideoMonitor, VideoPanelPosition, apply_theme, icon_button, icon_button_active,
-    icon_button_framed, icon_label, master_volume, paint_horizontal_gradient, paint_icon,
-    paint_vertical_gradient, theme, zoom_slider_sized,
+    TimelineWidget, VideoMonitor, VideoPanelPosition, apply_theme, clamp_track_height, icon_button,
+    icon_button_active, icon_button_framed, icon_label, master_volume, paint_horizontal_gradient,
+    paint_icon, paint_vertical_gradient, theme, zoom_slider_sized,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -41,6 +42,7 @@ use crate::automation_editor::{
 };
 use crate::catalog::{self, CatalogEntry, CatalogFilter};
 use crate::editor_control_bar::{self, BarAction};
+use crate::import::{ImportFailure, ImportJob, ImportKind, ImportMessage, ImportedMedia};
 use crate::midi_input::{self, MidiEvent, MidiInputConfig, MidiInputEngine, MidiInputHandle};
 use crate::native_editor::NativeEditor;
 use crate::plugin_instances::{PluginInstances, SharedPlugin};
@@ -163,6 +165,61 @@ struct AutomationParamSpec {
     value: f32,
 }
 
+/// Track ids that take part in the mix, in project order.
+///
+/// [`ProjectProcessor`] builds its node layout from this list when the audio
+/// engine starts.  If a project edit adds, removes, duplicates or reorders
+/// audio tracks, the live processor no longer matches the project and must be
+/// rebuilt ([`KlyntoneApp::restart_audio_preserving_transport`]); reloading the
+/// snapshot alone is not enough because the new track has no node in the
+/// processor and would stay silent.
+fn mix_track_ids(project: &Project) -> Vec<TrackId> {
+    project
+        .tracks
+        .iter()
+        .filter(|track| {
+            matches!(
+                track.kind,
+                TrackKind::Audio | TrackKind::Instrument | TrackKind::Bus
+            )
+        })
+        .map(|track| track.id)
+        .collect()
+}
+
+/// What [`KlyntoneApp::rebuild_snapshot`] must do for the current project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SnapshotRefresh {
+    /// Only the mixer state changed; reload the snapshot.
+    Reload,
+    /// The track graph changed; the live processor has no nodes for the new
+    /// tracks and must be rebuilt before the snapshot is published.
+    RebuildProcessor,
+}
+
+fn snapshot_refresh(
+    project: &Project,
+    built_track_ids: &[TrackId],
+    processor_available: bool,
+    engine_available: bool,
+) -> SnapshotRefresh {
+    if processor_available && engine_available && mix_track_ids(project) != built_track_ids {
+        SnapshotRefresh::RebuildProcessor
+    } else {
+        SnapshotRefresh::Reload
+    }
+}
+
+fn audio_envelope(points: &[klyntone_core::EnvelopePoint]) -> Vec<klyntone_audio::EnvelopePoint> {
+    points
+        .iter()
+        .map(|point| klyntone_audio::EnvelopePoint {
+            position: point.position,
+            value: point.value,
+        })
+        .collect()
+}
+
 fn build_mix_snapshot(
     project: &Project,
     audio_cache: &AudioCache,
@@ -192,6 +249,8 @@ fn build_mix_snapshot(
                         fade_in: clip.fade_in,
                         fade_out: clip.fade_out,
                         gain_db: clip.gain_db,
+                        volume_envelope: audio_envelope(&clip.volume_envelope),
+                        pan_envelope: audio_envelope(&clip.pan_envelope),
                         channels,
                         pcm,
                     })
@@ -317,6 +376,7 @@ struct VideoRequest {
     path: PathBuf,
     time: f64,
     sample: i64,
+    max_width: u32,
 }
 
 struct VideoFrameMessage {
@@ -331,6 +391,7 @@ struct VideoWorker {
     frame_rx: Receiver<VideoFrameMessage>,
     next_id: u64,
     last_accepted_id: u64,
+    last_accepted_sample: Option<i64>,
     last_requested_sample: Option<i64>,
 }
 
@@ -341,17 +402,37 @@ impl VideoWorker {
         std::thread::Builder::new()
             .name("klyntone-video-preview".to_string())
             .spawn(move || {
+                // Kept alive across requests so the demuxer, decoder and file
+                // handle are reused for every frame of the same video.
+                let mut reader: Option<(PathBuf, VideoFrameReader)> = None;
                 while let Ok(mut request) = request_rx.recv() {
                     while let Ok(newer) = request_rx.try_recv() {
                         request = newer;
                     }
-                    match klyntone_media::extract_frame_scaled(&request.path, request.time, 960) {
+                    let needs_open = reader
+                        .as_ref()
+                        .map(|(path, _)| path != &request.path)
+                        .unwrap_or(true);
+                    if needs_open {
+                        match VideoFrameReader::open(&request.path) {
+                            Ok(opened) => reader = Some((request.path.clone(), opened)),
+                            Err(error) => {
+                                reader = None;
+                                tracing::warn!(%error, "video preview reader failed");
+                                continue;
+                            }
+                        }
+                    }
+                    let Some((_, reader)) = reader.as_mut() else {
+                        continue;
+                    };
+                    match reader.frame_at(request.time, request.max_width) {
                         Ok(frame) => {
                             if frame_tx
                                 .send(VideoFrameMessage {
                                     id: request.id,
                                     sample: request.sample,
-                                    frame,
+                                    frame: frame.frame,
                                 })
                                 .is_err()
                             {
@@ -371,11 +452,12 @@ impl VideoWorker {
             frame_rx,
             next_id: 1,
             last_accepted_id: 0,
+            last_accepted_sample: None,
             last_requested_sample: None,
         }
     }
 
-    fn request(&mut self, sample: i64, sample_rate: u32) {
+    fn request(&mut self, sample: i64, sample_rate: u32, max_width: u32) {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
         self.last_requested_sample = Some(sample);
@@ -384,15 +466,21 @@ impl VideoWorker {
             path: self.path.clone(),
             time: samples_to_seconds(sample.max(0), sample_rate).max(0.0),
             sample,
+            max_width,
         });
     }
 
     fn should_request(&self, sample: i64, sample_rate: u32, playing: bool) -> bool {
+        if self.last_accepted_sample == Some(sample) {
+            return false;
+        }
         let Some(last) = self.last_requested_sample else {
             return true;
         };
+        // During playback, one frame every 1/30 s is enough for a smooth
+        // preview and keeps the decoder from being flooded.
         let threshold = if playing {
-            (sample_rate as i64 / 8).max(1)
+            (sample_rate as i64 / 30).max(1)
         } else {
             1
         };
@@ -404,6 +492,7 @@ impl VideoWorker {
         while let Ok(message) = self.frame_rx.try_recv() {
             if message.id > self.last_accepted_id {
                 self.last_accepted_id = message.id;
+                self.last_accepted_sample = Some(message.sample);
                 accepted = Some((message.sample, message.frame));
             }
         }
@@ -425,6 +514,7 @@ pub struct KlyntoneApp {
     monitor: VideoMonitor,
     video_texture: Option<egui::TextureHandle>,
     video_worker: Option<VideoWorker>,
+    import_job: Option<ImportJob>,
     audio_cache: AudioCache,
     asset_channels: ChannelMap,
     peaks: HashMap<AssetId, Arc<PeakPyramid>>,
@@ -500,9 +590,15 @@ pub struct KlyntoneApp {
     show_catalog_window: bool,
     show_about: bool,
     confirm_new: bool,
+    rename_track: Option<(TrackId, String)>,
+    rename_track_needs_focus: bool,
+    confirm_delete_track: Option<TrackId>,
     status: String,
     status_time: Instant,
     last_snapshot_revision: u64,
+    /// Track graph the live [`ProjectProcessor`] was built from.  A mismatch
+    /// with the current project means the processor needs a restart.
+    processor_track_ids: Vec<TrackId>,
     recording: bool,
     record_track: Option<klyntone_core::TrackId>,
     record_start_sample: Option<i64>,
@@ -551,6 +647,7 @@ impl KlyntoneApp {
             monitor,
             video_texture: None,
             video_worker: None,
+            import_job: None,
             audio_cache: HashMap::new(),
             asset_channels: HashMap::new(),
             peaks: HashMap::new(),
@@ -620,9 +717,13 @@ impl KlyntoneApp {
             show_catalog_window: false,
             show_about: false,
             confirm_new: false,
+            rename_track: None,
+            rename_track_needs_focus: false,
+            confirm_delete_track: None,
             status: "Listo. Importá audio o video para comenzar.".to_string(),
             status_time: Instant::now(),
             last_snapshot_revision: u64::MAX,
+            processor_track_ids: Vec::new(),
             recording: false,
             record_track: None,
             record_start_sample: None,
@@ -677,6 +778,10 @@ impl KlyntoneApp {
         self.analysis_consumer = None;
         self.analysis_frames.clear();
         self.live_midi_producer = None;
+        // Record the graph this processor will be built from.  `rebuild_snapshot`
+        // compares against it so edits that add/remove/reorder tracks trigger a
+        // real processor rebuild instead of leaving the new track unrouted.
+        self.processor_track_ids = mix_track_ids(self.history.project());
         let processor = match ProjectProcessor::new_with_automation(
             self.history.project(),
             1024,
@@ -1408,6 +1513,20 @@ impl KlyntoneApp {
 
     fn rebuild_snapshot(&mut self) {
         let revision = self.history.revision();
+        // Adding/removing/reordering tracks changes the processor's node graph,
+        // which is only built in `start_audio`.  Reloading the snapshot would
+        // leave the new track without a node (silent), so rebuild the engine
+        // first.  `start_audio` records the new graph and reloads the snapshot.
+        if snapshot_refresh(
+            self.history.project(),
+            &self.processor_track_ids,
+            self.processor_params.is_some(),
+            self.handle.is_some(),
+        ) == SnapshotRefresh::RebuildProcessor
+        {
+            self.restart_audio_preserving_transport();
+            return;
+        }
         let snapshot = self.build_snapshot();
         if let Some(handle) = &self.handle {
             handle.load_snapshot(Arc::new(snapshot));
@@ -1465,6 +1584,20 @@ impl KlyntoneApp {
 
         let playhead = self.playhead_samples();
         let playing = self.is_playing();
+        // Past the end of the video asset there is no real frame to show, so
+        // keep the monitor black instead of holding the last decoded frame.
+        if asset_duration_seconds > 0.0
+            && samples_to_seconds(playhead, sample_rate) >= asset_duration_seconds
+        {
+            self.video_texture = None;
+            self.monitor.set_blank();
+            return;
+        }
+        // Request only as much resolution as the monitor can show. 960 px is a
+        // good default for HD footage; small panels drop to 640 px so decoding
+        // and conversion stay cheap.
+        let panel_pixels = self.settings.video_panel_size * ctx.pixels_per_point();
+        let frame_width = if panel_pixels < 640.0 { 640 } else { 960 };
         let frame = self.video_worker.as_mut().and_then(VideoWorker::poll);
         if let Some((sample, frame)) = frame {
             self.set_video_frame(ctx, frame, sample);
@@ -1472,7 +1605,7 @@ impl KlyntoneApp {
         if let Some(worker) = &mut self.video_worker
             && worker.should_request(playhead, sample_rate, playing)
         {
-            worker.request(playhead, sample_rate);
+            worker.request(playhead, sample_rate, frame_width);
         }
     }
 
@@ -1538,70 +1671,164 @@ impl KlyntoneApp {
     }
 
     fn import_audio_path(&mut self, path: PathBuf) {
-        let sample_rate = self.history.project().sample_rate;
-        let probe = match klyntone_media::probe(&path) {
-            Ok(probe) => probe,
-            Err(error) => {
-                self.set_status(format!("No se pudo analizar el audio: {error}"));
-                return;
-            }
-        };
-        let audio = match klyntone_media::decode_audio(&path, sample_rate) {
-            Ok(audio) => audio,
-            Err(error) => {
-                self.set_status(format!("No se pudo decodificar el audio: {error}"));
-                return;
-            }
-        };
-        if audio.channels == 0 || audio.samples.is_empty() {
-            self.set_status("El archivo no contiene audio");
+        self.start_import(ImportKind::Audio, path);
+    }
+
+    fn start_import(&mut self, kind: ImportKind, path: PathBuf) {
+        if let Some(job) = &self.import_job {
+            let name = job.name.clone();
+            self.set_status(format!("Esperá: se está importando «{name}»"));
             return;
         }
-        let peaks = Arc::new(klyntone_media::compute_peaks(
-            &audio.samples,
-            audio.channels,
-        ));
-        let name = path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .unwrap_or("Audio")
-            .to_string();
-        let asset_id = AssetId::new();
-        let duration_samples = (audio.samples.len() / audio.channels.max(1) as usize) as i64;
-        let start = self.snap_import_position();
-        let asset = Asset {
-            id: asset_id,
-            path,
-            kind: AssetKind::Audio,
-            name: name.clone(),
-            sample_rate: audio.sample_rate,
-            channels: audio.channels,
-            duration_samples,
-            video: probe.video.as_ref().map(|video| VideoInfo {
-                width: video.width,
-                height: video.height,
-                fps_num: video.fps_num,
-                fps_den: video.fps_den,
-                codec: video.codec.clone(),
-                duration_samples,
-            }),
+        let sample_rate = self.history.project().sample_rate;
+        let job = ImportJob::start(kind, path, sample_rate);
+        self.set_status(format!("Importando {} «{}»…", kind.label(), job.name));
+        self.import_job = Some(job);
+    }
+
+    fn poll_import_job(&mut self, ctx: &egui::Context) {
+        let mut finished = None;
+        let mut disconnected = false;
+        if let Some(job) = &mut self.import_job {
+            loop {
+                match job.try_recv() {
+                    Ok(ImportMessage::Progress(progress)) => job.progress = progress,
+                    Ok(ImportMessage::Finished(result)) => {
+                        finished = Some(*result);
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => {
+                        ctx.request_repaint_after(Duration::from_millis(60));
+                        break;
+                    }
+                    Err(TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if disconnected {
+            self.import_job = None;
+            self.set_status("La importación se interrumpió inesperadamente");
+            return;
+        }
+
+        let Some(result) = finished else {
+            return;
         };
-        let result: ProjectResult<()> = self.history.edit("Importar audio", move |project| {
-            project.add_asset(asset);
-            let track_id = project.add_track(TrackKind::Audio, name.clone());
-            project.add_clip(track_id, Clip::new(asset_id, name, start, duration_samples))?;
+        let Some(job) = self.import_job.take() else {
+            return;
+        };
+        match result {
+            Ok(media) => match job.kind {
+                ImportKind::Audio => self.apply_audio_import(media),
+                ImportKind::Video => self.apply_video_import(ctx, media),
+            },
+            Err(ImportFailure::Cancelled) => self.set_status("Importación cancelada"),
+            Err(ImportFailure::Failed(message)) => self.set_status(message),
+        }
+        ctx.request_repaint();
+    }
+
+    fn apply_audio_import(&mut self, media: ImportedMedia) {
+        let ImportedMedia {
+            path,
+            probe,
+            audio: Some(audio),
+            peaks,
+            ..
+        } = media
+        else {
+            self.set_status("El archivo no contiene audio");
+            return;
+        };
+        let asset_id = AssetId::new();
+        let start = self.snap_import_position();
+        let result: ProjectResult<()> = self.history.edit("Importar audio", |project| {
+            crate::import::insert_audio_import(project, asset_id, path, &probe, &audio, start)?;
             Ok(())
         });
         match result {
             Ok(()) => {
                 self.audio_cache.insert(asset_id, Arc::new(audio.samples));
                 self.asset_channels.insert(asset_id, audio.channels);
-                self.peaks.insert(asset_id, peaks);
+                if let Some(peaks) = peaks {
+                    self.peaks.insert(asset_id, Arc::new(peaks));
+                }
                 self.timeline.selected_track = self.history.project().tracks.last().map(|t| t.id);
                 self.rebuild_snapshot();
                 self.set_status("Audio importado");
             }
             Err(error) => self.set_status(format!("No se pudo importar: {error}")),
+        }
+    }
+
+    fn apply_video_import(&mut self, ctx: &egui::Context, media: ImportedMedia) {
+        let ImportedMedia {
+            path,
+            probe,
+            audio,
+            peaks,
+            thumbnails,
+            warning,
+            ..
+        } = media;
+        let Some(video) = probe.video.as_ref() else {
+            self.set_status("El archivo no contiene una pista de video");
+            return;
+        };
+        let sample_rate = self.history.project().sample_rate;
+        let duration_samples = (probe.duration_seconds * sample_rate as f64).round() as i64;
+        if duration_samples <= 0 {
+            self.set_status("El video tiene una duración inválida");
+            return;
+        }
+        let asset_id = AssetId::new();
+        let result: ProjectResult<()> = self.history.edit("Importar video", |project| {
+            crate::import::insert_video_import(
+                project,
+                asset_id,
+                path,
+                video,
+                sample_rate,
+                duration_samples,
+                audio.as_ref(),
+            )
+        });
+        match result {
+            Ok(()) => {
+                if let Some(audio) = audio {
+                    self.asset_channels.insert(asset_id, audio.channels);
+                    self.audio_cache.insert(asset_id, Arc::new(audio.samples));
+                }
+                if let Some(peaks) = peaks {
+                    self.peaks.insert(asset_id, Arc::new(peaks));
+                }
+                if !thumbnails.is_empty() {
+                    let textures = thumbnails
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, frame)| {
+                            let image = egui::ColorImage::from_rgba_unmultiplied(
+                                [frame.width, frame.height],
+                                &frame.pixels,
+                            );
+                            ctx.load_texture(
+                                format!("klyntone-thumb-{asset_id}-{index}"),
+                                image,
+                                egui::TextureOptions::LINEAR,
+                            )
+                        })
+                        .collect();
+                    self.video_thumbnails.insert(asset_id, Arc::new(textures));
+                    self.video_thumbnail_attempts.insert(asset_id);
+                }
+                self.rebuild_snapshot();
+                self.set_status(warning.unwrap_or_else(|| "Video importado".to_string()));
+            }
+            Err(error) => self.set_status(format!("No se pudo importar el video: {error}")),
         }
     }
 
@@ -1619,98 +1846,7 @@ impl KlyntoneApp {
     }
 
     fn import_video_path(&mut self, path: PathBuf) {
-        let sample_rate = self.history.project().sample_rate;
-        let probe = match klyntone_media::probe(&path) {
-            Ok(probe) => probe,
-            Err(error) => {
-                self.set_status(format!("No se pudo analizar el video: {error}"));
-                return;
-            }
-        };
-        let Some(video_info) = probe.video.as_ref() else {
-            self.set_status("El archivo no contiene una pista de video");
-            return;
-        };
-        let duration_samples = (probe.duration_seconds * sample_rate as f64).round() as i64;
-        if duration_samples <= 0 {
-            self.set_status("El video tiene una duración inválida");
-            return;
-        }
-        let decoded = if probe.audio.is_some() {
-            match klyntone_media::decode_audio(&path, sample_rate) {
-                Ok(audio) if !audio.samples.is_empty() => Some(audio),
-                Ok(_) => None,
-                Err(error) => {
-                    self.set_status(format!("Video sin audio editable: {error}"));
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let peaks = decoded.as_ref().map(|audio| {
-            Arc::new(klyntone_media::compute_peaks(
-                &audio.samples,
-                audio.channels,
-            ))
-        });
-        let has_audio = decoded.is_some();
-        let name = path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .unwrap_or("Video")
-            .to_string();
-        let asset_id = AssetId::new();
-        let asset = Asset {
-            id: asset_id,
-            path: path.clone(),
-            kind: AssetKind::Video,
-            name: name.clone(),
-            sample_rate,
-            channels: decoded.as_ref().map(|a| a.channels).unwrap_or(2),
-            duration_samples,
-            video: Some(VideoInfo {
-                width: video_info.width,
-                height: video_info.height,
-                fps_num: video_info.fps_num,
-                fps_den: video_info.fps_den,
-                codec: video_info.codec.clone(),
-                duration_samples,
-            }),
-        };
-        let clip_name = name.clone();
-        let result: ProjectResult<()> = self.history.edit("Importar video", move |project| {
-            project.add_asset(asset);
-            let video_track = project.add_track(TrackKind::Video, format!("Video · {clip_name}"));
-            project.add_clip(
-                video_track,
-                Clip::new(asset_id, clip_name.clone(), 0, duration_samples),
-            )?;
-            if has_audio {
-                let audio_track =
-                    project.add_track(TrackKind::Audio, format!("Audio · {clip_name}"));
-                project.add_clip(
-                    audio_track,
-                    Clip::new(asset_id, clip_name.clone(), 0, duration_samples),
-                )?;
-            }
-            project.video_asset = Some(asset_id);
-            Ok(())
-        });
-        match result {
-            Ok(()) => {
-                if let Some(audio) = decoded {
-                    self.asset_channels.insert(asset_id, audio.channels);
-                    self.audio_cache.insert(asset_id, Arc::new(audio.samples));
-                }
-                if let Some(peaks) = peaks {
-                    self.peaks.insert(asset_id, peaks);
-                }
-                self.rebuild_snapshot();
-                self.set_status("Video importado");
-            }
-            Err(error) => self.set_status(format!("No se pudo importar el video: {error}")),
-        }
+        self.start_import(ImportKind::Video, path);
     }
 
     fn snap_import_position(&self) -> i64 {
@@ -2280,7 +2416,10 @@ impl KlyntoneApp {
         if space {
             self.toggle_play();
         }
-        if home && let Some(handle) = &self.handle {
+        if home
+            && !self.timeline.has_keyboard_focus
+            && let Some(handle) = &self.handle
+        {
             handle.seek_samples(0);
         }
         if escape {
@@ -2819,6 +2958,116 @@ impl KlyntoneApp {
             }
             Err(error) => self.set_status(format!("No se pudo añadir la pista: {error}")),
         }
+    }
+
+    fn begin_rename_track(&mut self, track: TrackId) {
+        let Some(name) = self
+            .history
+            .project()
+            .track(track)
+            .map(|track| track.name.clone())
+        else {
+            return;
+        };
+        self.timeline.selected_track = Some(track);
+        self.rename_track = Some((track, name));
+        self.rename_track_needs_focus = true;
+    }
+
+    fn duplicate_track(&mut self, track: TrackId) {
+        let Some(source) = self.history.project().track(track) else {
+            return;
+        };
+        let had_plugins = !source.effects.is_empty() || source.instrument.is_some();
+        let mut created = None;
+        let result = self.history.edit("Duplicar pista", |project| {
+            created = Some(duplicate_track_in_project(project, track)?);
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                if let Some(created) = created {
+                    self.timeline.selected_track = Some(created);
+                }
+                if had_plugins {
+                    self.restart_audio_preserving_transport();
+                } else {
+                    self.rebuild_snapshot();
+                }
+                self.set_status("Pista duplicada");
+            }
+            Err(error) => self.set_status(format!("No se pudo duplicar la pista: {error}")),
+        }
+    }
+
+    fn request_delete_track(&mut self, track: TrackId) {
+        let Some(track_ref) = self.history.project().track(track) else {
+            return;
+        };
+        let has_clips = !track_ref.clips.is_empty() || !track_ref.midi_clips.is_empty();
+        if has_clips {
+            self.confirm_delete_track = Some(track);
+        } else {
+            self.delete_track_now(track);
+        }
+    }
+
+    fn delete_track_now(&mut self, track: TrackId) {
+        let Some(track_ref) = self.history.project().track(track) else {
+            return;
+        };
+        let had_plugins = !track_ref.effects.is_empty() || track_ref.instrument.is_some();
+        let result = self.history.edit("Eliminar pista", |project| {
+            remove_track_in_project(project, track)
+        });
+        match result {
+            Ok(()) => {
+                if self.timeline.selected_track == Some(track) {
+                    self.timeline.selected_track = None;
+                }
+                if self
+                    .timeline
+                    .selected_clip
+                    .is_some_and(|(selected, _)| selected == track)
+                {
+                    self.timeline.selected_clip = None;
+                }
+                if self
+                    .timeline
+                    .selected_midi
+                    .is_some_and(|(selected, _)| selected == track)
+                {
+                    self.timeline.selected_midi = None;
+                }
+                self.confirm_delete_track = None;
+                if had_plugins {
+                    self.restart_audio_preserving_transport();
+                } else {
+                    self.rebuild_snapshot();
+                }
+                self.set_status("Pista eliminada");
+            }
+            Err(error) => self.set_status(format!("No se pudo eliminar la pista: {error}")),
+        }
+    }
+
+    fn move_track(&mut self, track: TrackId, delta: i32) {
+        let result = self.history.edit("Mover pista", |project| {
+            move_track_in_project(project, track, delta)
+        });
+        match result {
+            Ok(()) => self.rebuild_snapshot(),
+            Err(error) => self.set_status(format!("No se pudo mover la pista: {error}")),
+        }
+    }
+
+    fn set_track_color(&mut self, track: TrackId, color: [u8; 3]) {
+        let _ = self.history.edit("Color de pista", |project| {
+            if let Some(track) = project.track_mut(track) {
+                track.color = color;
+            }
+            Ok(())
+        });
     }
 
     fn handle_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
@@ -4755,13 +5004,33 @@ impl KlyntoneApp {
     }
 
     fn panic_live_midi(&mut self) {
-        if let (Some(track), Some(producer)) =
-            (self.target_midi_track(), self.live_midi_producer.as_mut())
-        {
-            let _ = producer.push(LiveMidiCommand {
-                track,
-                message: LiveMidiMessage::AllNotesOff { channel: 0 },
-            });
+        // Release the computer keyboard and on-screen piano first, so their
+        // held-note highlighting matches the audio state while paused.
+        let commands = self.computer_keyboard.release_all();
+        let keyboard_track = self
+            .computer_keyboard_track
+            .or_else(|| self.computer_keyboard_target());
+        self.send_computer_keyboard_commands(keyboard_track, commands);
+        self.release_screen_keyboard_note();
+
+        // All instruments get All-Notes-Off, not only the current target:
+        // other tracks may be sustaining notes from their timeline clips.
+        let tracks: Vec<klyntone_core::TrackId> = self
+            .history
+            .project()
+            .tracks
+            .iter()
+            .filter(|track| matches!(track.kind, TrackKind::Instrument))
+            .filter(|track| track.instrument.is_some())
+            .map(|track| track.id)
+            .collect();
+        if let Some(producer) = self.live_midi_producer.as_mut() {
+            for track in tracks {
+                let _ = producer.push(LiveMidiCommand {
+                    track,
+                    message: LiveMidiMessage::AllNotesOff { channel: 0 },
+                });
+            }
         }
     }
 
@@ -6234,6 +6503,57 @@ impl KlyntoneApp {
                 kind,
                 after_selected,
             } => self.add_track(kind, after_selected),
+            TimelineAction::RenameTrack { track } => self.begin_rename_track(track),
+            TimelineAction::DuplicateTrack { track } => self.duplicate_track(track),
+            TimelineAction::DeleteTrack { track } => self.request_delete_track(track),
+            TimelineAction::MoveTrack { track, delta } => self.move_track(track, delta),
+            TimelineAction::SetTrackColor { track, color } => {
+                self.set_track_color(track, color);
+            }
+            TimelineAction::ResizeTrack { track, height } => {
+                let result = self.history.edit("Altura de pista", |project| {
+                    resize_track_in_project(project, track, height)
+                });
+                if let Err(error) = result {
+                    self.set_status(format!("No se pudo cambiar la altura: {error}"));
+                }
+            }
+            TimelineAction::SetWaveformScale { track, scale } => {
+                let result = self.history.edit("Amplitud de onda", |project| {
+                    if let Some(track) = project.track_mut(track) {
+                        track.set_waveform_scale(scale);
+                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    self.set_status(format!(
+                        "No se pudo cambiar la amplitud de la onda: {error}"
+                    ));
+                }
+            }
+            TimelineAction::SetClipEnvelopes {
+                track,
+                clip,
+                volume,
+                pan,
+            } => {
+                let result = self.history.edit("Envolvente de clip", |project| {
+                    let edited = project
+                        .clip_mut(track, clip)
+                        .ok_or(ProjectError::ClipNotFound(clip))?;
+                    edited.set_volume_envelope(volume);
+                    edited.set_pan_envelope(pan);
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    self.set_status(format!("No se pudo editar la envolvente: {error}"));
+                }
+                self.rebuild_snapshot();
+            }
+            TimelineAction::OpenTrackEditor { track } => {
+                self.timeline.selected_track = Some(track);
+                self.open_piano_roll_for_track(track);
+            }
             TimelineAction::MoveClip {
                 track,
                 clip,
@@ -6273,6 +6593,32 @@ impl KlyntoneApp {
                 }
                 self.rebuild_snapshot();
             }
+            TimelineAction::TrimMidiClipStart {
+                track,
+                clip,
+                new_start,
+            } => {
+                let result = self.history.edit("Recortar clip MIDI", |project| {
+                    project.trim_midi_clip_start(track, clip, new_start)
+                });
+                if let Err(error) = result {
+                    self.set_status(format!("No se pudo recortar el clip MIDI: {error}"));
+                }
+                self.rebuild_snapshot();
+            }
+            TimelineAction::TrimMidiClipEnd {
+                track,
+                clip,
+                new_end,
+            } => {
+                let result = self.history.edit("Recortar clip MIDI", |project| {
+                    project.trim_midi_clip_end(track, clip, new_end)
+                });
+                if let Err(error) = result {
+                    self.set_status(format!("No se pudo recortar el clip MIDI: {error}"));
+                }
+                self.rebuild_snapshot();
+            }
             TimelineAction::DeleteClip { track, clip } => {
                 let result = self.history.edit("Eliminar clip", |project| {
                     project.remove_clip(track, clip)?;
@@ -6289,9 +6635,23 @@ impl KlyntoneApp {
                     self.timeline.selected_clip = None;
                 }
             }
-            TimelineAction::OpenClip { .. } => {
+            TimelineAction::OpenClip { track, clip } => {
+                self.timeline.selected_track = Some(track);
+                self.timeline.selected_clip = Some((track, clip));
+                self.timeline.selected_midi = None;
                 self.inspector_tab = InspectorTab::Inspector;
-                self.open_sample_editor();
+                let is_video = self
+                    .history
+                    .project()
+                    .track(track)
+                    .is_some_and(|track| track.kind == TrackKind::Video);
+                if is_video {
+                    self.settings.bottom_dock_tab = BottomDockTab::Video;
+                    self.settings.save();
+                    self.set_status("Clip de video seleccionado");
+                } else {
+                    self.open_sample_editor();
+                }
             }
             TimelineAction::OpenMidiClip { track, clip } => {
                 self.inspector_tab = InspectorTab::Inspector;
@@ -7306,6 +7666,51 @@ impl KlyntoneApp {
         self.show_about = open;
     }
 
+    fn show_import_progress(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.import_job else {
+            return;
+        };
+        let progress = job.progress.clamp(0.0, 1.0);
+        let mut cancel = false;
+        let _ = egui::Modal::new(egui::Id::unique("klyntone-import-progress")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(job.kind.heading());
+            ui.add_space(4.0);
+            ui.label(format!("«{}»", job.name));
+            ui.add_space(8.0);
+            ui.add(
+                egui::ProgressBar::new(progress)
+                    .show_percentage()
+                    .animate(true),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!(
+                    "{:.0} % · {:.1} s",
+                    progress * 100.0,
+                    job.elapsed().as_secs_f32()
+                ))
+                .small()
+                .color(theme::TEXT_DIM),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancelar").clicked() {
+                    cancel = true;
+                }
+                ui.label(
+                    RichText::new("La UI sigue disponible mientras se decodifica.")
+                        .small()
+                        .color(theme::TEXT_DIM),
+                );
+            });
+        });
+        if cancel {
+            job.cancel();
+            self.set_status("Cancelando importación…");
+        }
+    }
+
     fn show_confirm_new(&mut self, ctx: &egui::Context) {
         if !self.confirm_new {
             return;
@@ -7328,6 +7733,104 @@ impl KlyntoneApp {
                 });
             });
         self.confirm_new = open && self.confirm_new;
+    }
+
+    fn show_rename_track_window(&mut self, ctx: &egui::Context) {
+        let Some((track_id, mut name)) = self.rename_track.clone() else {
+            return;
+        };
+        let mut needs_focus = self.rename_track_needs_focus;
+        let mut open = true;
+        let mut accept = false;
+        let mut cancel = false;
+        egui::Window::new("Renombrar pista")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let response = ui.text_edit_singleline(&mut name);
+                if needs_focus {
+                    response.request_focus();
+                    needs_focus = false;
+                }
+                if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+                    accept = true;
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Aceptar").clicked() {
+                        accept = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        self.rename_track_needs_focus = needs_focus;
+        if accept {
+            self.rename_track = None;
+            self.rename_track_now(track_id, name);
+        } else if cancel || !open {
+            self.rename_track = None;
+        } else if let Some((_, current)) = &mut self.rename_track {
+            *current = name;
+        }
+    }
+
+    fn rename_track_now(&mut self, track: TrackId, name: String) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            self.set_status("El nombre de la pista no puede estar vacío");
+            return;
+        }
+        let result = self.history.edit("Renombrar pista", |project| {
+            let Some(slot) = project.track_mut(track) else {
+                return Err(ProjectError::TrackNotFound(track));
+            };
+            slot.name = name.clone();
+            Ok(())
+        });
+        match result {
+            Ok(()) => self.set_status("Pista renombrada"),
+            Err(error) => self.set_status(format!("No se pudo renombrar: {error}")),
+        }
+    }
+
+    fn show_confirm_delete_track(&mut self, ctx: &egui::Context) {
+        let Some(track_id) = self.confirm_delete_track else {
+            return;
+        };
+        let Some(track) = self.history.project().track(track_id) else {
+            self.confirm_delete_track = None;
+            return;
+        };
+        let name = track.name.clone();
+        let clips = track.clips.len() + track.midi_clips.len();
+        let mut open = true;
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("Eliminar pista")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "La pista «{name}» tiene {clips} clip(s). ¿Eliminarla junto con sus clips?"
+                ));
+                ui.label("Podés deshacerlo con Ctrl+Z.");
+                ui.horizontal(|ui| {
+                    if ui.button("Eliminar").clicked() {
+                        confirm = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if confirm {
+            self.delete_track_now(track_id);
+        } else if cancel || !open {
+            self.confirm_delete_track = None;
+        }
     }
 }
 
@@ -7437,6 +7940,7 @@ impl eframe::App for KlyntoneApp {
 
         self.show_menu_bar(ui);
         self.show_control_bar(ui);
+        self.poll_import_job(&ctx);
         self.show_status_bar(ui);
         self.show_video_panel(ui);
         self.show_inspector(ui);
@@ -7451,7 +7955,10 @@ impl eframe::App for KlyntoneApp {
         self.show_automation_editor_window(&ctx);
         self.show_native_editor_control_bars(&ctx);
         self.show_about_window(&ctx);
+        self.show_import_progress(&ctx);
         self.show_confirm_new(&ctx);
+        self.show_rename_track_window(&ctx);
+        self.show_confirm_delete_track(&ctx);
         self.sample_editor.show(&ctx);
         if self.sample_editor.take_apply() {
             self.apply_sample_editor();
@@ -7843,6 +8350,68 @@ fn editors_to_reopen(
     slots.into_iter().collect()
 }
 
+fn remove_track_in_project(project: &mut Project, track: TrackId) -> ProjectResult<()> {
+    project
+        .remove_track(track)
+        .map(|_| ())
+        .ok_or(ProjectError::TrackNotFound(track))
+}
+
+fn duplicate_track_in_project(project: &mut Project, track: TrackId) -> ProjectResult<TrackId> {
+    let index = project
+        .track_index(track)
+        .ok_or(ProjectError::TrackNotFound(track))?;
+    let mut copy = project
+        .track(track)
+        .ok_or(ProjectError::TrackNotFound(track))?
+        .clone();
+    copy.id = TrackId::new();
+    copy.name = format!("{} copia", copy.name);
+    for clip in &mut copy.clips {
+        clip.id = ClipId::new();
+    }
+    for clip in &mut copy.midi_clips {
+        clip.id = ClipId::new();
+        for note in &mut clip.notes {
+            note.id = MidiNoteId::new();
+        }
+    }
+    for effect in &mut copy.effects {
+        effect.id = PluginSlotId::new();
+    }
+    if let Some(instrument) = &mut copy.instrument {
+        instrument.id = PluginSlotId::new();
+    }
+    let new_id = copy.id;
+    project.tracks.insert(index + 1, copy);
+    Ok(new_id)
+}
+
+fn move_track_in_project(project: &mut Project, track: TrackId, delta: i32) -> ProjectResult<()> {
+    let index = project
+        .track_index(track)
+        .ok_or(ProjectError::TrackNotFound(track))?;
+    let last = project.tracks.len().saturating_sub(1);
+    let target = (index as i64 + i64::from(delta)).clamp(0, last as i64) as usize;
+    if target == index {
+        return Ok(());
+    }
+    project.move_track(track, target)
+}
+
+/// Persists a track height chosen by a header drag or the context menu.
+fn resize_track_in_project(
+    project: &mut Project,
+    track: TrackId,
+    height: f32,
+) -> ProjectResult<()> {
+    let track = project
+        .track_mut(track)
+        .ok_or(ProjectError::TrackNotFound(track))?;
+    track.height = clamp_track_height(height);
+    Ok(())
+}
+
 /// Drops reopen candidates whose plugin is no longer loaded (`available`
 /// returns false) while preserving the hidden flag of the remaining ones.
 fn reopen_candidates(
@@ -7858,6 +8427,113 @@ fn reopen_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn track_clip(track: &klyntone_core::Track) -> Option<ClipId> {
+        track.clips.first().map(|clip| clip.id)
+    }
+
+    #[test]
+    fn delete_track_removes_its_clips_and_is_undoable() {
+        let mut project = Project::new("test", 48_000);
+        let track = project.add_track(TrackKind::Audio, "Audio 1");
+        let clip = project
+            .add_clip(track, Clip::new(AssetId::new(), "clip", 0, 1_000))
+            .unwrap();
+        let mut history = ProjectHistory::new(project);
+
+        history
+            .edit("Eliminar pista", |project| {
+                remove_track_in_project(project, track)
+            })
+            .unwrap();
+        assert!(history.project().track(track).is_none());
+        assert!(history.project().tracks.is_empty());
+
+        assert!(history.undo());
+        let restored = history.project().track(track).expect("track is back");
+        assert_eq!(restored.clips.len(), 1);
+        assert_eq!(track_clip(restored), Some(clip));
+    }
+
+    #[test]
+    fn duplicating_a_track_copies_clips_and_instrument_independently() {
+        let mut project = Project::new("test", 48_000);
+        let track = project.add_track(TrackKind::Instrument, "Synth");
+        let clip = project
+            .add_clip(track, Clip::new(AssetId::new(), "clip", 0, 1_000))
+            .unwrap();
+        let instrument_id = PluginSlotId::new();
+        project.track_mut(track).unwrap().instrument = Some(EffectSlot {
+            id: instrument_id,
+            name: "Synth".to_string(),
+            format: PluginFormat::Builtin,
+            path: PathBuf::new(),
+            bypassed: false,
+            state_path: None,
+            builtin: None,
+            params: BTreeMap::new(),
+        });
+
+        let copy_id = duplicate_track_in_project(&mut project, track).unwrap();
+
+        assert_eq!(project.tracks.len(), 2);
+        assert_eq!(project.track_index(copy_id), Some(1));
+        let original = project.track(track).unwrap();
+        let copy = project.track(copy_id).unwrap();
+        assert_eq!(copy.name, "Synth copia");
+        assert_eq!(copy.clips.len(), original.clips.len());
+        assert_ne!(copy.clips[0].id, clip);
+        assert_eq!(copy.clips[0].asset_id, original.clips[0].asset_id);
+        let copy_instrument = copy.instrument.as_ref().expect("instrument copied");
+        assert_eq!(copy_instrument.name, "Synth");
+        assert_ne!(copy_instrument.id, instrument_id);
+
+        project.track_mut(copy_id).unwrap().clips[0].duration = 500;
+        assert_eq!(project.track(track).unwrap().clips[0].duration, 1_000);
+    }
+
+    #[test]
+    fn moving_a_track_reorders_the_track_list() {
+        let mut project = Project::new("test", 48_000);
+        let first = project.add_track(TrackKind::Audio, "A");
+        let second = project.add_track(TrackKind::Audio, "B");
+        let third = project.add_track(TrackKind::Audio, "C");
+        let mut history = ProjectHistory::new(project);
+
+        history
+            .edit("Mover pista", |project| {
+                move_track_in_project(project, second, -1)
+            })
+            .unwrap();
+        let ids: Vec<TrackId> = history.project().tracks.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![second, first, third]);
+
+        history
+            .edit("Mover pista", |project| {
+                move_track_in_project(project, second, 1)
+            })
+            .unwrap();
+        let ids: Vec<TrackId> = history.project().tracks.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![first, second, third]);
+    }
+
+    #[test]
+    fn resizing_a_track_persists_and_is_undoable() {
+        let mut project = Project::new("test", 48_000);
+        let track = project.add_track(TrackKind::Audio, "Audio 1");
+        let original = project.track(track).unwrap().height;
+        let mut history = ProjectHistory::new(project);
+
+        history
+            .edit("Altura de pista", |project| {
+                resize_track_in_project(project, track, 160.0)
+            })
+            .unwrap();
+        assert_eq!(history.project().track(track).unwrap().height, 160.0);
+
+        assert!(history.undo());
+        assert_eq!(history.project().track(track).unwrap().height, original);
+    }
 
     #[test]
     fn live_midi_routes_with_transport_stopped() {
@@ -8055,6 +8731,212 @@ mod tests {
         assert_eq!(
             reopen_candidates(captured, |_| true),
             vec![(minimized, true)]
+        );
+    }
+
+    #[test]
+    fn imported_wav_is_audible_through_the_project_processor() {
+        let project_rate = 48_000;
+        let path = std::env::temp_dir().join(format!(
+            "klyntone-import-{}-{}.wav",
+            std::process::id(),
+            AssetId::new()
+        ));
+        let frames = 44_100usize / 4;
+        let mut samples = Vec::with_capacity(frames * 2);
+        for frame in 0..frames {
+            let phase = 2.0 * std::f32::consts::PI * 440.0 * frame as f32 / 44_100.0;
+            let value = phase.sin() * 0.5;
+            samples.push(value);
+            samples.push(value);
+        }
+        klyntone_media::write_wav_pcm16(&path, 44_100, 2, &samples).expect("write wav");
+        let audio = klyntone_media::decode_audio(&path, project_rate).expect("decode wav");
+        assert!(!audio.samples.is_empty(), "decoded audio must not be empty");
+
+        // The audio engine builds its track graph once in `start_audio`.
+        // Reproduce that: build the processor before the import adds a track.
+        let mut initial = Project::new("prueba", project_rate);
+        initial.add_track(TrackKind::Audio, "Audio 1");
+        let built_track_ids = mix_track_ids(&initial);
+        let (mut stale, _) = ProjectProcessor::new(&initial, 512).expect("initial processor");
+
+        // Same edits as `import_audio_path`.
+        let mut project = initial.clone();
+        let asset_id = AssetId::new();
+        let duration_samples = (audio.samples.len() / audio.channels.max(1) as usize) as i64;
+        project.add_asset(Asset {
+            id: asset_id,
+            path: path.clone(),
+            kind: AssetKind::Audio,
+            name: "sine".to_string(),
+            sample_rate: audio.sample_rate,
+            channels: audio.channels,
+            duration_samples,
+            video: None,
+        });
+        let track_id = project.add_track(TrackKind::Audio, "sine");
+        project
+            .add_clip(track_id, Clip::new(asset_id, "sine", 0, duration_samples))
+            .expect("add clip");
+
+        let mut cache: AudioCache = HashMap::new();
+        let mut channels: ChannelMap = HashMap::new();
+        channels.insert(asset_id, audio.channels);
+        cache.insert(asset_id, Arc::new(audio.samples));
+
+        let snapshot = build_mix_snapshot(&project, &cache, &channels);
+        assert_eq!(snapshot.tracks.len(), 2);
+        assert_eq!(snapshot.tracks[1].clips.len(), 1);
+
+        // The imported track is absent from the old processor graph: this is
+        // the silence `rebuild_snapshot` must detect and fix with a restart.
+        assert_ne!(
+            mix_track_ids(&project),
+            built_track_ids,
+            "importing audio must invalidate the live processor graph"
+        );
+        let mut stale_out = vec![0.0f32; 512 * 2];
+        stale
+            .process(&snapshot, 0, &mut stale_out, 512)
+            .expect("render stale");
+        assert!(
+            stale_out.iter().all(|sample| *sample == 0.0),
+            "a processor built before the import has no node for the new track"
+        );
+
+        // After the restart, the fresh graph renders the imported audio.
+        let (rendered, _) = render_project_mix(&project, &snapshot).expect("render");
+        let peak = rendered
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak > 0.01, "imported wav rendered silence (peak {peak})");
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn imported_wav_from_the_import_worker_is_audible_through_the_project_processor() {
+        let project_rate = 48_000;
+        let path = std::env::temp_dir().join(format!(
+            "klyntone-worker-import-{}-{}.wav",
+            std::process::id(),
+            AssetId::new()
+        ));
+        let frames = 44_100usize / 4;
+        let mut samples = Vec::with_capacity(frames * 2);
+        for frame in 0..frames {
+            let phase = 2.0 * std::f32::consts::PI * 440.0 * frame as f32 / 44_100.0;
+            let value = phase.sin() * 0.5;
+            samples.push(value);
+            samples.push(value);
+        }
+        klyntone_media::write_wav_pcm16(&path, 44_100, 2, &samples).expect("write wav");
+
+        // Same path the UI uses: the worker decodes and computes peaks off the
+        // UI thread, then the caller applies the import on the main thread.
+        let job = ImportJob::start(ImportKind::Audio, path.clone(), project_rate);
+        let media = loop {
+            match job
+                .recv_timeout(Duration::from_secs(30))
+                .expect("import worker reply")
+            {
+                ImportMessage::Progress(_) => continue,
+                ImportMessage::Finished(result) => break result.expect("import succeeds"),
+            }
+        };
+        assert_eq!(job.kind, ImportKind::Audio);
+        let audio = media.audio.as_ref().expect("decoded audio");
+        assert!(!audio.samples.is_empty(), "decoded audio must not be empty");
+        assert!(media.peaks.is_some(), "worker must compute peaks");
+
+        let mut initial = Project::new("prueba", project_rate);
+        initial.add_track(TrackKind::Audio, "Audio 1");
+        let built_track_ids = mix_track_ids(&initial);
+        let (mut stale, _) = ProjectProcessor::new(&initial, 512).expect("initial processor");
+
+        let mut project = initial.clone();
+        let asset_id = AssetId::new();
+        crate::import::insert_audio_import(
+            &mut project,
+            asset_id,
+            path.clone(),
+            &media.probe,
+            audio,
+            0,
+        )
+        .expect("apply import");
+
+        let mut cache: AudioCache = HashMap::new();
+        let mut channels: ChannelMap = HashMap::new();
+        channels.insert(asset_id, audio.channels);
+        cache.insert(asset_id, Arc::new(audio.samples.clone()));
+
+        let snapshot = build_mix_snapshot(&project, &cache, &channels);
+        assert_eq!(snapshot.tracks.len(), 2);
+        assert_eq!(snapshot.tracks[1].clips.len(), 1);
+        assert_ne!(
+            mix_track_ids(&project),
+            built_track_ids,
+            "importing audio must invalidate the live processor graph"
+        );
+
+        let mut stale_out = vec![0.0f32; 512 * 2];
+        stale
+            .process(&snapshot, 0, &mut stale_out, 512)
+            .expect("render stale");
+        assert!(
+            stale_out.iter().all(|sample| *sample == 0.0),
+            "a processor built before the import has no node for the new track"
+        );
+
+        let (rendered, _) = render_project_mix(&project, &snapshot).expect("render");
+        let peak = rendered
+            .iter()
+            .fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(
+            peak > 0.01,
+            "worker-imported wav rendered silence (peak {peak})"
+        );
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn snapshot_refresh_rebuilds_the_processor_when_an_import_adds_a_track() {
+        let mut project = Project::new("prueba", 48_000);
+        let track = project.add_track(TrackKind::Audio, "Audio 1");
+        let built = mix_track_ids(&project);
+        assert_eq!(
+            snapshot_refresh(&project, &built, true, true),
+            SnapshotRefresh::Reload
+        );
+
+        // Moving/scrolling clips does not change the processor graph.
+        project
+            .add_clip(track, Clip::new(AssetId::new(), "clip", 0, 1_000))
+            .expect("add clip");
+        assert_eq!(
+            snapshot_refresh(&project, &built, true, true),
+            SnapshotRefresh::Reload
+        );
+
+        // `import_audio_path` appends a track; the old graph cannot mix it.
+        project.add_track(TrackKind::Audio, "Importado");
+        assert_eq!(
+            snapshot_refresh(&project, &built, true, true),
+            SnapshotRefresh::RebuildProcessor
+        );
+
+        // Without a processor or engine there is nothing to restart (and a
+        // restart would loop if the processor failed to build).
+        assert_eq!(
+            snapshot_refresh(&project, &built, false, true),
+            SnapshotRefresh::Reload
+        );
+        assert_eq!(
+            snapshot_refresh(&project, &built, true, false),
+            SnapshotRefresh::Reload
         );
     }
 

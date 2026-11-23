@@ -44,6 +44,8 @@ fn main() {
                 fade_in: 240,
                 fade_out: 240,
                 gain_db: 0.0,
+                volume_envelope: Vec::new(),
+                pan_envelope: Vec::new(),
                 channels: 1,
                 pcm: Arc::new(vec![0.1; 48_000]),
             }],

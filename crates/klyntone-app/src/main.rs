@@ -3,6 +3,7 @@ mod automation_editor;
 mod catalog;
 mod computer_keyboard;
 mod editor_control_bar;
+mod import;
 mod master_fx;
 mod midi_input;
 mod native_editor;

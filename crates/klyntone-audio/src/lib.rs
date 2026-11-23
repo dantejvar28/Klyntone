@@ -51,6 +51,8 @@
 //!     fade_in: 240,
 //!     fade_out: 240,
 //!     gain_db: 0.0,
+//!     volume_envelope: Vec::new(),
+//!     pan_envelope: Vec::new(),
 //!     channels: 2,
 //!     pcm: Arc::new(vec![0.0; 48_000 * 2]),
 //! };
@@ -115,8 +117,8 @@ pub use input::{
     InputConfig, InputEngine, InputHandle, InputStatus, MonitorConsumer, RecordingResult,
 };
 pub use mix::{
-    ClipMix, MAX_GAIN_DB, MIN_GAIN_DB, MixSnapshot, TrackMix, apply_master_stage, db_to_linear,
-    linear_to_db, pan_gains, render_block, render_track_source,
+    ClipMix, EnvelopePoint, MAX_GAIN_DB, MIN_GAIN_DB, MixSnapshot, TrackMix, apply_master_stage,
+    db_to_linear, linear_to_db, pan_gains, render_block, render_track_source,
 };
 pub use processor::{MasterProcessor, ProjectProcessor};
 

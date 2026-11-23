@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ffmpeg_next::format::sample::{Sample, Type};
 use ffmpeg_next::{ChannelLayout, codec, format, frame, media, software};
@@ -27,7 +28,44 @@ const MAX_RESAMPLED_VALUES: usize = 8 * 1024 * 1024;
 ///
 /// Planar and packed source formats are accepted; libswresample performs
 /// sample-format conversion and (if necessary) sample-rate conversion.
+///
+/// This is a convenience wrapper around [`decode_audio_with_progress`] for
+/// callers that do not need progress reporting.
 pub fn decode_audio(path: &Path, target_sample_rate: u32) -> Result<DecodedAudio, MediaError> {
+    decode_audio_with_progress(path, target_sample_rate, |_| {})
+}
+
+/// Decodes the best audio stream of `path` while reporting progress in `0..=1`.
+///
+/// `on_progress` is called with the fraction of the container duration decoded
+/// so far. Values are monotonic and the final call is always `1.0`. Files with
+/// an unknown duration only report the final value.
+pub fn decode_audio_with_progress<F>(
+    path: &Path,
+    target_sample_rate: u32,
+    on_progress: F,
+) -> Result<DecodedAudio, MediaError>
+where
+    F: FnMut(f32),
+{
+    decode_audio_with_control(path, target_sample_rate, None, on_progress)
+}
+
+/// Decodes the best audio stream of `path`, reporting progress and honouring an
+/// optional cancellation flag.
+///
+/// The flag is checked between packets and decoded frames, so cancelling a long
+/// import stops the decode promptly without producing a partial result. When
+/// `cancel` is set, [`MediaError::Cancelled`] is returned.
+pub fn decode_audio_with_control<F>(
+    path: &Path,
+    target_sample_rate: u32,
+    cancel: Option<&AtomicBool>,
+    mut on_progress: F,
+) -> Result<DecodedAudio, MediaError>
+where
+    F: FnMut(f32),
+{
     crate::init()?;
 
     if target_sample_rate == 0 {
@@ -37,6 +75,7 @@ pub fn decode_audio(path: &Path, target_sample_rate: u32) -> Result<DecodedAudio
     }
 
     let mut input = format::input(path)?;
+    let duration_seconds = input_duration_seconds(&input);
 
     let (stream_index, mut decoder) = {
         let stream = input
@@ -61,8 +100,12 @@ pub fn decode_audio(path: &Path, target_sample_rate: u32) -> Result<DecodedAudio
     }
 
     let mut reached_eof = false;
+    let mut progress = ProgressTracker::new(duration_seconds);
 
     for (stream, packet) in input.packets() {
+        if is_cancelled(cancel) {
+            return Err(MediaError::Cancelled);
+        }
         if stream.index() != stream_index {
             continue;
         }
@@ -74,7 +117,8 @@ pub fn decode_audio(path: &Path, target_sample_rate: u32) -> Result<DecodedAudio
                 Err(ref error) if is_again(error) => {
                     // The decoder wants its pending frames drained before it
                     // accepts another packet.
-                    let progressed = drain_audio_frames(&mut decoder, &mut state, &mut samples)?;
+                    let progressed =
+                        drain_audio_frames(&mut decoder, &mut state, &mut samples, cancel)?;
                     retries += 1;
                     if !progressed || retries > 16 {
                         return Err(MediaError::Decode(
@@ -94,12 +138,22 @@ pub fn decode_audio(path: &Path, target_sample_rate: u32) -> Result<DecodedAudio
             break;
         }
 
-        drain_audio_frames(&mut decoder, &mut state, &mut samples)?;
+        drain_audio_frames(&mut decoder, &mut state, &mut samples, cancel)?;
+        progress.report(
+            samples.len(),
+            state.channels,
+            target_sample_rate,
+            &mut on_progress,
+        );
+    }
+
+    if is_cancelled(cancel) {
+        return Err(MediaError::Cancelled);
     }
 
     // Signal EOF and drain any frames/leftover resampler delay.
     let _ = decoder.send_eof();
-    drain_audio_frames(&mut decoder, &mut state, &mut samples)?;
+    drain_audio_frames(&mut decoder, &mut state, &mut samples, cancel)?;
     state.flush(&mut samples)?;
 
     let channels = if state.channels == 0 {
@@ -113,11 +167,89 @@ pub fn decode_audio(path: &Path, target_sample_rate: u32) -> Result<DecodedAudio
         ));
     }
 
+    progress.finish(&mut on_progress);
+
     Ok(DecodedAudio {
         sample_rate: target_sample_rate,
         channels,
         samples,
     })
+}
+
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+/// Container duration used to turn decoded sample counts into progress.
+fn input_duration_seconds(input: &format::context::Input) -> Option<f64> {
+    let seconds = if input.duration() > 0 {
+        input.duration() as f64 / f64::from(ffmpeg_next::ffi::AV_TIME_BASE)
+    } else {
+        0.0
+    };
+    if seconds.is_finite() && seconds > 0.0 {
+        return Some(seconds);
+    }
+
+    let stream = input.streams().best(media::Type::Audio)?;
+    let duration = stream.duration();
+    let time_base = stream.time_base();
+    if duration <= 0 || time_base.numerator() <= 0 || time_base.denominator() <= 0 {
+        return None;
+    }
+    let seconds =
+        duration as f64 * f64::from(time_base.numerator()) / f64::from(time_base.denominator());
+    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+}
+
+/// Emits monotonic decode progress based on decoded frames versus duration.
+struct ProgressTracker {
+    duration_seconds: Option<f64>,
+    last: f32,
+}
+
+impl ProgressTracker {
+    fn new(duration_seconds: Option<f64>) -> Self {
+        Self {
+            duration_seconds,
+            last: 0.0,
+        }
+    }
+
+    fn report(
+        &mut self,
+        interleaved_samples: usize,
+        channels: u16,
+        target_rate: u32,
+        on_progress: &mut impl FnMut(f32),
+    ) {
+        let Some(duration) = self.duration_seconds else {
+            return;
+        };
+        if duration <= 0.0 || channels == 0 || target_rate == 0 {
+            return;
+        }
+        let frames = interleaved_samples as f64 / f64::from(channels);
+        let total = duration * f64::from(target_rate);
+        if !total.is_finite() || total <= 0.0 {
+            return;
+        }
+        self.emit((frames / total).clamp(0.0, 1.0) as f32, on_progress);
+    }
+
+    fn finish(&mut self, on_progress: &mut impl FnMut(f32)) {
+        self.emit(1.0, on_progress);
+    }
+
+    fn emit(&mut self, fraction: f32, on_progress: &mut impl FnMut(f32)) {
+        // Rounding can make an estimate go slightly backwards; never let the
+        // reported value regress and never exceed 1.0.
+        let fraction = fraction.clamp(self.last, 1.0);
+        if fraction > self.last + 0.001 || (fraction >= 1.0 && self.last < 1.0) {
+            self.last = fraction;
+            on_progress(fraction);
+        }
+    }
 }
 
 fn estimate_output_samples(
@@ -149,11 +281,15 @@ fn drain_audio_frames(
     decoder: &mut codec::decoder::Audio,
     state: &mut ResampleState,
     output: &mut Vec<f32>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<bool, MediaError> {
     let mut frame = frame::Audio::empty();
     let mut progressed = false;
 
     loop {
+        if is_cancelled(cancel) {
+            return Err(MediaError::Cancelled);
+        }
         match decoder.receive_frame(&mut frame) {
             Ok(()) => {
                 progressed = true;
