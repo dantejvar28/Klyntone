@@ -27,7 +27,8 @@ use vst3_host::{MidiChannel, MidiEvent as Vst3MidiEvent};
 
 use crate::master_fx::MasterPluginChain;
 use crate::plugin_instances::{
-    PluginInstances, SharedPlugin, SharedVst2, SharedVst3, load_for_slot, vst3_buffers,
+    PluginInstances, SharedPlugin, SharedVst2, SharedVst3, load_for_slot, process_vst3_frames,
+    vst3_buffers,
 };
 
 pub const PARAM_QUEUE_CAPACITY: usize = 1024;
@@ -1028,8 +1029,7 @@ impl Vst3Instrument {
         for output in &mut self.buffers.outputs {
             output[..frames].fill(0.0);
         }
-        plugin
-            .process_audio(&mut self.buffers)
+        process_vst3_frames(&mut plugin, &mut self.buffers, frames)
             .map_err(|error| format!("VST3 process: {error}"))?;
         drop(plugin);
         {
@@ -1082,6 +1082,7 @@ fn build_chain(
                 let plugin_chain = MasterPluginChain::new_with_instances(
                     std::slice::from_ref(slot),
                     sample_rate,
+                    max_block,
                     instances,
                 )?;
                 chain.push(ChainEffect::External {
@@ -1128,6 +1129,13 @@ pub struct ProjectProcessor {
     /// the audio callback never allocates.
     track_gain_automation: Vec<Option<f32>>,
     track_pan_automation: Vec<Option<f32>>,
+    /// Gain and pan gains applied at the end of the previous block, per track.
+    ///
+    /// Gain/pan are evaluated once per block. Storing the last applied values
+    /// lets the mix stage ramp to the new ones over the block instead of
+    /// stepping at the boundary, which is audible as zipper noise while
+    /// automation moves.
+    applied_track_mix: Vec<Option<[f32; 3]>>,
     param_consumer: Consumer<BuiltinParamCommand>,
     track_peaks: TrackPeakMeters,
     analysis_producer: Producer<AnalysisFrame>,
@@ -1152,6 +1160,20 @@ impl ProjectProcessor {
     ) -> Result<(Self, Producer<BuiltinParamCommand>), String> {
         let automation = automation_store(project.automation.clone());
         Self::build(project, max_block, None, automation)
+    }
+
+    /// Builds a processor whose external plugins come from `instances`.
+    ///
+    /// Offline export preloads private, state-restored instances and passes
+    /// them here; the processor only clones their `Arc`s, so the caller keeps
+    /// ownership and drops the registry once the render finishes.
+    pub fn new_with_instances(
+        project: &Project,
+        max_block: usize,
+        instances: &PluginInstances,
+    ) -> Result<(Self, Producer<BuiltinParamCommand>), String> {
+        let automation = automation_store(project.automation.clone());
+        Self::build(project, max_block, Some(instances), automation)
     }
 
     /// Builds a processor that reads automation from a shared store instead of
@@ -1384,6 +1406,7 @@ impl ProjectProcessor {
                 midi_clips,
                 track_gain_automation: vec![None; track_count],
                 track_pan_automation: vec![None; track_count],
+                applied_track_mix: vec![None; track_count],
                 param_consumer,
                 track_peaks,
                 analysis_producer,
@@ -1645,13 +1668,39 @@ impl ProjectProcessor {
             }
             let gain = db_to_linear(gain_db);
             let (left, right) = pan_gains(pan);
+            let target = [gain, left, right];
+            // Static settings repeat the same target every block, so the fast
+            // path below stays bit-identical to the old constant multiply.
+            let start = self.applied_track_mix[index].unwrap_or(target);
+            self.applied_track_mix[index] = Some(target);
+            let buffer = &mut self.track_buffers[index][..samples];
             let mut peak = 0.0f32;
-            for frame in 0..frames {
-                self.track_buffers[index][frame * 2] *= gain * left;
-                self.track_buffers[index][frame * 2 + 1] *= gain * right;
-                peak = peak
-                    .max(self.track_buffers[index][frame * 2].abs())
-                    .max(self.track_buffers[index][frame * 2 + 1].abs());
+            if start == target {
+                let factor = [gain * left, gain * right];
+                for frame in 0..frames {
+                    buffer[frame * 2] *= factor[0];
+                    buffer[frame * 2 + 1] *= factor[1];
+                    peak = peak
+                        .max(buffer[frame * 2].abs())
+                        .max(buffer[frame * 2 + 1].abs());
+                }
+            } else {
+                let step = [
+                    (target[0] - start[0]) / frames as f32,
+                    (target[1] - start[1]) / frames as f32,
+                    (target[2] - start[2]) / frames as f32,
+                ];
+                for frame in 0..frames {
+                    let position = (frame + 1) as f32;
+                    let frame_gain = start[0] + step[0] * position;
+                    let frame_left = start[1] + step[1] * position;
+                    let frame_right = start[2] + step[2] * position;
+                    buffer[frame * 2] *= frame_gain * frame_left;
+                    buffer[frame * 2 + 1] *= frame_gain * frame_right;
+                    peak = peak
+                        .max(buffer[frame * 2].abs())
+                        .max(buffer[frame * 2 + 1].abs());
+                }
             }
             let previous = f32::from_bits(self.track_peaks[index].load(Ordering::Relaxed));
             self.track_peaks[index].store(peak.max(previous * 0.85).to_bits(), Ordering::Relaxed);
@@ -2238,11 +2287,14 @@ mod tests {
         let snapshot = dc_snapshot(0.5);
         let mut buffer = vec![0.0f32; 512];
         processor.process(&snapshot, 0, &mut buffer, 256).unwrap();
-        let quiet = buffer[0].abs();
+        // Gain changes ramp across the block to avoid a click, so the block's
+        // final frame carries the new value (the first one continues the
+        // previous block).
+        let quiet = buffer[510].abs();
         processor
             .process(&snapshot, 24_000, &mut buffer, 256)
             .unwrap();
-        let loud = buffer[0].abs();
+        let loud = buffer[510].abs();
         assert!(quiet > 0.01, "quiet={quiet}");
         assert!(
             (quiet / loud - 0.2512).abs() < 0.02,
@@ -2268,10 +2320,10 @@ mod tests {
 
         store.store(Arc::new(vec![lane(-12.0)]));
         processor.process(&snapshot, 0, &mut buffer, 256).unwrap();
-        let quiet = buffer[0].abs();
+        let quiet = buffer[510].abs();
         store.store(Arc::new(vec![lane(0.0)]));
         processor.process(&snapshot, 0, &mut buffer, 256).unwrap();
-        let loud = buffer[0].abs();
+        let loud = buffer[510].abs();
         assert!(quiet > 0.01, "quiet={quiet}");
         assert!(
             (quiet / loud - 0.2512).abs() < 0.02,

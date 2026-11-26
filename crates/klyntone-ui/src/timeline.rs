@@ -53,6 +53,14 @@ const VSCROLL_WIDTH: f32 = 10.0;
 const VSCROLL_INSET: f32 = 2.0;
 /// Minimum thumb height so the scrollbar stays grabbable on very tall stacks.
 const VSCROLL_MIN_THUMB: f32 = 24.0;
+/// Inset that keeps the horizontal scrollbar channel inside the footer.
+const HSCROLL_INSET: f32 = 2.0;
+/// Minimum thumb width so the horizontal scrollbar stays grabbable.
+const HSCROLL_MIN_THUMB: f32 = 28.0;
+/// Minimum channel width before the horizontal scrollbar is hidden.
+const HSCROLL_MIN_CHANNEL: f32 = 64.0;
+/// Gap between the footer readout and the horizontal scrollbar channel.
+const HSCROLL_TEXT_GAP: f32 = 12.0;
 
 /// Clamps a requested track height to the supported range.
 pub fn clamp_track_height(height: f32) -> f32 {
@@ -132,11 +140,50 @@ impl EnvelopeKind {
     }
 }
 
+/// Bottom of the volume envelope scale: gains at or below this are silence.
+const VOLUME_ENVELOPE_FLOOR_DB: f32 = -60.0;
+
+/// Top of the volume envelope scale, i.e. `MAX_VOLUME_ENVELOPE` (`20*log10(2)`).
+const VOLUME_ENVELOPE_TOP_DB: f32 = 6.020_6;
+
+/// Normalised vertical position of a linear gain on the logarithmic volume
+/// scale: `0.0` is silence at the bottom and `1.0` is the maximum at the top.
+fn volume_envelope_fraction(value: f32) -> f32 {
+    if value <= 0.0 {
+        return 0.0;
+    }
+    if value >= MAX_VOLUME_ENVELOPE {
+        return 1.0;
+    }
+    let db = 20.0 * value.log10();
+    ((db - VOLUME_ENVELOPE_FLOOR_DB) / (VOLUME_ENVELOPE_TOP_DB - VOLUME_ENVELOPE_FLOOR_DB))
+        .clamp(0.0, 1.0)
+}
+
+/// Inverse of [`volume_envelope_fraction`]: turns a normalised vertical
+/// position into a linear gain, snapping the ends to silence and the maximum.
+fn volume_envelope_value(fraction: f32) -> f32 {
+    let fraction = fraction.clamp(0.0, 1.0);
+    if fraction <= 0.0 {
+        return MIN_VOLUME_ENVELOPE;
+    }
+    if fraction >= 1.0 {
+        return MAX_VOLUME_ENVELOPE;
+    }
+    let db =
+        VOLUME_ENVELOPE_FLOOR_DB + (VOLUME_ENVELOPE_TOP_DB - VOLUME_ENVELOPE_FLOOR_DB) * fraction;
+    10f32
+        .powf(db / 20.0)
+        .clamp(MIN_VOLUME_ENVELOPE, MAX_VOLUME_ENVELOPE)
+}
+
 /// Vertical layout of a clip's two envelope lines.
 ///
-/// The volume line lives in the upper third of the clip content (below the
-/// title strip), where `0.0` maps to the bottom and `2.0` to the top. The pan
-/// line uses the middle third: `-1.0` (left) is up, `0.0` is the centre and
+/// The volume line uses the whole useful clip height: it starts just below the
+/// title strip and reaches the bottom border, on a logarithmic dB scale where
+/// `0.0` (silence, `-inf`/`-60 dB`) maps to the bottom and `2.0` (`+6 dB`) to
+/// the top. `1.0` (`0 dB`) therefore sits just under the title strip. The pan
+/// line keeps the middle third: `-1.0` (left) is up, `0.0` is the centre and
 /// `1.0` (right) is down.
 #[derive(Debug, Clone, Copy)]
 struct EnvelopeBands {
@@ -150,10 +197,14 @@ impl EnvelopeBands {
     fn for_clip(clip_rect: Rect) -> Self {
         let content_top = (clip_rect.top() + CLIP_STRIP_HEIGHT).min(clip_rect.bottom() - 1.0);
         let content_bottom = clip_rect.bottom();
+        // One-pixel breathing room so the line and its vertices stay inside the
+        // clip rectangle while still reaching the visible bottom edge.
+        let volume_top = (content_top + 1.0).min(content_bottom - 1.0);
+        let volume_bottom = (content_bottom - 1.0).max(volume_top);
         let third = ((content_bottom - content_top).max(2.0)) / 3.0;
         Self {
-            volume_top: content_top + third * 0.08,
-            volume_bottom: content_top + third * 0.92,
+            volume_top,
+            volume_bottom,
             pan_top: content_top + third * 1.08,
             pan_bottom: content_top + third * 1.92,
         }
@@ -164,7 +215,7 @@ impl EnvelopeBands {
             EnvelopeKind::Volume => {
                 let value = clamp_envelope_value(kind, value);
                 let span = (self.volume_bottom - self.volume_top).max(0.001);
-                self.volume_bottom - span * (value / MAX_VOLUME_ENVELOPE)
+                self.volume_bottom - span * volume_envelope_fraction(value)
             }
             EnvelopeKind::Pan => {
                 let value = clamp_envelope_value(kind, value);
@@ -177,7 +228,7 @@ impl EnvelopeBands {
         match kind {
             EnvelopeKind::Volume => {
                 let span = (self.volume_bottom - self.volume_top).max(0.001);
-                ((self.volume_bottom - y) / span).clamp(0.0, 1.0) * MAX_VOLUME_ENVELOPE
+                volume_envelope_value(((self.volume_bottom - y) / span).clamp(0.0, 1.0))
             }
             EnvelopeKind::Pan => {
                 let span = (self.pan_bottom - self.pan_top).max(0.001);
@@ -231,9 +282,9 @@ fn format_envelope_value(kind: EnvelopeKind, value: f32) -> String {
         EnvelopeKind::Volume => {
             let value = clamp_envelope_value(kind, value);
             if value <= 0.000_01 {
-                "Silencio".to_string()
+                "-inf".to_string()
             } else {
-                let db = 20.0 * value.log10();
+                let db = (20.0 * value.log10()).max(VOLUME_ENVELOPE_FLOOR_DB);
                 if db.abs() < 0.05 {
                     "0.0 dB".to_string()
                 } else {
@@ -368,6 +419,114 @@ fn scroll_from_thumb_top(
     }
     let t = ((thumb_top - channel.top()) / travel).clamp(0.0, 1.0);
     t * max_scroll
+}
+
+// --------------------------------------------------------------- horizontal
+
+/// Largest horizontal scroll offset in seconds for a project `total_seconds`
+/// long shown in a viewport `visible_seconds` wide. Zero means everything fits.
+fn horizontal_scroll_max(total_seconds: f64, visible_seconds: f64) -> f64 {
+    if total_seconds.is_finite() && visible_seconds.is_finite() {
+        (total_seconds - visible_seconds).max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// Clamps a requested horizontal scroll offset to the scrollable range.
+fn clamp_horizontal_scroll(scroll_seconds: f64, total_seconds: f64, visible_seconds: f64) -> f64 {
+    if scroll_seconds.is_finite() {
+        scroll_seconds.clamp(0.0, horizontal_scroll_max(total_seconds, visible_seconds))
+    } else {
+        0.0
+    }
+}
+
+/// Moves the horizontal offset by a page delta (positive moves right).
+fn scroll_seconds_after_page(
+    scroll_seconds: f64,
+    page_delta: f64,
+    total_seconds: f64,
+    visible_seconds: f64,
+) -> f64 {
+    clamp_horizontal_scroll(scroll_seconds + page_delta, total_seconds, visible_seconds)
+}
+
+/// Proportional thumb width inside `channel_width`.
+fn horizontal_scroll_thumb_width(
+    channel_width: f32,
+    total_seconds: f64,
+    visible_seconds: f64,
+) -> f32 {
+    if channel_width <= 0.0 {
+        return 0.0;
+    }
+    if !total_seconds.is_finite()
+        || !visible_seconds.is_finite()
+        || total_seconds <= visible_seconds
+    {
+        return channel_width;
+    }
+    let proportional = channel_width * (visible_seconds / total_seconds).clamp(0.0, 1.0) as f32;
+    proportional.clamp(HSCROLL_MIN_THUMB.min(channel_width), channel_width)
+}
+
+/// Screen-space geometry of the horizontal scrollbar painted in the footer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HScrollbar {
+    /// Full clickable channel.
+    channel: Rect,
+    /// Draggable thumb.
+    thumb: Rect,
+    /// Largest valid scroll offset in seconds.
+    max_scroll: f64,
+}
+
+/// Horizontal scrollbar layout for a footer channel. Returns `None` when the
+/// whole project fits or the channel is too narrow to be usable.
+fn horizontal_scrollbar(
+    channel: Rect,
+    total_seconds: f64,
+    visible_seconds: f64,
+    scroll_seconds: f64,
+) -> Option<HScrollbar> {
+    let max_scroll = horizontal_scroll_max(total_seconds, visible_seconds);
+    if max_scroll <= 0.0 || channel.width() < HSCROLL_MIN_CHANNEL {
+        return None;
+    }
+    let thumb_width =
+        horizontal_scroll_thumb_width(channel.width(), total_seconds, visible_seconds);
+    let travel = (channel.width() - thumb_width).max(0.0);
+    let t = (scroll_seconds.clamp(0.0, max_scroll) / max_scroll).clamp(0.0, 1.0) as f32;
+    let thumb_left = channel.left() + travel * t;
+    let thumb = Rect::from_min_max(
+        pos2(thumb_left, channel.top() + 1.0),
+        pos2(thumb_left + thumb_width, channel.bottom() - 1.0),
+    );
+    Some(HScrollbar {
+        channel,
+        thumb,
+        max_scroll,
+    })
+}
+
+/// Maps a thumb left position back to the scroll offset (in seconds) it
+/// represents.
+fn scroll_from_thumb_left(
+    channel: Rect,
+    total_seconds: f64,
+    visible_seconds: f64,
+    thumb_left: f32,
+) -> f64 {
+    let max_scroll = horizontal_scroll_max(total_seconds, visible_seconds);
+    let thumb_width =
+        horizontal_scroll_thumb_width(channel.width(), total_seconds, visible_seconds);
+    let travel = (channel.width() - thumb_width).max(0.0);
+    if max_scroll <= 0.0 || travel <= 0.0 {
+        return 0.0;
+    }
+    let t = ((thumb_left - channel.left()) / travel).clamp(0.0, 1.0);
+    t as f64 * max_scroll
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -632,9 +791,9 @@ struct WaveformScaleState {
     last_event_time: f64,
 }
 
-/// In-progress vertical scrollbar thumb drag. `grab_offset` is the distance
-/// between the pointer and the thumb top when the drag started, so the thumb
-/// does not jump to the cursor.
+/// In-progress scrollbar thumb drag (vertical or horizontal). `grab_offset`
+/// is the distance between the pointer and the thumb leading edge when the
+/// drag started, so the thumb does not jump to the cursor.
 #[derive(Debug, Clone, Copy)]
 struct ScrollbarDragState {
     grab_offset: f32,
@@ -677,6 +836,8 @@ pub struct TimelineState {
     waveform_scale: Option<WaveformScaleState>,
     /// Live vertical scrollbar thumb drag, if any.
     scrollbar_drag: Option<ScrollbarDragState>,
+    /// Live horizontal scrollbar thumb drag, if any.
+    hscrollbar_drag: Option<ScrollbarDragState>,
     /// Whether the timeline had keyboard focus at the end of the last frame.
     /// The application uses it to avoid stealing Home from the timeline.
     pub has_keyboard_focus: bool,
@@ -709,6 +870,7 @@ impl Default for TimelineState {
             track_resize: None,
             waveform_scale: None,
             scrollbar_drag: None,
+            hscrollbar_drag: None,
             has_keyboard_focus: false,
             last_visible_seconds: 10.0,
             last_lane_left: HEADER_WIDTH,
@@ -899,8 +1061,8 @@ impl<'a> TimelineWidget<'a> {
         self.state.last_visible_seconds = visible_seconds;
         let total_seconds = (self.project.duration_samples().max(1) as f64 / sample_rate as f64)
             .max(visible_seconds);
-        let max_scroll = (total_seconds - visible_seconds).max(0.0);
-        self.state.scroll_seconds = self.state.scroll_seconds.clamp(0.0, max_scroll);
+        self.state.scroll_seconds =
+            clamp_horizontal_scroll(self.state.scroll_seconds, total_seconds, visible_seconds);
 
         let total_track_height: f32 = self
             .project
@@ -938,6 +1100,40 @@ impl<'a> TimelineWidget<'a> {
                 self.state.scroll_seconds = (playhead_seconds - visible_seconds * 0.25).max(0.0);
             }
         }
+
+        // Footer layout: the readout keeps the left side and the horizontal
+        // scrollbar takes the remaining space, so the text stays readable.
+        let footer_rect = Rect::from_min_max(
+            pos2(rect.left(), rect.bottom() - SCROLLBAR_HEIGHT),
+            rect.max,
+        );
+        let footer_text = format!(
+            "{}  ·  {} px/s  ·  {} pistas",
+            format_timecode(self.playhead, sample_rate),
+            self.state.pixels_per_second.round() as i64,
+            self.project.tracks.len()
+        );
+        let footer_galley =
+            painter.layout_no_wrap(footer_text, FontId::proportional(11.0), TEXT_DIM);
+        let footer_text_left = footer_rect.left() + 8.0;
+        let footer_text_right = footer_text_left + footer_galley.size().x;
+        let footer_tail = if self.recording { 28.0 } else { 8.0 };
+        let hscroll_channel = Rect::from_min_max(
+            pos2(
+                footer_text_right + HSCROLL_TEXT_GAP,
+                footer_rect.top() + HSCROLL_INSET,
+            ),
+            pos2(
+                footer_rect.right() - footer_tail,
+                footer_rect.bottom() - HSCROLL_INSET,
+            ),
+        );
+        let hscroll = horizontal_scrollbar(
+            hscroll_channel,
+            total_seconds,
+            visible_seconds,
+            self.state.scroll_seconds,
+        );
 
         let lane_left = lanes_rect.left();
         let input_scroll = self.state.scroll_seconds;
@@ -1002,6 +1198,9 @@ impl<'a> TimelineWidget<'a> {
                 sample_rate,
                 total_track_height,
                 vscroll,
+                hscroll,
+                total_seconds,
+                visible_seconds,
                 &x_to_time,
                 &mut actions,
             );
@@ -1023,6 +1222,18 @@ impl<'a> TimelineWidget<'a> {
             total_track_height,
             body_rect.height(),
             self.state.scroll_y,
+        );
+        let visible_after =
+            lanes_rect.width() as f64 / self.state.pixels_per_second.max(1.0) as f64;
+        let total_after =
+            (self.project.duration_samples().max(1) as f64 / sample_rate as f64).max(visible_after);
+        self.state.scroll_seconds =
+            clamp_horizontal_scroll(self.state.scroll_seconds, total_after, visible_after);
+        let hscroll = horizontal_scrollbar(
+            hscroll_channel,
+            total_after,
+            visible_after,
+            self.state.scroll_seconds,
         );
 
         // Show the vertical resize cursor over a header bottom edge (and keep
@@ -1055,6 +1266,23 @@ impl<'a> TimelineWidget<'a> {
                 .is_some_and(|pointer| scrollbar.channel.contains(pointer))
         }) {
             let cursor = if self.state.scrollbar_drag.is_some() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            };
+            ui.ctx().set_cursor_icon(cursor);
+        }
+
+        // Grab cursor over the footer's horizontal scrollbar, including while
+        // a thumb drag is in progress (the pointer may leave the channel).
+        if self.state.hscrollbar_drag.is_some()
+            || hscroll.is_some_and(|scrollbar| {
+                ui.ctx()
+                    .pointer_hover_pos()
+                    .is_some_and(|pointer| scrollbar.channel.contains(pointer))
+            })
+        {
+            let cursor = if self.state.hscrollbar_drag.is_some() {
                 egui::CursorIcon::Grabbing
             } else {
                 egui::CursorIcon::Grab
@@ -1400,23 +1628,37 @@ impl<'a> TimelineWidget<'a> {
         }
 
         // ------------------------------------------------------------- footer
-        let footer_rect = Rect::from_min_max(
-            pos2(rect.left(), rect.bottom() - SCROLLBAR_HEIGHT),
-            rect.max,
-        );
         painter.rect_filled(footer_rect, CornerRadius::ZERO, BG_DARKEST);
-        painter.text(
-            pos2(footer_rect.left() + 8.0, footer_rect.center().y),
-            Align2::LEFT_CENTER,
-            format!(
-                "{}  ·  {} px/s  ·  {} pistas",
-                format_timecode(self.playhead, sample_rate),
-                self.state.pixels_per_second.round() as i64,
-                self.project.tracks.len()
+        painter.galley(
+            pos2(
+                footer_text_left,
+                footer_rect.center().y - footer_galley.size().y * 0.5,
             ),
-            FontId::proportional(11.0),
+            footer_galley,
             TEXT_DIM,
         );
+        if let Some(scrollbar) = hscroll {
+            let pointer = ui.ctx().pointer_hover_pos();
+            let hovered = pointer.is_some_and(|pointer| scrollbar.channel.contains(pointer));
+            let dragging = self.state.hscrollbar_drag.is_some();
+            painter.rect_filled(
+                scrollbar.channel,
+                CornerRadius::same(4),
+                if hovered || dragging {
+                    BG_HOVER
+                } else {
+                    BG_RAISED
+                },
+            );
+            let thumb_color = if dragging {
+                ACCENT
+            } else if hovered {
+                TEXT_DIM
+            } else {
+                TEXT_DIM.gamma_multiply(0.55)
+            };
+            painter.rect_filled(scrollbar.thumb, CornerRadius::same(4), thumb_color);
+        }
         if self.recording {
             let icon_rect = Rect::from_center_size(
                 pos2(footer_rect.right() - 16.0, footer_rect.center().y),
@@ -1488,6 +1730,9 @@ impl<'a> TimelineWidget<'a> {
         sample_rate: u32,
         total_track_height: f32,
         vscroll: Option<VScrollbar>,
+        hscroll: Option<HScrollbar>,
+        total_seconds: f64,
+        visible_seconds: f64,
         x_to_time: &impl Fn(f32) -> f64,
         actions: &mut Vec<TimelineAction>,
     ) {
@@ -1497,7 +1742,31 @@ impl<'a> TimelineWidget<'a> {
         if response.hovered() {
             let (scroll, modifiers, zoom_delta) =
                 ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
-            if modifiers.alt && !modifiers.ctrl && !modifiers.command {
+            let over_hscroll = hscroll.is_some_and(|bar| {
+                response
+                    .hover_pos()
+                    .is_some_and(|pointer| bar.channel.contains(pointer))
+            });
+            let plain_wheel = !modifiers.alt && !modifiers.ctrl && !modifiers.command;
+            if over_hscroll && plain_wheel {
+                // Trackpad horizontal swipes and vertical wheel over the bar
+                // both move the timeline horizontally so the bar itself feels
+                // like a scroll surface.
+                let delta = if scroll.x.abs() > 0.0 {
+                    scroll.x
+                } else {
+                    scroll.y
+                };
+                if delta.abs() > 0.0 {
+                    let delta_seconds = delta as f64 / self.state.pixels_per_second.max(1.0) as f64;
+                    self.state.scroll_seconds = clamp_horizontal_scroll(
+                        self.state.scroll_seconds - delta_seconds,
+                        total_seconds,
+                        visible_seconds,
+                    );
+                    self.state.follow_playhead = false;
+                }
+            } else if modifiers.alt && !modifiers.ctrl && !modifiers.command {
                 // Alt+wheel over the clips area changes the drawing amplitude
                 // of that track's waveform (never the audio itself).
                 if scroll.y.abs() > 0.0
@@ -1533,7 +1802,11 @@ impl<'a> TimelineWidget<'a> {
                     scroll.y
                 };
                 let delta_seconds = delta as f64 / self.state.pixels_per_second as f64;
-                self.state.scroll_seconds = (self.state.scroll_seconds - delta_seconds).max(0.0);
+                self.state.scroll_seconds = clamp_horizontal_scroll(
+                    self.state.scroll_seconds - delta_seconds,
+                    total_seconds,
+                    visible_seconds,
+                );
                 self.state.follow_playhead = false;
             } else if scroll.y.abs() > 0.0 {
                 self.state.scroll_y = scroll_y_after_wheel(
@@ -1575,6 +1848,28 @@ impl<'a> TimelineWidget<'a> {
             }
             if end {
                 self.state.scroll_y = max_scroll_y;
+            }
+
+            // Horizontal jumps for the timeline. Alt+Left/Right go to the
+            // project start/end and Ctrl+Home/Ctrl+End mirror them, so the
+            // plain Home/End above stay dedicated to the vertical track list.
+            let (go_start, go_end) = ui.input(|input| {
+                let alt = input.modifiers.alt;
+                let ctrl = input.modifiers.ctrl || input.modifiers.command;
+                (
+                    (alt && input.key_pressed(egui::Key::ArrowLeft))
+                        || (ctrl && input.key_pressed(egui::Key::Home)),
+                    (alt && input.key_pressed(egui::Key::ArrowRight))
+                        || (ctrl && input.key_pressed(egui::Key::End)),
+                )
+            });
+            if go_start {
+                self.state.scroll_seconds = 0.0;
+                self.state.follow_playhead = false;
+            }
+            if go_end {
+                self.state.scroll_seconds = horizontal_scroll_max(total_seconds, visible_seconds);
+                self.state.follow_playhead = false;
             }
         }
 
@@ -1619,6 +1914,45 @@ impl<'a> TimelineWidget<'a> {
             }
         }
 
+        // Horizontal scrollbar: press on the thumb starts a 1:1 drag and
+        // pressing the channel jumps one visible page towards the click.
+        if let Some(scrollbar) = hscroll {
+            if let Some(pointer) = response.interact_pointer_pos() {
+                let primary_pressed = ui.input(|input| input.pointer.primary_pressed());
+                if primary_pressed {
+                    if scrollbar.thumb.contains(pointer) {
+                        self.state.hscrollbar_drag = Some(ScrollbarDragState {
+                            grab_offset: pointer.x - scrollbar.thumb.left(),
+                        });
+                        self.state.follow_playhead = false;
+                    } else if scrollbar.channel.contains(pointer) {
+                        let page = visible_seconds.max(1.0);
+                        let delta = if pointer.x < scrollbar.thumb.left() {
+                            -page
+                        } else {
+                            page
+                        };
+                        self.state.scroll_seconds = scroll_seconds_after_page(
+                            self.state.scroll_seconds,
+                            delta,
+                            total_seconds,
+                            visible_seconds,
+                        );
+                        self.state.follow_playhead = false;
+                    }
+                }
+                if let Some(drag) = self.state.hscrollbar_drag {
+                    self.state.scroll_seconds = scroll_from_thumb_left(
+                        scrollbar.channel,
+                        total_seconds,
+                        visible_seconds,
+                        pointer.x - drag.grab_offset,
+                    );
+                    self.state.follow_playhead = false;
+                }
+            }
+        }
+
         let pointer = response
             .interact_pointer_pos()
             .or_else(|| response.hover_pos());
@@ -1627,8 +1961,9 @@ impl<'a> TimelineWidget<'a> {
         // anywhere over the lanes.
         if let Some(pointer) = pointer {
             let in_ruler = pointer.y <= ruler_rect.bottom() && pointer.x >= lanes_rect.left();
-            let over_scrollbar =
-                vscroll.is_some_and(|scrollbar| scrollbar.channel.contains(pointer));
+            let over_scrollbar = vscroll
+                .is_some_and(|scrollbar| scrollbar.channel.contains(pointer))
+                || hscroll.is_some_and(|scrollbar| scrollbar.channel.contains(pointer));
             let middle_drag = response.is_pointer_button_down_on()
                 && ui.input(|i| i.pointer.middle_down())
                 && !over_scrollbar;
@@ -1786,6 +2121,8 @@ impl<'a> TimelineWidget<'a> {
                     // Already handled by the seek logic above.
                 } else if vscroll.is_some_and(|scrollbar| scrollbar.channel.contains(pointer)) {
                     // The scrollbar handled this press.
+                } else if hscroll.is_some_and(|scrollbar| scrollbar.channel.contains(pointer)) {
+                    // The horizontal scrollbar handled this press.
                 } else if pointer.x >= lanes_rect.left() {
                     let alt = ui.input(|input| input.modifiers.alt);
                     if let Some(hit) = self.hit_test_envelope(pointer, lanes_rect) {
@@ -1846,6 +2183,7 @@ impl<'a> TimelineWidget<'a> {
                 if pointer.x >= lanes_rect.left()
                     && pointer.y > ruler_rect.bottom()
                     && !vscroll.is_some_and(|scrollbar| scrollbar.channel.contains(pointer))
+                    && !hscroll.is_some_and(|scrollbar| scrollbar.channel.contains(pointer))
                 {
                     if let Some(hit) = self.hit_test_envelope(pointer, lanes_rect) {
                         // Double clicking an envelope line clears it back to
@@ -1892,6 +2230,7 @@ impl<'a> TimelineWidget<'a> {
             self.state.pending_grab = None;
             self.state.pending_envelope = None;
             self.state.scrollbar_drag = None;
+            self.state.hscrollbar_drag = None;
         }
     }
 
@@ -3059,7 +3398,9 @@ impl<'a> TimelineWidget<'a> {
         let (volume, pan) = self.envelope_preview(track_id, clip);
         let painter = painter.with_clip_rect(clip_rect.intersect(painter.clip_rect()));
 
-        for (kind, points) in [(EnvelopeKind::Volume, volume), (EnvelopeKind::Pan, pan)] {
+        // Pan first so the volume line, which spans the whole clip height, stays
+        // on top where the two cross.
+        for (kind, points) in [(EnvelopeKind::Pan, pan), (EnvelopeKind::Volume, volume)] {
             paint_envelope_line(&painter, clip_rect, bands, kind, points, selected);
             if selected {
                 paint_envelope_vertices(&painter, clip_rect, bands, kind, points);
@@ -3127,7 +3468,7 @@ fn paint_envelope_line(
     selected: bool,
 ) {
     let base = match kind {
-        EnvelopeKind::Volume => Color32::from_rgb(245, 222, 128),
+        EnvelopeKind::Volume => Color32::from_rgb(250, 228, 118),
         EnvelopeKind::Pan => Color32::from_rgb(150, 214, 245),
     };
     let color = if selected {
@@ -3135,31 +3476,52 @@ fn paint_envelope_line(
     } else {
         base.gamma_multiply(0.35)
     };
-    let stroke = Stroke::new(if selected { 1.4 } else { 1.0 }, color);
+    let width = match kind {
+        EnvelopeKind::Volume => {
+            if selected {
+                1.8
+            } else {
+                1.2
+            }
+        }
+        EnvelopeKind::Pan => {
+            if selected {
+                1.4
+            } else {
+                1.0
+            }
+        }
+    };
+    let stroke = Stroke::new(width, color);
 
-    if points.is_empty() {
-        let y = bands.y(kind, kind.neutral());
-        painter.line_segment(
-            [pos2(clip_rect.left(), y), pos2(clip_rect.right(), y)],
-            stroke,
-        );
-        return;
-    }
-
-    let mut previous = pos2(clip_rect.left(), bands.y(kind, points[0].value));
-    for point in points {
-        let next = pos2(
+    let neutral_y = bands.y(kind, kind.neutral());
+    let first_y = points
+        .first()
+        .map_or(neutral_y, |point| bands.y(kind, point.value));
+    let last_y = points
+        .last()
+        .map_or(neutral_y, |point| bands.y(kind, point.value));
+    let mut path: Vec<Pos2> = Vec::with_capacity(points.len() + 2);
+    path.push(pos2(clip_rect.left(), first_y));
+    path.extend(points.iter().map(|point| {
+        pos2(
             envelope_x(clip_rect, point.position),
             bands.y(kind, point.value),
-        );
-        painter.line_segment([previous, next], stroke);
-        previous = next;
+        )
+    }));
+    path.push(pos2(clip_rect.right(), last_y));
+
+    // A dark halo keeps the volume line readable over the waveform and where it
+    // crosses the pan line.
+    if kind == EnvelopeKind::Volume {
+        let halo = Stroke::new(width + 1.4, Color32::from_black_alpha(120));
+        for pair in path.windows(2) {
+            painter.line_segment([pair[0], pair[1]], halo);
+        }
     }
-    let end = pos2(
-        clip_rect.right(),
-        bands.y(kind, points[points.len() - 1].value),
-    );
-    painter.line_segment([previous, end], stroke);
+    for pair in path.windows(2) {
+        painter.line_segment([pair[0], pair[1]], stroke);
+    }
 }
 
 /// Draws the draggable square vertices of one selected clip envelope.
@@ -3740,6 +4102,82 @@ mod tests {
         assert!(vertical_scrollbar(lanes, 400.0, 500.0, 0.0).is_none());
         assert!(vertical_scrollbar(lanes, 500.0, 500.0, 0.0).is_none());
         assert!(vertical_scrollbar(lanes, 900.0, 500.0, 0.0).is_some());
+    }
+
+    #[test]
+    fn horizontal_scrollbar_thumb_is_proportional_and_draggable() {
+        let channel = Rect::from_min_max(pos2(420.0, 510.0), pos2(1010.0, 522.0));
+        let total = 100.0;
+        let visible = 25.0;
+        let max_scroll = horizontal_scroll_max(total, visible);
+
+        let start = horizontal_scrollbar(channel, total, visible, 0.0).expect("scrollable");
+        let end = horizontal_scrollbar(channel, total, visible, max_scroll).expect("scrollable");
+
+        // The thumb covers the visible fraction of the project.
+        let expected_thumb = channel.width() * (visible / total) as f32;
+        assert!((start.thumb.width() - expected_thumb).abs() < 0.01);
+        assert_eq!(start.thumb.left(), channel.left());
+        assert_eq!(start.thumb.top(), channel.top() + 1.0);
+        assert!((end.thumb.right() - channel.right()).abs() < 0.01);
+
+        // Scroll offset -> thumb position -> scroll offset round-trips.
+        let mid_scroll = max_scroll * 0.5;
+        let mid_thumb = horizontal_scrollbar(channel, total, visible, mid_scroll)
+            .expect("scrollable")
+            .thumb
+            .left();
+        let round_trip = scroll_from_thumb_left(channel, total, visible, mid_thumb);
+        assert!((round_trip - mid_scroll).abs() < 0.01);
+
+        // Dragging the thumb to the channel end reaches the project end.
+        let dragged = scroll_from_thumb_left(channel, total, visible, end.thumb.left());
+        assert!((dragged - max_scroll).abs() < 0.01);
+        // Dragging past the end still clamps.
+        assert_eq!(
+            scroll_from_thumb_left(channel, total, visible, end.thumb.left() + 50.0),
+            max_scroll
+        );
+    }
+
+    #[test]
+    fn horizontal_scrollbar_is_hidden_when_everything_fits() {
+        let channel = Rect::from_min_max(pos2(420.0, 510.0), pos2(1010.0, 522.0));
+        assert!(horizontal_scrollbar(channel, 10.0, 25.0, 0.0).is_none());
+        assert!(horizontal_scrollbar(channel, 10.0, 10.0, 0.0).is_none());
+        assert!(horizontal_scrollbar(channel, 100.0, 25.0, 0.0).is_some());
+        // A narrow footer channel is not usable.
+        let narrow = Rect::from_min_max(pos2(950.0, 510.0), pos2(1000.0, 522.0));
+        assert!(horizontal_scrollbar(narrow, 100.0, 25.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn horizontal_channel_click_skips_one_page_and_clamps() {
+        let total = 100.0;
+        let visible = 25.0;
+        let max_scroll = horizontal_scroll_max(total, visible);
+
+        // Clicking to the right advances one visible page; clicking to the
+        // left goes back one page.
+        assert_eq!(
+            scroll_seconds_after_page(0.0, visible, total, visible),
+            visible
+        );
+        assert_eq!(
+            scroll_seconds_after_page(visible, -visible, total, visible),
+            0.0
+        );
+        // Both ends clamp.
+        assert_eq!(
+            scroll_seconds_after_page(max_scroll, visible, total, visible),
+            max_scroll
+        );
+        assert_eq!(
+            scroll_seconds_after_page(0.0, -visible, total, visible),
+            0.0
+        );
+        // Everything visible: a page click never scrolls.
+        assert_eq!(scroll_seconds_after_page(0.0, 25.0, 10.0, 25.0), 0.0);
     }
 
     #[test]
@@ -4502,9 +4940,55 @@ mod tests {
     }
 
     #[test]
+    fn volume_band_uses_the_whole_clip_and_a_logarithmic_db_scale() {
+        let clip_rect = Rect::from_min_max(pos2(0.0, 27.0), pos2(200.0, 109.0));
+        let bands = EnvelopeBands::for_clip(clip_rect);
+
+        // The line starts just below the title strip and reaches the bottom
+        // border, leaving a one-pixel margin.
+        assert!((bands.volume_top - (clip_rect.top() + CLIP_STRIP_HEIGHT + 1.0)).abs() < 1e-6);
+        assert!((bands.volume_bottom - (clip_rect.bottom() - 1.0)).abs() < 1e-6);
+
+        // Ends snap exactly to the clip edges.
+        assert_eq!(bands.y(EnvelopeKind::Volume, 0.0), bands.volume_bottom);
+        assert_eq!(bands.y(EnvelopeKind::Volume, 2.0), bands.volume_top);
+        assert_eq!(
+            bands.value_at_y(EnvelopeKind::Volume, bands.volume_bottom + 40.0),
+            0.0
+        );
+        assert_eq!(
+            bands.value_at_y(EnvelopeKind::Volume, bands.volume_top - 40.0),
+            2.0
+        );
+
+        // 0 dB (gain 1.0) sits just under the title strip, well above the pan
+        // band, and the dB scale spreads the useful range near 0 dB.
+        let span = bands.volume_bottom - bands.volume_top;
+        let zero_db = (bands.y(EnvelopeKind::Volume, 1.0) - bands.volume_top) / span;
+        assert!(
+            (0.08..=0.12).contains(&zero_db),
+            "0 dB should sit near 10% from the top, got {zero_db}"
+        );
+        assert!(bands.y(EnvelopeKind::Volume, 1.0) < bands.pan_top);
+        let half_gain = (bands.y(EnvelopeKind::Volume, 0.5) - bands.volume_top) / span;
+        assert!(
+            (zero_db..0.5).contains(&half_gain),
+            "-6 dB (gain 0.5) must sit in the upper part of the scale, got {half_gain}"
+        );
+    }
+
+    #[test]
     fn envelope_value_readout_formats_db_and_pan() {
-        assert_eq!(format_envelope_value(EnvelopeKind::Volume, 0.0), "Silencio");
+        assert_eq!(format_envelope_value(EnvelopeKind::Volume, 0.0), "-inf");
         assert_eq!(format_envelope_value(EnvelopeKind::Volume, 1.0), "0.0 dB");
+        assert_eq!(
+            format_envelope_value(EnvelopeKind::Volume, 10f32.powf(3.4 / 20.0)),
+            "+3.4 dB"
+        );
+        assert_eq!(
+            format_envelope_value(EnvelopeKind::Volume, 10f32.powf(-12.0 / 20.0)),
+            "-12.0 dB"
+        );
         assert_eq!(format_envelope_value(EnvelopeKind::Pan, 0.0), "Pan centro");
         assert_eq!(
             format_envelope_value(EnvelopeKind::Pan, 0.35),
@@ -4630,6 +5114,46 @@ mod tests {
             )),
             "dragging a vertex must never move or trim the clip: {actions:?}"
         );
+    }
+
+    /// Drags the only volume vertex of a clip and returns the edited envelope.
+    fn drag_volume_vertex(
+        from_value: f32,
+        to_y: impl Fn(EnvelopeBands) -> f32,
+    ) -> Vec<EnvelopePoint> {
+        let (mut project, track, clip) = interaction_project(TrackKind::Audio);
+        project.clip_mut(track, clip).unwrap().volume_envelope = vec![EnvelopePoint {
+            position: 0.5,
+            value: from_value,
+        }];
+        let state = TimelineState {
+            snap_enabled: false,
+            selected_track: Some(track),
+            selected_clip: Some((track, clip)),
+            ..Default::default()
+        };
+        let mut harness = TimelineHarness::new(project, state);
+        let bands = interaction_clip_bands();
+        let from = Pos2::new(
+            clip_x(48_000 + 96_000),
+            bands.y(EnvelopeKind::Volume, from_value),
+        );
+        let to = Pos2::new(from.x, to_y(bands));
+        let actions = harness.drag(from, to, egui::Modifiers::NONE);
+        let (volume, _) =
+            envelope_action(&actions).expect("the drag must emit a single envelope edit");
+        volume.to_vec()
+    }
+
+    #[test]
+    fn dragging_the_volume_vertex_to_the_clip_edges_reaches_silence_and_maximum() {
+        let to_bottom = drag_volume_vertex(1.0, |bands| bands.volume_bottom + 40.0);
+        assert_eq!(to_bottom.len(), 1);
+        assert_eq!(to_bottom[0].value, 0.0);
+
+        let to_top = drag_volume_vertex(0.0, |bands| bands.volume_top - 40.0);
+        assert_eq!(to_top.len(), 1);
+        assert_eq!(to_top[0].value, MAX_VOLUME_ENVELOPE);
     }
 
     #[test]

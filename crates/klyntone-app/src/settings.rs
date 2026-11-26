@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use klyntone_ui::VideoPanelPosition;
 use serde::{Deserialize, Serialize};
 
+use crate::export_settings::ExportSettings;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PianoRollMode {
@@ -49,6 +51,8 @@ pub struct Settings {
     pub last_project: Option<PathBuf>,
     pub test_tone: bool,
     pub recent_projects: Vec<PathBuf>,
+    /// Last options used in the "Exportar audio" dialog.
+    pub export: ExportSettings,
 }
 
 impl Default for Settings {
@@ -76,6 +80,7 @@ impl Default for Settings {
             last_project: None,
             test_tone: false,
             recent_projects: Vec::new(),
+            export: ExportSettings::default(),
         }
     }
 }

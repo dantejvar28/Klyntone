@@ -12,16 +12,20 @@ use arrayvec::ArrayVec;
 use std::path::Path;
 
 use crate::plugin_instances::{
-    PluginInstances, SharedLv2, SharedPlugin, SharedVst2, SharedVst3, load_for_slot, vst3_buffers,
+    PluginInstances, SharedLv2, SharedPlugin, SharedVst2, SharedVst3, load_for_slot,
+    process_vst3_frames, vst3_buffers,
 };
 use klyntone_audio::MasterProcessor;
 use klyntone_core::{EffectSlot, PluginFormat};
 
-const BLOCK_SIZE: usize = 1024;
+/// Block size used by [`MasterPluginChain::new`] in tests.
+#[cfg(test)]
+const TEST_BLOCK_SIZE: usize = 1024;
 
 pub struct MasterPluginChain {
     effects: Vec<MasterEffect>,
     latency: usize,
+    block_size: usize,
 }
 
 // Safety: the chain is created on the UI/control thread and moved into the
@@ -32,7 +36,7 @@ unsafe impl Send for MasterPluginChain {}
 impl MasterPluginChain {
     #[cfg(test)]
     pub fn new(effects: &[EffectSlot], sample_rate: u32) -> Result<Self, String> {
-        Self::new_with_instances(effects, sample_rate, None)
+        Self::new_with_instances(effects, sample_rate, TEST_BLOCK_SIZE, None)
     }
 
     /// Applies an automation value to the external plugin in this chain.
@@ -46,14 +50,21 @@ impl MasterPluginChain {
         }
     }
 
+    /// Builds a chain whose plugins are opened with `block_size`.
+    ///
+    /// The block size must match the largest block the caller will pass to
+    /// [`MasterProcessor::process`]; plugins are configured once, here.
     pub fn new_with_instances(
         effects: &[EffectSlot],
         sample_rate: u32,
+        block_size: usize,
         instances: Option<&PluginInstances>,
     ) -> Result<Self, String> {
+        let block_size = block_size.max(1);
         let mut chain = Self {
             effects: Vec::new(),
             latency: 0,
+            block_size,
         };
         for slot in effects.iter().filter(|slot| !slot.bypassed) {
             let effect = match slot.format {
@@ -64,13 +75,13 @@ impl MasterPluginChain {
                         &slot.path,
                         &slot.params,
                         sample_rate,
-                        BLOCK_SIZE,
+                        block_size,
                         instances,
                     )? {
                         SharedPlugin::Vst3(plugin) => plugin,
                         _ => unreachable!(),
                     };
-                    MasterEffect::Vst3(Box::new(Vst3Effect::new(shared, sample_rate)?))
+                    MasterEffect::Vst3(Box::new(Vst3Effect::new(shared, sample_rate, block_size)?))
                 }
                 PluginFormat::Vst2 => {
                     let shared = match load_for_slot(
@@ -79,13 +90,13 @@ impl MasterPluginChain {
                         &slot.path,
                         &slot.params,
                         sample_rate,
-                        BLOCK_SIZE,
+                        block_size,
                         instances,
                     )? {
                         SharedPlugin::Vst2(plugin) => plugin,
                         _ => unreachable!(),
                     };
-                    MasterEffect::Vst2(Box::new(Vst2Effect::new(shared)))
+                    MasterEffect::Vst2(Box::new(Vst2Effect::new(shared, block_size)))
                 }
                 PluginFormat::Lv2 => {
                     let shared = match load_for_slot(
@@ -94,7 +105,7 @@ impl MasterPluginChain {
                         &slot.path,
                         &slot.params,
                         sample_rate,
-                        BLOCK_SIZE,
+                        block_size,
                         instances,
                     )? {
                         SharedPlugin::Lv2(plugin) => plugin,
@@ -123,6 +134,7 @@ impl MasterPluginChain {
 
 impl MasterProcessor for MasterPluginChain {
     fn process(&mut self, buffer: &mut [f32], frames: usize) -> Result<(), String> {
+        let frames = frames.min(self.block_size);
         for effect in &mut self.effects {
             effect.process(buffer, frames)?;
         }
@@ -181,12 +193,16 @@ struct Vst3Effect {
 }
 
 impl Vst3Effect {
-    fn new(shared: std::sync::Arc<SharedVst3>, sample_rate: u32) -> Result<Self, String> {
+    fn new(
+        shared: std::sync::Arc<SharedVst3>,
+        sample_rate: u32,
+        block_size: usize,
+    ) -> Result<Self, String> {
         if shared.inputs == 0 {
             return Err("el plugin VST3 es un instrumento, no un efecto".to_string());
         }
         let latency = shared.latency;
-        let buffers = vst3_buffers(&shared, BLOCK_SIZE, sample_rate);
+        let buffers = vst3_buffers(&shared, block_size.max(1), sample_rate);
         Ok(Self {
             shared,
             buffers,
@@ -199,17 +215,9 @@ impl Vst3Effect {
         if frames == 0 {
             return Ok(());
         }
-        for index in 0..self.buffers.block_size {
-            let left = if index < frames {
-                buffer[index * 2]
-            } else {
-                0.0
-            };
-            let right = if index < frames {
-                buffer[index * 2 + 1]
-            } else {
-                0.0
-            };
+        for index in 0..frames {
+            let left = buffer[index * 2];
+            let right = buffer[index * 2 + 1];
             if self.shared.inputs == 1 {
                 self.buffers.inputs[0][index] = (left + right) * 0.5;
             } else {
@@ -221,9 +229,7 @@ impl Vst3Effect {
             output.fill(0.0);
         }
         let mut plugin = self.shared.lock();
-        plugin
-            .process_audio(&mut self.buffers)
-            .map_err(|error| format!("VST3 process: {error}"))?;
+        process_vst3_frames(&mut plugin, &mut self.buffers, frames)?;
         drop(plugin);
         for index in 0..frames {
             let left = self.buffers.outputs[0][index];
@@ -256,22 +262,23 @@ struct Vst2Effect {
 }
 
 impl Vst2Effect {
-    fn new(shared: std::sync::Arc<SharedVst2>) -> Self {
+    fn new(shared: std::sync::Arc<SharedVst2>, block_size: usize) -> Self {
+        let block_size = block_size.max(1);
         let latency = shared.latency;
-        let extra_outputs = (2..shared.outputs).map(|_| vec![0.0; BLOCK_SIZE]).collect();
+        let extra_outputs = (2..shared.outputs).map(|_| vec![0.0; block_size]).collect();
         Self {
             shared,
-            input_l: vec![0.0; BLOCK_SIZE],
-            input_r: vec![0.0; BLOCK_SIZE],
-            output_l: vec![0.0; BLOCK_SIZE],
-            output_r: vec![0.0; BLOCK_SIZE],
+            input_l: vec![0.0; block_size],
+            input_r: vec![0.0; block_size],
+            output_l: vec![0.0; block_size],
+            output_r: vec![0.0; block_size],
             extra_outputs,
             latency,
         }
     }
 
     fn process(&mut self, buffer: &mut [f32], frames: usize) -> Result<(), String> {
-        let frames = frames.min(BLOCK_SIZE);
+        let frames = frames.min(self.input_l.len());
         if frames == 0 {
             return Ok(());
         }

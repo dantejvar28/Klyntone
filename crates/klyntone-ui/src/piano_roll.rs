@@ -19,6 +19,13 @@ const MAX_PIXELS_PER_SEMITONE: f32 = 40.0;
 const DEFAULT_PIXELS_PER_SEMITONE: f32 = 14.0;
 /// Multiplier applied by the toolbar zoom buttons.
 const VERTICAL_ZOOM_STEP: f32 = 1.25;
+/// Height of the horizontal scrollbar strip overlaid on the grid's bottom edge.
+const HSCROLL_HEIGHT: f32 = 12.0;
+/// Inset that keeps the scrollbar channel away from the grid edges.
+const HSCROLL_INSET: f32 = 4.0;
+/// Minimum thumb width so the horizontal scrollbar stays grabbable when zoomed
+/// far into a long clip.
+const HSCROLL_MIN_THUMB: f32 = 18.0;
 
 /// Clamps the vertical scale to the supported range, falling back to the
 /// default when the value is not finite.
@@ -52,6 +59,150 @@ fn zoom_scroll_for_anchor(
 ) -> f32 {
     let anchor_pitch = pitch_at_y(anchor_y, grid_bottom, scroll_pitch, old_pps);
     anchor_pitch - (grid_bottom - anchor_y) / new_pps + 0.5
+}
+
+/// Largest horizontal scroll offset for `visible_beats` inside a clip that is
+/// `duration_beats` long. Zero when the whole clip fits on screen.
+fn horizontal_scroll_max(duration_beats: f64, visible_beats: f64) -> f64 {
+    if !duration_beats.is_finite() || !visible_beats.is_finite() {
+        return 0.0;
+    }
+    (duration_beats - visible_beats.max(0.0)).max(0.0)
+}
+
+/// Clamps a horizontal scroll offset to the range the clip can show.
+fn clamp_scroll_beat(scroll_beat: f64, duration_beats: f64, visible_beats: f64) -> f64 {
+    if !scroll_beat.is_finite() {
+        return 0.0;
+    }
+    scroll_beat.clamp(0.0, horizontal_scroll_max(duration_beats, visible_beats))
+}
+
+/// Proportional thumb width inside `channel_width`.
+fn horizontal_scroll_thumb_width(
+    channel_width: f32,
+    duration_beats: f64,
+    visible_beats: f64,
+) -> f32 {
+    if channel_width <= 0.0 {
+        return 0.0;
+    }
+    if !duration_beats.is_finite() || !visible_beats.is_finite() || visible_beats <= 0.0 {
+        return channel_width;
+    }
+    if duration_beats <= visible_beats {
+        return channel_width;
+    }
+    let proportional = channel_width * (visible_beats / duration_beats).clamp(0.0, 1.0) as f32;
+    proportional.clamp(HSCROLL_MIN_THUMB.min(channel_width), channel_width)
+}
+
+/// Screen-space geometry of the horizontal scrollbar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct HScrollbar {
+    /// Full clickable channel.
+    channel: Rect,
+    /// Draggable thumb.
+    thumb: Rect,
+}
+
+/// Screen rect of the horizontal scrollbar strip at the bottom of the grid.
+fn horizontal_scrollbar_rect(grid: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(
+            grid.left(),
+            (grid.bottom() - HSCROLL_HEIGHT).max(grid.top()),
+        ),
+        pos2(grid.right(), grid.bottom()),
+    )
+}
+
+/// Channel painted and clicked inside the scrollbar strip.
+fn horizontal_scrollbar_channel(bar: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(bar.left() + HSCROLL_INSET, bar.top() + 1.0),
+        pos2(bar.right() - HSCROLL_INSET, bar.bottom() - 1.0),
+    )
+}
+
+/// Left edge of the thumb for a given horizontal scroll offset.
+fn thumb_left_for_scroll(
+    channel: Rect,
+    duration_beats: f64,
+    visible_beats: f64,
+    scroll_beat: f64,
+) -> f32 {
+    let max_scroll = horizontal_scroll_max(duration_beats, visible_beats);
+    let thumb_width = horizontal_scroll_thumb_width(channel.width(), duration_beats, visible_beats);
+    let travel = (channel.width() - thumb_width).max(0.0);
+    if max_scroll <= 0.0 || travel <= 0.0 {
+        return channel.left();
+    }
+    let t = (clamp_scroll_beat(scroll_beat, duration_beats, visible_beats) / max_scroll)
+        .clamp(0.0, 1.0);
+    channel.left() + travel * t as f32
+}
+
+/// Horizontal scrollbar layout for the grid. Returns `None` when the whole
+/// clip fits and there is nothing to scroll.
+fn horizontal_scrollbar(
+    channel: Rect,
+    duration_beats: f64,
+    visible_beats: f64,
+    scroll_beat: f64,
+) -> Option<HScrollbar> {
+    if horizontal_scroll_max(duration_beats, visible_beats) <= 0.0
+        || channel.width() <= HSCROLL_MIN_THUMB
+    {
+        return None;
+    }
+    let thumb_width = horizontal_scroll_thumb_width(channel.width(), duration_beats, visible_beats);
+    let left = thumb_left_for_scroll(channel, duration_beats, visible_beats, scroll_beat);
+    let thumb = Rect::from_min_max(
+        pos2(left, channel.top()),
+        pos2(left + thumb_width, channel.bottom()),
+    );
+    Some(HScrollbar { channel, thumb })
+}
+
+/// Maps a thumb left edge back to the scroll offset it represents. The inverse
+/// of [`thumb_left_for_scroll`].
+fn scroll_beat_from_thumb_left(
+    channel: Rect,
+    duration_beats: f64,
+    visible_beats: f64,
+    thumb_left: f32,
+) -> f64 {
+    let max_scroll = horizontal_scroll_max(duration_beats, visible_beats);
+    let thumb_width = horizontal_scroll_thumb_width(channel.width(), duration_beats, visible_beats);
+    let travel = (channel.width() - thumb_width).max(0.0);
+    if max_scroll <= 0.0 || travel <= 0.0 {
+        return 0.0;
+    }
+    let t = ((thumb_left - channel.left()) / travel).clamp(0.0, 1.0);
+    t as f64 * max_scroll
+}
+
+/// Scroll offset that keeps `playhead` visible without moving the view more
+/// than needed.
+fn scroll_beat_following(
+    scroll_beat: f64,
+    playhead: f64,
+    duration_beats: f64,
+    visible_beats: f64,
+) -> f64 {
+    let scroll_beat = clamp_scroll_beat(scroll_beat, duration_beats, visible_beats);
+    if !playhead.is_finite() {
+        return scroll_beat;
+    }
+    let visible = visible_beats.max(0.0);
+    if playhead < scroll_beat {
+        clamp_scroll_beat(playhead, duration_beats, visible_beats)
+    } else if playhead > scroll_beat + visible {
+        clamp_scroll_beat(playhead - visible, duration_beats, visible_beats)
+    } else {
+        scroll_beat
+    }
 }
 
 /// What a wheel gesture over the grid should do. Ctrl+Shift and Alt resize the
@@ -158,6 +309,14 @@ struct Marquee {
     base: HashSet<MidiNoteId>,
 }
 
+/// In-progress horizontal scrollbar thumb drag. `grab_offset` is the distance
+/// between the pointer and the thumb's left edge when the drag started, so the
+/// thumb does not jump under the cursor.
+#[derive(Debug, Clone, Copy)]
+struct ScrollbarDrag {
+    grab_offset: f32,
+}
+
 pub struct PianoRoll {
     pub open: bool,
     pub title: String,
@@ -173,6 +332,12 @@ pub struct PianoRoll {
     pixels_per_semitone: f32,
     scroll_beat: f64,
     scroll_pitch: f32,
+    scrollbar_drag: Option<ScrollbarDrag>,
+    /// Playhead position inside the clip, in beats, while playback is running.
+    playhead_beat: Option<f64>,
+    /// Keeps the playhead visible during playback; a manual horizontal scroll
+    /// turns it off.
+    follow_playhead: bool,
     tool: Tool,
     selected: HashSet<MidiNoteId>,
     clipboard: Vec<MidiNote>,
@@ -213,6 +378,9 @@ impl Default for PianoRoll {
             pixels_per_semitone: DEFAULT_PIXELS_PER_SEMITONE,
             scroll_beat: 0.0,
             scroll_pitch: 36.0,
+            scrollbar_drag: None,
+            playhead_beat: None,
+            follow_playhead: true,
             tool: Tool::Draw,
             selected: HashSet::new(),
             clipboard: Vec::new(),
@@ -272,6 +440,9 @@ impl PianoRoll {
         self.held_preview = None;
         self.scroll_beat = 0.0;
         self.scroll_pitch = 36.0;
+        self.scrollbar_drag = None;
+        self.playhead_beat = None;
+        self.follow_playhead = true;
         self.status = "Lápiz: click añade · borde derecho dura · Shift selecciona".to_string();
     }
 
@@ -287,6 +458,8 @@ impl PianoRoll {
         self.press = None;
         self.drag = None;
         self.marquee = None;
+        self.scrollbar_drag = None;
+        self.playhead_beat = None;
         self.pending_fit_range = false;
         self.pending_preview.clear();
         self.held_preview = None;
@@ -363,6 +536,23 @@ impl PianoRoll {
     /// whole session but does not persist it to disk.
     pub fn set_pixels_per_semitone(&mut self, value: f32) {
         self.pixels_per_semitone = clamp_pixels_per_semitone(value);
+    }
+
+    /// Playhead position inside the clip, in beats. `None` (or a position
+    /// outside the clip) hides the marker and stops the auto-scroll.
+    pub fn set_playhead_beat(&mut self, beat: Option<f64>) {
+        self.playhead_beat =
+            beat.filter(|beat| beat.is_finite() && *beat >= 0.0 && *beat <= self.duration_beats);
+    }
+
+    /// Turns the playhead auto-scroll on or off.
+    pub fn set_follow_playhead(&mut self, follow: bool) {
+        self.follow_playhead = follow;
+    }
+
+    /// Whether the view currently follows the playhead.
+    pub fn follows_playhead(&self) -> bool {
+        self.follow_playhead
     }
 
     /// Changes the vertical scale by `factor`, keeping the view centre fixed.
@@ -611,6 +801,9 @@ impl PianoRoll {
             {
                 self.set_pixels_per_semitone_centered(DEFAULT_PIXELS_PER_SEMITONE);
             }
+            ui.separator();
+            ui.checkbox(&mut self.follow_playhead, "Seguir")
+                .on_hover_text("Desplazar la vista para mantener el playhead visible");
         });
     }
 
@@ -676,8 +869,13 @@ impl PianoRoll {
         let pps = clamp_pixels_per_semitone(self.pixels_per_semitone);
         let visible_beats = grid.width() as f64 / ppb as f64;
         let visible_semitones = grid.height() / pps;
+        let bar_rect = horizontal_scrollbar_rect(grid);
+        let over_bar = response.hover_pos().is_some_and(|pointer| {
+            horizontal_scroll_max(self.duration_beats, visible_beats) > 0.0
+                && bar_rect.contains(pointer)
+        });
 
-        if response.hovered() {
+        if response.hovered() && !over_bar {
             let (scroll, modifiers, zoom_delta) =
                 ui.input(|i| (i.smooth_scroll_delta, i.modifiers, i.zoom_delta()));
             match scroll_intent(scroll, zoom_delta, modifiers) {
@@ -718,11 +916,13 @@ impl PianoRoll {
                         let new_ppb = self.pixels_per_beat;
                         self.scroll_beat =
                             (anchor - ((pointer.x - grid.left()) / new_ppb) as f64).max(0.0);
+                        self.follow_playhead = false;
                     }
                 }
                 Some(ScrollIntent::ScrollBeats) => {
                     let delta = if modifiers.shift { scroll.y } else { scroll.x };
                     self.scroll_beat = (self.scroll_beat - delta as f64 / ppb as f64).max(0.0);
+                    self.follow_playhead = false;
                 }
                 Some(ScrollIntent::ScrollPitch) => {
                     self.scroll_pitch =
@@ -731,14 +931,34 @@ impl PianoRoll {
             }
         }
         self.pixels_per_semitone = clamp_pixels_per_semitone(self.pixels_per_semitone);
+        // The zoom may have changed the scale this frame, so the visible span
+        // and the clamp must use the new value.
+        let ppb = self.pixels_per_beat.max(4.0);
         let pps = self.pixels_per_semitone;
+        let visible_beats = grid.width() as f64 / ppb as f64;
         let visible_semitones = grid.height() / pps;
-        self.scroll_beat = self
-            .scroll_beat
-            .clamp(0.0, (self.duration_beats - visible_beats).max(0.0));
+        self.scroll_beat = clamp_scroll_beat(self.scroll_beat, self.duration_beats, visible_beats);
         self.scroll_pitch = self
             .scroll_pitch
             .clamp(0.0, (127.0 - visible_semitones).max(0.0));
+        if let Some(beat) = self.playhead_beat {
+            if self.follow_playhead && self.scrollbar_drag.is_none() {
+                self.scroll_beat = scroll_beat_following(
+                    self.scroll_beat,
+                    beat,
+                    self.duration_beats,
+                    visible_beats,
+                );
+            }
+        }
+        let scrollbar = horizontal_scrollbar(
+            horizontal_scrollbar_channel(bar_rect),
+            self.duration_beats,
+            visible_beats,
+            self.scroll_beat,
+        );
+        let over_scrollbar =
+            |pointer: egui::Pos2| -> bool { scrollbar.is_some() && bar_rect.contains(pointer) };
 
         let scroll_beat = self.scroll_beat;
         let scroll_pitch = self.scroll_pitch;
@@ -860,9 +1080,21 @@ impl PianoRoll {
             Stroke::new(1.0, GRID),
         );
 
+        // Playhead marker while the transport is running.
+        if let Some(beat) = self.playhead_beat {
+            let x = beat_to_x(beat);
+            if (grid.left()..=grid.right()).contains(&x) {
+                painter.line_segment(
+                    [pos2(x, grid.top()), pos2(x, grid.bottom())],
+                    Stroke::new(1.5, ACCENT_WARM),
+                );
+            }
+        }
+
         // Hover guide on the pitch row under the pointer.
         if let Some(pointer) = response.hover_pos()
             && grid.contains(pointer)
+            && !over_scrollbar(pointer)
         {
             let pitch = y_to_pitch(pointer.y).round();
             let y = pitch_to_y(pitch);
@@ -882,6 +1114,7 @@ impl PianoRoll {
         if preview_pressed
             && response.hovered()
             && let Some(pointer) = response.interact_pointer_pos()
+            && !over_scrollbar(pointer)
         {
             let pitch = if keyboard.contains(pointer) {
                 Some(y_to_pitch(pointer.y).round().clamp(0.0, 127.0) as u8)
@@ -914,6 +1147,7 @@ impl PianoRoll {
             self.press = None;
             if let Some(pointer) = response.interact_pointer_pos()
                 && grid.contains(pointer)
+                && !over_scrollbar(pointer)
             {
                 let shift = ui.input(|i| i.modifiers.shift);
                 let hit = self.note_at(pointer, grid, ppb, pps);
@@ -944,6 +1178,7 @@ impl PianoRoll {
         if response.secondary_clicked() {
             if let Some(pointer) = response.interact_pointer_pos()
                 && grid.contains(pointer)
+                && !over_scrollbar(pointer)
                 && let Some(note) = self.note_at(pointer, grid, ppb, pps)
             {
                 self.remove_note(note);
@@ -953,6 +1188,7 @@ impl PianoRoll {
             && ui.input(|input| input.pointer.primary_pressed())
             && let Some(pointer) = response.interact_pointer_pos()
             && grid.contains(pointer)
+            && !over_scrollbar(pointer)
         {
             let shift = ui.input(|i| i.modifiers.shift);
             self.press = Some(match self.note_at(pointer, grid, ppb, pps) {
@@ -1089,16 +1325,19 @@ impl PianoRoll {
             self.press = None;
         }
         if let Some(pointer) = response.hover_pos()
+            && !over_scrollbar(pointer)
             && self.edge_grab_at(pointer, grid, ppb, pps).is_some()
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
+        self.handle_horizontal_scrollbar(ui, &painter, bar_rect, scrollbar, visible_beats, ppb);
         self.handle_keys(ui, response.hover_pos(), grid, ppb, pps);
 
         // Hover info.
         if let Some(pointer) = response.hover_pos()
             && grid.contains(pointer)
+            && !over_scrollbar(pointer)
         {
             let beat = x_to_beat(pointer.x);
             let pitch = y_to_pitch(pointer.y).round() as i32;
@@ -1114,7 +1353,8 @@ impl PianoRoll {
     }
 
     fn handle_keys(&mut self, ui: &Ui, hover: Option<egui::Pos2>, grid: Rect, ppb: f32, pps: f32) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        // Never take keys from a text field or another focused widget.
+        if ui.ctx().egui_wants_keyboard_input() || ui.ctx().text_edit_focused() {
             return;
         }
         let (command, shift, alt) = ui.input(|i| {
@@ -1193,9 +1433,20 @@ impl PianoRoll {
         } else {
             if pressed(egui::Key::ArrowLeft) {
                 self.scroll_beat = (self.scroll_beat - 1.0).max(0.0);
+                self.follow_playhead = false;
             }
             if pressed(egui::Key::ArrowRight) {
                 self.scroll_beat += 1.0;
+                self.follow_playhead = false;
+            }
+            if pressed(egui::Key::Home) {
+                self.scroll_beat = 0.0;
+                self.follow_playhead = false;
+            }
+            if pressed(egui::Key::End) {
+                let visible = grid.width() as f64 / ppb as f64;
+                self.scroll_beat = horizontal_scroll_max(self.duration_beats, visible);
+                self.follow_playhead = false;
             }
             if pressed(egui::Key::ArrowUp) && !alt {
                 self.scroll_pitch += 1.0;
@@ -1203,6 +1454,126 @@ impl PianoRoll {
             if pressed(egui::Key::ArrowDown) && !alt {
                 self.scroll_pitch = (self.scroll_pitch - 1.0).max(0.0);
             }
+        }
+    }
+
+    /// Horizontal scrollbar overlaid on the bottom edge of the grid. Pressing
+    /// the thumb starts a drag, pressing the channel jumps one page, and the
+    /// wheel scrolls the view. Any of these turns the playhead follow off.
+    fn handle_horizontal_scrollbar(
+        &mut self,
+        ui: &Ui,
+        painter: &egui::Painter,
+        bar_rect: Rect,
+        scrollbar: Option<HScrollbar>,
+        visible_beats: f64,
+        ppb: f32,
+    ) {
+        let Some(scrollbar) = scrollbar else {
+            self.scrollbar_drag = None;
+            return;
+        };
+        let pointer = ui.input(|input| input.pointer.interact_pos());
+        let hovered = ui
+            .ctx()
+            .pointer_hover_pos()
+            .is_some_and(|pointer| scrollbar.channel.contains(pointer));
+        let over_bar = ui
+            .ctx()
+            .pointer_hover_pos()
+            .is_some_and(|pointer| bar_rect.contains(pointer));
+        let (pressed, down) = ui.input(|input| {
+            (
+                input.pointer.primary_pressed(),
+                input.pointer.primary_down(),
+            )
+        });
+
+        if pressed
+            && let Some(pointer) = pointer
+            && bar_rect.contains(pointer)
+        {
+            if scrollbar.thumb.contains(pointer) {
+                self.scrollbar_drag = Some(ScrollbarDrag {
+                    grab_offset: pointer.x - scrollbar.thumb.left(),
+                });
+                self.follow_playhead = false;
+            } else if scrollbar.channel.contains(pointer) {
+                let page = visible_beats.max(1.0);
+                let direction = if pointer.x < scrollbar.thumb.center().x {
+                    -1.0
+                } else {
+                    1.0
+                };
+                self.scroll_beat = clamp_scroll_beat(
+                    self.scroll_beat + direction * page,
+                    self.duration_beats,
+                    visible_beats,
+                );
+                self.follow_playhead = false;
+            }
+        }
+        if let (Some(drag), Some(pointer)) = (self.scrollbar_drag, pointer) {
+            if down {
+                self.scroll_beat = scroll_beat_from_thumb_left(
+                    scrollbar.channel,
+                    self.duration_beats,
+                    visible_beats,
+                    pointer.x - drag.grab_offset,
+                );
+                self.follow_playhead = false;
+            } else {
+                self.scrollbar_drag = None;
+            }
+        }
+
+        if over_bar {
+            let scroll = ui.input(|input| input.smooth_scroll_delta);
+            if scroll != egui::Vec2::ZERO {
+                self.scroll_beat = clamp_scroll_beat(
+                    self.scroll_beat - (scroll.x + scroll.y) as f64 / ppb as f64,
+                    self.duration_beats,
+                    visible_beats,
+                );
+                self.follow_playhead = false;
+            }
+        }
+
+        let dragging = self.scrollbar_drag.is_some();
+        // Repaint from the scroll offset after input so the thumb tracks the
+        // pointer in the same frame.
+        let channel = scrollbar.channel;
+        let thumb = horizontal_scrollbar(
+            channel,
+            self.duration_beats,
+            visible_beats,
+            self.scroll_beat,
+        )
+        .map_or(scrollbar.thumb, |bar| bar.thumb);
+        painter.rect_filled(
+            channel,
+            CornerRadius::same(5),
+            if hovered || dragging {
+                Color32::from_black_alpha(120)
+            } else {
+                Color32::from_black_alpha(70)
+            },
+        );
+        let thumb_color = if dragging {
+            ACCENT
+        } else if hovered {
+            TEXT_DIM
+        } else {
+            TEXT_DIM.gamma_multiply(0.6)
+        };
+        painter.rect_filled(thumb, CornerRadius::same(5), thumb_color);
+
+        if hovered || dragging {
+            ui.ctx().set_cursor_icon(if dragging {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
         }
     }
 
@@ -1842,6 +2213,199 @@ mod tests {
             scroll_intent(Vec2::new(24.0, 0.0), 1.0, Modifiers::NONE),
             Some(ScrollIntent::ScrollBeats)
         );
+    }
+
+    fn scrollbar_geometry(harness: &Harness) -> Option<HScrollbar> {
+        let grid = harness.grid();
+        let visible = grid.width() as f64 / harness.roll.pixels_per_beat.max(4.0) as f64;
+        horizontal_scrollbar(
+            horizontal_scrollbar_channel(horizontal_scrollbar_rect(grid)),
+            harness.roll.duration_beats,
+            visible,
+            harness.roll.scroll_beat,
+        )
+    }
+
+    #[test]
+    fn horizontal_scroll_is_clamped_to_the_clip() {
+        assert!((horizontal_scroll_max(16.0, 4.0) - 12.0).abs() < 1e-9);
+        assert_eq!(horizontal_scroll_max(16.0, 20.0), 0.0);
+        assert_eq!(horizontal_scroll_max(f64::NAN, 4.0), 0.0);
+        assert!((clamp_scroll_beat(30.0, 16.0, 4.0) - 12.0).abs() < 1e-9);
+        assert_eq!(clamp_scroll_beat(-2.0, 16.0, 4.0), 0.0);
+        assert_eq!(clamp_scroll_beat(f64::NAN, 16.0, 4.0), 0.0);
+    }
+
+    #[test]
+    fn horizontal_thumb_is_proportional_and_hidden_when_it_fits() {
+        let channel = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(200.0, 10.0));
+        let quarter = horizontal_scrollbar(channel, 40.0, 10.0, 0.0).expect("scrollable");
+        assert!((quarter.thumb.width() - 50.0).abs() < 1e-3);
+        let half = horizontal_scrollbar(channel, 40.0, 20.0, 0.0).expect("scrollable");
+        assert!((half.thumb.width() - 100.0).abs() < 1e-3);
+        assert!(horizontal_scrollbar(channel, 16.0, 16.0, 0.0).is_none());
+        assert!(horizontal_scrollbar(channel, 16.0, 20.0, 0.0).is_none());
+        let tiny = horizontal_scroll_thumb_width(200.0, 10_000.0, 1.0);
+        assert!((tiny - HSCROLL_MIN_THUMB).abs() < 1e-6);
+    }
+
+    #[test]
+    fn horizontal_thumb_drag_round_trips() {
+        let channel = Rect::from_min_max(Pos2::new(20.0, 0.0), Pos2::new(220.0, 10.0));
+        let duration = 40.0;
+        let visible = 10.0;
+        let max = horizontal_scroll_max(duration, visible);
+        for scroll in [0.0, 7.5, 15.0, max] {
+            let bar = horizontal_scrollbar(channel, duration, visible, scroll).expect("scrollable");
+            let back = scroll_beat_from_thumb_left(channel, duration, visible, bar.thumb.left());
+            assert!(
+                (back - scroll).abs() < 1e-6,
+                "round trip failed at {scroll}: {back}"
+            );
+        }
+        let end = horizontal_scrollbar(channel, duration, visible, max).expect("scrollable");
+        assert!((end.thumb.right() - channel.right()).abs() < 1e-3);
+    }
+
+    #[test]
+    fn home_and_end_jump_to_clip_edges() {
+        let mut harness = Harness::new(Vec::new());
+        harness.roll.duration_beats = 64.0;
+        harness.roll.pixels_per_beat = 256.0;
+        let visible = harness.grid().width() as f64 / 256.0;
+        let max = horizontal_scroll_max(harness.roll.duration_beats, visible);
+        assert!(max > 0.0, "clip should be scrollable at this zoom");
+
+        harness.key(Key::End, Modifiers::NONE);
+        assert!((harness.roll.scroll_beat - max).abs() < 1e-6);
+        assert!(!harness.roll.follow_playhead);
+
+        harness.key(Key::Home, Modifiers::NONE);
+        assert_eq!(harness.roll.scroll_beat, 0.0);
+    }
+
+    #[test]
+    fn plain_arrows_scroll_without_moving_notes() {
+        let note = MidiNote::new(60, 100, 1.0, 1.0);
+        let id = note.id;
+        let mut harness = Harness::new(vec![note]);
+        harness.roll.duration_beats = 64.0;
+        harness.roll.pixels_per_beat = 256.0;
+        harness.roll.selected.insert(id);
+
+        harness.key(Key::ArrowRight, Modifiers::NONE);
+        assert!(harness.roll.scroll_beat > 0.0);
+        assert!((harness.roll.notes()[0].start_beats - 1.0).abs() < 1e-9);
+
+        let scrolled = harness.roll.scroll_beat;
+        harness.key(Key::ArrowLeft, Modifiers::NONE);
+        assert!((harness.roll.scroll_beat - (scrolled - 1.0)).abs() < 1e-9);
+        assert!((harness.roll.notes()[0].start_beats - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn auto_scroll_keeps_the_playhead_visible() {
+        let mut harness = Harness::new(Vec::new());
+        harness.roll.duration_beats = 64.0;
+        harness.roll.pixels_per_beat = 256.0;
+        harness.roll.scroll_beat = 0.0;
+        harness.roll.set_playhead_beat(Some(10.0));
+        harness.run(Vec::new(), Modifiers::NONE);
+
+        let visible = harness.grid().width() as f64 / 256.0;
+        let scroll = harness.roll.scroll_beat;
+        assert!(scroll > 0.0, "view did not advance");
+        assert!(scroll <= 10.0);
+        assert!(scroll + visible >= 10.0 - 1e-6);
+
+        harness.roll.scroll_beat = 12.0;
+        harness.roll.set_playhead_beat(Some(2.0));
+        harness.run(Vec::new(), Modifiers::NONE);
+        assert!(harness.roll.scroll_beat <= 2.0);
+        assert!(harness.roll.scroll_beat + visible >= 2.0);
+    }
+
+    #[test]
+    fn dragging_the_scrollbar_thumb_moves_the_view_and_disables_follow() {
+        let mut harness = Harness::new(Vec::new());
+        harness.roll.duration_beats = 64.0;
+        harness.roll.pixels_per_beat = 256.0;
+        harness.roll.set_playhead_beat(Some(10.0));
+        harness.run(Vec::new(), Modifiers::NONE);
+        assert!(harness.roll.follow_playhead, "follow should start on");
+        let before = harness.roll.scroll_beat;
+
+        let bar = scrollbar_geometry(&harness).expect("scrollbar visible");
+        let start = bar.thumb.center();
+        let end = Pos2::new(start.x + 200.0, start.y);
+        harness.drag(start, end, Modifiers::NONE);
+
+        assert!(
+            !harness.roll.follow_playhead,
+            "manual drag must disable follow"
+        );
+        assert!(
+            harness.roll.scroll_beat > before,
+            "thumb drag did not scroll: {before} -> {}",
+            harness.roll.scroll_beat
+        );
+        assert!(
+            harness.roll.notes().is_empty(),
+            "dragging the scrollbar created a note"
+        );
+    }
+
+    #[test]
+    fn zooming_out_reclamps_scroll_inside_the_clip() {
+        let mut harness = Harness::new(Vec::new());
+        harness.roll.duration_beats = 64.0;
+        harness.roll.pixels_per_beat = 256.0;
+        harness.roll.scroll_beat = 40.0;
+        harness.run(Vec::new(), Modifiers::NONE);
+        assert!(harness.roll.scroll_beat <= 40.0);
+
+        // Zooming out widens the visible span, so the old offset must shrink.
+        harness.roll.pixels_per_beat = 32.0;
+        harness.run(Vec::new(), Modifiers::NONE);
+        let visible = harness.grid().width() as f64 / 32.0;
+        let max = horizontal_scroll_max(harness.roll.duration_beats, visible);
+        assert!(max < 40.0, "test should make the clip fit more beats");
+        assert!(
+            harness.roll.scroll_beat <= max + 1e-6,
+            "scroll not re-clamped after zoom: {} > {max}",
+            harness.roll.scroll_beat
+        );
+    }
+
+    #[test]
+    fn wheel_over_the_scrollbar_scrolls_in_time() {
+        let mut harness = Harness::new(Vec::new());
+        harness.roll.duration_beats = 64.0;
+        harness.roll.pixels_per_beat = 256.0;
+        let bar = scrollbar_geometry(&harness).expect("scrollbar visible");
+        let pointer = bar.channel.center();
+        harness.move_pointer(pointer);
+        let before_pitch = harness.roll.scroll_pitch;
+
+        harness.run(
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -40.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            }],
+            Modifiers::NONE,
+        );
+        for _ in 0..10 {
+            harness.run(Vec::new(), Modifiers::NONE);
+        }
+
+        assert!(
+            harness.roll.scroll_beat > 0.0,
+            "wheel over the scrollbar did not scroll in time"
+        );
+        assert!((harness.roll.scroll_pitch - before_pitch).abs() < 1e-6);
     }
 
     #[test]

@@ -33,6 +33,33 @@ impl Default for BiquadCoefficients {
 }
 
 impl BiquadCoefficients {
+    /// Magnitude response of the filter at `frequency`, as a linear gain.
+    ///
+    /// Evaluates `|H(e^{jw})|` directly from the coefficients, so it can be
+    /// used by editors to draw response curves without running the filter.
+    pub fn magnitude(&self, frequency: f32, sample_rate: f32) -> f32 {
+        let sample_rate = sample_rate.max(1.0);
+        let frequency = frequency.clamp(0.0, sample_rate * 0.5);
+        let w = 2.0 * PI * frequency / sample_rate;
+        let (sin_w, cos_w) = w.sin_cos();
+        let (sin_2w, cos_2w) = (2.0 * w).sin_cos();
+
+        let numerator_re = self.b0 + self.b1 * cos_w + self.b2 * cos_2w;
+        let numerator_im = -(self.b1 * sin_w + self.b2 * sin_2w);
+        let denominator_re = 1.0 + self.a1 * cos_w + self.a2 * cos_2w;
+        let denominator_im = -(self.a1 * sin_w + self.a2 * sin_2w);
+
+        let numerator = (numerator_re * numerator_re + numerator_im * numerator_im).sqrt();
+        let denominator =
+            (denominator_re * denominator_re + denominator_im * denominator_im).sqrt();
+        numerator / denominator.max(1e-12)
+    }
+
+    /// Magnitude response of the filter at `frequency`, in decibels.
+    pub fn magnitude_db(&self, frequency: f32, sample_rate: f32) -> f32 {
+        20.0 * self.magnitude(frequency, sample_rate).max(1e-12).log10()
+    }
+
     /// RBJ audio EQ cookbook coefficients.
     pub fn new(kind: FilterKind, sample_rate: f32, frequency: f32, q: f32, gain_db: f32) -> Self {
         let sample_rate = sample_rate.max(1.0);
@@ -110,6 +137,21 @@ impl BiquadCoefficients {
             a2: a2 / a0,
         }
     }
+}
+
+/// Combined magnitude response (in dB) of a serial chain of filters.
+///
+/// Because the filters are cascaded their gains multiply, which in decibels is
+/// a simple sum.  This is the helper editors use to draw an EQ curve.
+pub fn combined_magnitude_db(
+    coefficients: &[BiquadCoefficients],
+    frequency: f32,
+    sample_rate: f32,
+) -> f32 {
+    coefficients
+        .iter()
+        .map(|coeffs| coeffs.magnitude_db(frequency, sample_rate))
+        .sum()
 }
 
 #[derive(Debug, Clone)]
@@ -212,5 +254,68 @@ mod tests {
         filter.process_block(&mut filtered);
         let after = rms(&filtered[4_800..]);
         assert!(after > before * 1.5);
+    }
+
+    #[test]
+    fn flat_coefficients_have_unity_magnitude() {
+        let coeffs = BiquadCoefficients::default();
+        for frequency in [20.0, 100.0, 1_000.0, 10_000.0, 20_000.0] {
+            assert!(coeffs.magnitude_db(frequency, 48_000.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn peak_magnitude_matches_gain_at_center() {
+        let sample_rate = 48_000.0;
+        let coeffs = BiquadCoefficients::new(FilterKind::Peak, sample_rate, 1_000.0, 1.0, 6.0);
+
+        let center = coeffs.magnitude_db(1_000.0, sample_rate);
+        assert!((center - 6.0).abs() < 0.05, "center was {center} dB");
+        // Far from the center the peak is practically flat.
+        assert!(coeffs.magnitude_db(20.0, sample_rate).abs() < 0.1);
+        assert!(coeffs.magnitude_db(15_000.0, sample_rate).abs() < 0.1);
+    }
+
+    #[test]
+    fn cut_magnitude_is_negative_at_center() {
+        let sample_rate = 48_000.0;
+        let coeffs = BiquadCoefficients::new(FilterKind::Peak, sample_rate, 1_000.0, 1.5, -9.0);
+        let center = coeffs.magnitude_db(1_000.0, sample_rate);
+        assert!((center + 9.0).abs() < 0.1, "center was {center} dB");
+    }
+
+    #[test]
+    fn low_shelf_boosts_low_frequencies() {
+        let sample_rate = 48_000.0;
+        let coeffs = BiquadCoefficients::new(FilterKind::LowShelf, sample_rate, 80.0, 0.707, 9.0);
+
+        // Below the corner the shelf reaches almost its full gain.
+        assert!(coeffs.magnitude_db(20.0, sample_rate) > 7.0);
+        // Far above the corner it returns to unity.
+        assert!(coeffs.magnitude_db(10_000.0, sample_rate).abs() < 0.2);
+    }
+
+    #[test]
+    fn combined_magnitude_sums_band_responses() {
+        let sample_rate = 48_000.0;
+        let low = BiquadCoefficients::new(FilterKind::LowShelf, sample_rate, 120.0, 0.707, 4.0);
+        let peak = BiquadCoefficients::new(FilterKind::Peak, sample_rate, 1_000.0, 1.0, -6.0);
+        let high = BiquadCoefficients::new(FilterKind::HighShelf, sample_rate, 8_000.0, 0.707, 3.0);
+        let bands = [low, peak, high];
+
+        for frequency in [30.0, 500.0, 1_000.0, 6_000.0, 18_000.0] {
+            let expected: f32 = bands
+                .iter()
+                .map(|coeffs| coeffs.magnitude_db(frequency, sample_rate))
+                .sum();
+            let combined = combined_magnitude_db(&bands, frequency, sample_rate);
+            assert!(
+                (combined - expected).abs() < 1e-4,
+                "at {frequency} Hz: {combined} vs {expected}"
+            );
+        }
+
+        assert!(combined_magnitude_db(&bands, 1_000.0, sample_rate) < -4.0);
+        assert!(combined_magnitude_db(&bands, 18_000.0, sample_rate) > 2.0);
     }
 }

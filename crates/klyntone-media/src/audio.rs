@@ -591,7 +591,7 @@ pub fn write_wav_pcm16(
     Ok(())
 }
 
-fn validate_wav_args(
+pub(crate) fn validate_wav_args(
     sample_rate: u32,
     channels: u16,
     sample_count: usize,

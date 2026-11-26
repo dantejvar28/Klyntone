@@ -580,6 +580,74 @@ pub fn vst3_buffers(plugin: &SharedVst3, block_size: usize, sample_rate: u32) ->
     )
 }
 
+/// Temporarily exposes only `frames` samples of every channel in an
+/// [`AudioBuffers`], restoring the full block when dropped.
+///
+/// The VST3 host derives the `numSamples` of the process call from the channel
+/// vector lengths, and the vectors keep their original capacity while trimmed,
+/// so this is allocation-free.
+struct Vst3FrameView<'a> {
+    buffers: &'a mut AudioBuffers,
+    block_size: usize,
+    trimmed: bool,
+}
+
+impl<'a> Vst3FrameView<'a> {
+    fn new(buffers: &'a mut AudioBuffers, frames: usize) -> Self {
+        let block_size = buffers.block_size;
+        let frames = frames.min(block_size);
+        let trimmed = frames < block_size;
+        if trimmed {
+            for channel in buffers.inputs.iter_mut().chain(&mut buffers.outputs) {
+                channel.truncate(frames);
+            }
+        }
+        Self {
+            buffers,
+            block_size,
+            trimmed,
+        }
+    }
+}
+
+impl Drop for Vst3FrameView<'_> {
+    fn drop(&mut self) {
+        if self.trimmed {
+            for channel in self
+                .buffers
+                .inputs
+                .iter_mut()
+                .chain(&mut self.buffers.outputs)
+            {
+                channel.resize(self.block_size, 0.0);
+            }
+        }
+    }
+}
+
+/// Processes exactly `frames` frames through a VST3 plugin.
+///
+/// `AudioBuffers` derives the sample count of the process call from the length
+/// of its channel vectors, not from a separate field. A buffer allocated for
+/// the maximum block must therefore be trimmed to the real frame count: the
+/// trailing block of an offline render, or a device callback smaller than the
+/// configured block. Processing the whole allocation instead makes the plugin
+/// render (and advance its state over) silence the host throws away, which
+/// shows up as time-skipping and clicks with stateful plugins.
+pub fn process_vst3_frames(
+    plugin: &mut vst3_host::Plugin,
+    buffers: &mut AudioBuffers,
+    frames: usize,
+) -> Result<(), String> {
+    if frames == 0 || buffers.block_size == 0 {
+        return Ok(());
+    }
+    let view = Vst3FrameView::new(buffers, frames);
+    plugin
+        .process_audio(view.buffers)
+        .map_err(|error| error.to_string())
+}
+
 /// Convenience mapping from a project slot to a shared VST2/VST3 instance.
 pub fn load_for_slot(
     id: PluginSlotId,
@@ -590,6 +658,13 @@ pub fn load_for_slot(
     block_size: usize,
     instances: Option<&PluginInstances>,
 ) -> Result<SharedPlugin, String> {
+    // Export preloads the instances it restored from disk/memory, so reuse the
+    // registered one instead of opening a second copy that would lose the
+    // restored state. The live engine clears its registry before rebuilding, so
+    // it still gets fresh instances.
+    if let Some(existing) = instances.and_then(|instances| instances.get(id)) {
+        return Ok(existing);
+    }
     let plugin = match format {
         PluginFormat::Vst2 => SharedPlugin::Vst2(load_vst2(path, sample_rate, block_size, params)?),
         PluginFormat::Vst3 => SharedPlugin::Vst3(load_vst3(path, sample_rate, block_size, params)?),
@@ -611,6 +686,26 @@ pub fn load_for_slot(
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn vst3_frame_view_trims_and_restores_without_reallocating() {
+        let mut buffers = AudioBuffers::new(2, 2, 1024, 48_000.0);
+        let capacity = buffers.outputs[0].capacity();
+        {
+            let view = Vst3FrameView::new(&mut buffers, 512);
+            // The host reads this length as the process call's numSamples.
+            assert_eq!(view.buffers.outputs[0].len(), 512);
+            assert_eq!(view.buffers.inputs[1].len(), 512);
+        }
+        assert_eq!(buffers.outputs[0].len(), 1024);
+        assert_eq!(buffers.inputs[0].len(), 1024);
+        assert_eq!(buffers.outputs[0].capacity(), capacity);
+        {
+            let view = Vst3FrameView::new(&mut buffers, 1024);
+            assert_eq!(view.buffers.outputs[0].len(), 1024);
+        }
+        assert_eq!(buffers.outputs[1].len(), 1024);
+    }
 
     #[test]
     fn vst2_parameters_are_exposed_and_restored() {

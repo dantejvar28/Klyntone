@@ -11,7 +11,11 @@
 //! * [`VideoFrameReader`] keeps a video file open for low-latency sequential
 //!   frame previews.
 //! * [`compute_peaks`] builds multi-resolution waveform data.
-//! * [`write_wav_f32`] / [`write_wav_pcm16`] export WAV files.
+//! * [`write_wav_f32`] / [`write_wav_pcm16`] / [`write_wav_pcm24`] export WAV
+//!   files.
+//! * [`encode_audio_file`] encodes FLAC/OGG/MP3 through the `ffmpeg` CLI, and
+//!   [`resample_audio`] / [`downmix_to_mono`] / [`normalize_peak`] implement
+//!   the export options.
 //! * [`mux_video_with_audio`] attaches audio to a video using the `ffmpeg`
 //!   CLI.
 //!
@@ -19,6 +23,7 @@
 
 mod audio;
 mod error;
+mod export;
 mod frame;
 mod loudness;
 mod mux;
@@ -33,6 +38,11 @@ pub use audio::{
     write_wav_f32, write_wav_pcm16,
 };
 pub use error::MediaError;
+pub use export::{
+    EncodeFormat, EncoderSupport, downmix_to_mono, encode_audio_file,
+    encode_audio_file_with_control, ffmpeg_cli_encoders, normalize_peak, resample_audio,
+    write_wav_pcm24,
+};
 pub use frame::{RgbaFrame, VideoFrame, VideoFrameReader, extract_frame, extract_frame_scaled};
 pub use loudness::ffmpeg_loudnorm;
 pub use mux::mux_video_with_audio;

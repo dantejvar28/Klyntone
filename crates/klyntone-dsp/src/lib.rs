@@ -10,7 +10,7 @@ pub mod eq;
 pub mod noise;
 pub mod process;
 
-pub use biquad::{Biquad, BiquadCoefficients, FilterKind};
+pub use biquad::{Biquad, BiquadCoefficients, FilterKind, combined_magnitude_db};
 pub use builtin::{
     BuiltinEffect, EffectCategory, EffectDescriptor, EffectPriority, ParamDescriptor, catalog,
     create, descriptor,

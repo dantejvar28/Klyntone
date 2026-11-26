@@ -4,6 +4,7 @@
 
 //! Reusable egui widgets for Klyntone.
 
+pub mod eq_editor;
 pub mod gradient;
 pub mod icons;
 pub mod knob;
@@ -14,6 +15,9 @@ pub mod timeline;
 pub mod video_monitor;
 pub mod zoom;
 
+pub use eq_editor::{
+    EqBandValues, EqEditor, EqEditorResponse, EqEditorState, EqParamIds, band_param_ids,
+};
 pub use gradient::{
     master_volume, paint_horizontal_gradient, paint_pill_gradient, paint_vertical_gradient,
 };

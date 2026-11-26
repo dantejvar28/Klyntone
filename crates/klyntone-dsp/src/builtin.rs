@@ -4519,209 +4519,67 @@ impl BuiltinEffect for TunerEffect {
 }
 
 // ---------------------------------------------------------------------------
-// Spectral repair (block-oriented insert)
+// Spectral repair
 // ---------------------------------------------------------------------------
 
 const SPECTRAL_REPAIR_FFT: usize = 1_024;
 const SPECTRAL_REPAIR_HOP: usize = 256;
 const SPECTRAL_REPAIR_TIME_RADIUS: usize = 4;
+const SPECTRAL_REPAIR_HISTORY: usize = SPECTRAL_REPAIR_TIME_RADIUS * 2 + 1;
 
-/// Offline-oriented spectral repair insert.
+/// Streaming spectral repair insert.
 ///
-/// Repairs short clicks, pops and crackle by looking for time-frequency bins
-/// that stand out from a median taken over the surrounding frames (four frames
-/// either side) and replacing them by linear interpolation between the nearest
-/// clean frames at the same bin. Because the detector needs future frames the
-/// process is non-causal inside a block and is therefore intended for offline
-/// or block-sized use. Sustained tones are untouched, while genuine onsets can
-/// be softened when they exceed `Threshold` over several frames. The block is
-/// resynthesised with windowed overlap-add; no latency is reported.
+/// A continuous STFT (75 % overlap, Hann analysis and synthesis windows) looks
+/// for time-frequency bins whose magnitude stands out from a median taken over
+/// the current frame and the previous `2 * TIME_RADIUS` frames. Bins that
+/// exceed `Threshold` above that median and are not negligible are replaced by
+/// a linear prediction of the last clean frames at the same bin, which removes
+/// clicks, pops and crackle while leaving sustained material untouched. The
+/// state (input ring, hop phase, overlap-add accumulator and per-bin history)
+/// survives across [`BuiltinEffect::process`] calls, so the output does not
+/// depend on the host block size. The analysis/synthesis chain delays the
+/// signal by one FFT frame, which is reported as latency.
 struct SpectralRepairEffect {
     sample_rate: f32,
     channels: usize,
-    max_block: usize,
-    fft_size: usize,
-    hop: usize,
+    stream: StftStream,
     bins: usize,
-    max_frames: usize,
-    window: Vec<f32>,
-    fft: Arc<dyn Fft<f32>>,
-    ifft: Arc<dyn Fft<f32>>,
-    spectra: Vec<Complex32>,
     magnitudes: Vec<f32>,
-    mask: Vec<u8>,
-    spectrum: Vec<Complex32>,
-    ola: Vec<f32>,
-    weight: Vec<f32>,
+    last_clean: Vec<Complex32>,
+    previous_clean: Vec<Complex32>,
     mix: Smoothed,
     store: ParamStore<2>,
 }
 
 impl SpectralRepairEffect {
     fn new(sample_rate: f32, channels: usize, max_block: usize) -> Self {
-        let fft_size = SPECTRAL_REPAIR_FFT;
-        let hop = SPECTRAL_REPAIR_HOP;
-        let mut planner = FftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(fft_size);
-        let ifft = planner.plan_fft_inverse(fft_size);
-        let window: Vec<f32> = (0..fft_size)
-            .map(|index| {
-                let phase = TAU * (index as f32 + 0.5) / fft_size as f32;
-                0.5 - 0.5 * phase.cos()
-            })
-            .collect();
+        let channels = channels.max(1);
+        let bins = SPECTRAL_REPAIR_FFT / 2 + 1;
         let mut effect = Self {
             sample_rate: sanitize_sample_rate(sample_rate),
-            channels: channels.max(1),
-            max_block: max_block.clamp(2_048, 16_384),
-            fft_size,
-            hop,
-            bins: fft_size / 2 + 1,
-            max_frames: 0,
-            window,
-            fft,
-            ifft,
-            spectra: Vec::new(),
-            magnitudes: Vec::new(),
-            mask: Vec::new(),
-            spectrum: vec![Complex32::ZERO; fft_size],
-            ola: Vec::new(),
-            weight: Vec::new(),
+            channels,
+            stream: StftStream::new(channels, SPECTRAL_REPAIR_FFT, SPECTRAL_REPAIR_HOP),
+            bins,
+            magnitudes: vec![0.0; channels * SPECTRAL_REPAIR_HISTORY * bins],
+            last_clean: vec![Complex32::ZERO; channels * bins],
+            previous_clean: vec![Complex32::ZERO; channels * bins],
             mix: Smoothed::new(1.0, 20.0, sample_rate),
             store: ParamStore::new(&SPECTRAL_REPAIR_PARAMS),
         };
         effect.prepare(sample_rate, channels, max_block);
         effect
     }
-
-    fn repair_chunk(&mut self, buffer: &mut [f32], frames: usize) {
-        let frames = frames.min(self.max_block);
-        if frames == 0 {
-            return;
-        }
-        let channels = self.channels;
-        let fft_size = self.fft_size;
-        let bins = self.bins;
-        let hop = self.hop;
-        let frame_count = ((frames - 1) / hop + 1).min(self.max_frames);
-        let threshold = db_to_gain(self.store.get(0).clamp(3.0, 40.0));
-        let mix = self.mix.next();
-
-        for channel in 0..channels {
-            for frame in 0..frame_count {
-                let start = frame * hop;
-                for k in 0..fft_size {
-                    let sample = if start + k < frames {
-                        buffer[(start + k) * channels + channel]
-                    } else {
-                        0.0
-                    };
-                    self.spectrum[k] = Complex32::new(sample * self.window[k], 0.0);
-                }
-                self.fft.process(&mut self.spectrum);
-                let offset = frame * fft_size;
-                self.spectra[offset..offset + fft_size].copy_from_slice(&self.spectrum);
-                let magnitude_offset = frame * bins;
-                for bin in 0..bins {
-                    self.magnitudes[magnitude_offset + bin] = self.spectrum[bin].norm();
-                }
-            }
-
-            self.mask[..frame_count * bins].fill(0);
-            let mut neighborhood = [0.0f32; SPECTRAL_REPAIR_TIME_RADIUS * 2 + 1];
-            for frame in 0..frame_count {
-                let first_frame = frame.saturating_sub(SPECTRAL_REPAIR_TIME_RADIUS);
-                let last_frame = (frame + SPECTRAL_REPAIR_TIME_RADIUS).min(frame_count - 1);
-                for bin in 0..bins {
-                    let mut count = 0;
-                    for other in first_frame..=last_frame {
-                        neighborhood[count] = self.magnitudes[other * bins + bin];
-                        count += 1;
-                    }
-                    let samples = &mut neighborhood[..count];
-                    samples.sort_unstable_by(f32::total_cmp);
-                    let median = samples[count / 2];
-                    let magnitude = self.magnitudes[frame * bins + bin];
-                    if magnitude > median * threshold && magnitude > 1e-4 {
-                        self.mask[frame * bins + bin] = 1;
-                    }
-                }
-            }
-
-            for frame in 0..frame_count {
-                for bin in 0..bins {
-                    if self.mask[frame * bins + bin] == 0 {
-                        continue;
-                    }
-                    let previous = (0..frame)
-                        .rev()
-                        .find(|other| self.mask[other * bins + bin] == 0);
-                    let next =
-                        ((frame + 1)..frame_count).find(|other| self.mask[other * bins + bin] == 0);
-                    let value = match (previous, next) {
-                        (Some(previous), Some(next)) => {
-                            let position = (frame - previous) as f32 / (next - previous) as f32;
-                            let first = self.spectra[previous * fft_size + bin];
-                            let second = self.spectra[next * fft_size + bin];
-                            first + (second - first) * position
-                        }
-                        (Some(previous), None) => self.spectra[previous * fft_size + bin],
-                        (None, Some(next)) => self.spectra[next * fft_size + bin],
-                        (None, None) => Complex32::ZERO,
-                    };
-                    self.spectra[frame * fft_size + bin] = value;
-                    if bin > 0 && bin < bins - 1 {
-                        self.spectra[frame * fft_size + fft_size - bin] = value.conj();
-                    }
-                }
-            }
-
-            self.ola[..frames].fill(0.0);
-            if channel == 0 {
-                self.weight[..frames].fill(0.0);
-            }
-            for frame in 0..frame_count {
-                let offset = frame * fft_size;
-                self.spectrum
-                    .copy_from_slice(&self.spectra[offset..offset + fft_size]);
-                self.ifft.process(&mut self.spectrum);
-                let scale = 1.0 / fft_size as f32;
-                let start = frame * hop;
-                for k in 0..fft_size {
-                    let output = start + k;
-                    if output >= frames {
-                        break;
-                    }
-                    let value = self.spectrum[k].re * scale * self.window[k];
-                    self.ola[output] += value;
-                    if channel == 0 {
-                        self.weight[output] += self.window[k] * self.window[k];
-                    }
-                }
-            }
-
-            for frame in 0..frames {
-                let wet = self.ola[frame] / self.weight[frame].max(1e-6);
-                let index = frame * channels + channel;
-                let dry = buffer[index];
-                buffer[index] = dry * (1.0 - mix) + wet * mix;
-            }
-        }
-    }
 }
 
 impl BuiltinEffect for SpectralRepairEffect {
-    fn prepare(&mut self, sample_rate: f32, channels: usize, max_block: usize) {
+    fn prepare(&mut self, sample_rate: f32, channels: usize, _max_block: usize) {
         self.sample_rate = sanitize_sample_rate(sample_rate);
         self.channels = channels.max(1);
-        self.max_block = max_block.clamp(2_048, 16_384);
-        self.max_frames = (self.max_block - 1) / self.hop + 1;
-        let frame_samples = self.max_frames * self.fft_size;
-        self.spectra = vec![Complex32::ZERO; frame_samples];
-        self.magnitudes = vec![0.0; self.max_frames * self.bins];
-        self.mask = vec![0; self.max_frames * self.bins];
-        self.ola = vec![0.0; self.max_block];
-        self.weight = vec![0.0; self.max_block];
+        self.bins = SPECTRAL_REPAIR_FFT / 2 + 1;
+        self.stream = StftStream::new(self.channels, SPECTRAL_REPAIR_FFT, SPECTRAL_REPAIR_HOP);
+        self.magnitudes = vec![0.0; self.channels * SPECTRAL_REPAIR_HISTORY * self.bins];
+        self.last_clean = vec![Complex32::ZERO; self.channels * self.bins];
+        self.previous_clean = vec![Complex32::ZERO; self.channels * self.bins];
         self.mix.set_time(20.0, self.sample_rate);
         self.mix.set_target(self.store.get(1));
         self.mix.snap();
@@ -4730,14 +4588,59 @@ impl BuiltinEffect for SpectralRepairEffect {
     fn process(&mut self, buffer: &mut [f32], frames: usize) -> Result<(), String> {
         let slice = validated_slice(buffer, frames, self.channels)?;
         let channels = self.channels;
-        let mut offset = 0;
-        while offset < frames {
-            let block = (frames - offset).min(self.max_block);
-            let start = offset * channels;
-            let end = start + block * channels;
-            self.repair_chunk(&mut slice[start..end], block);
-            offset += block;
-        }
+        let bins = self.bins;
+        let fft_size = self.stream.fft_size;
+        let threshold = db_to_gain(self.store.get(0).clamp(3.0, 40.0));
+        let mix = self.mix.next();
+        let magnitudes = &mut self.magnitudes;
+        let last_clean = &mut self.last_clean;
+        let previous_clean = &mut self.previous_clean;
+        let stream = &mut self.stream;
+        stream.process(slice, channels, mix, |frame, channel, spectrum| {
+            let base = channel * bins;
+            let history_base =
+                (channel * SPECTRAL_REPAIR_HISTORY + frame % SPECTRAL_REPAIR_HISTORY) * bins;
+            for bin in 0..bins {
+                magnitudes[history_base + bin] = spectrum[bin].norm();
+            }
+            let frames_seen = (frame + 1).min(SPECTRAL_REPAIR_HISTORY);
+            let mut neighborhood = [0.0f32; SPECTRAL_REPAIR_HISTORY];
+            for bin in 0..bins {
+                let mut count = 0;
+                for age in 0..frames_seen {
+                    let slot = (frame + SPECTRAL_REPAIR_HISTORY - age) % SPECTRAL_REPAIR_HISTORY;
+                    neighborhood[count] =
+                        magnitudes[(channel * SPECTRAL_REPAIR_HISTORY + slot) * bins + bin];
+                    count += 1;
+                }
+                let samples = &mut neighborhood[..count];
+                samples.sort_unstable_by(f32::total_cmp);
+                let median = samples[count / 2];
+                let magnitude = spectrum[bin].norm();
+                let index = base + bin;
+                if magnitude > median * threshold && magnitude > 1e-4 {
+                    let previous = previous_clean[index];
+                    let last = last_clean[index];
+                    let mut predicted = last + (last - previous);
+                    let limit = last.norm() * 4.0 + 1e-6;
+                    if !predicted.re.is_finite()
+                        || !predicted.im.is_finite()
+                        || predicted.norm() > limit
+                    {
+                        predicted = last;
+                    }
+                    spectrum[bin] = predicted;
+                    if bin > 0 && bin < bins - 1 {
+                        spectrum[fft_size - bin] = predicted.conj();
+                    }
+                    previous_clean[index] = last;
+                    last_clean[index] = predicted;
+                } else {
+                    previous_clean[index] = last_clean[index];
+                    last_clean[index] = spectrum[bin];
+                }
+            }
+        });
         Ok(())
     }
 
@@ -4752,12 +4655,15 @@ impl BuiltinEffect for SpectralRepairEffect {
     }
 
     fn reset(&mut self) {
-        self.spectra.fill(Complex32::ZERO);
+        self.stream.reset();
         self.magnitudes.fill(0.0);
-        self.mask.fill(0);
-        self.ola.fill(0.0);
-        self.weight.fill(0.0);
+        self.last_clean.fill(Complex32::ZERO);
+        self.previous_clean.fill(Complex32::ZERO);
         self.mix.snap();
+    }
+
+    fn latency_samples(&self) -> usize {
+        self.stream.fft_size
     }
 }
 
@@ -6049,6 +5955,126 @@ mod tests {
             (after - before).abs() < before * 0.2,
             "steady tones should survive: {before} -> {after}"
         );
+    }
+
+    fn process_in_blocks(
+        effect: &mut dyn BuiltinEffect,
+        input: &[f32],
+        channels: usize,
+        mut next_block: impl FnMut(usize) -> usize,
+    ) -> Vec<f32> {
+        let mut output = input.to_vec();
+        let frames = output.len() / channels;
+        let mut offset = 0;
+        while offset < frames {
+            let block = next_block(frames - offset).clamp(1, frames - offset);
+            let start = offset * channels;
+            let end = start + block * channels;
+            effect.process(&mut output[start..end], block).unwrap();
+            offset += block;
+        }
+        output
+    }
+
+    fn max_difference(first: &[f32], second: &[f32]) -> f32 {
+        first
+            .iter()
+            .zip(second.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn spectral_repair_is_block_size_independent() {
+        let signals = [
+            ("sine", sine(440.0, 0.1, 16_384)),
+            ("DC", vec![0.5f32; 16_384]),
+        ];
+        for (name, input) in signals {
+            let mut reference_effect = create("spectral_repair", SAMPLE_RATE, 1, 16_384).unwrap();
+            let reference =
+                process_in_blocks(reference_effect.as_mut(), &input, 1, |remaining| remaining);
+
+            for block in [512usize, 1_024, 4_096] {
+                let mut effect = create("spectral_repair", SAMPLE_RATE, 1, 16_384).unwrap();
+                let output = process_in_blocks(effect.as_mut(), &input, 1, |_| block);
+                let difference = max_difference(&reference, &output);
+                assert!(
+                    difference < 1e-3,
+                    "{name} block size {block} changed the output by {difference}"
+                );
+            }
+
+            let irregular = [300usize, 212, 512, 128, 333];
+            let mut effect = create("spectral_repair", SAMPLE_RATE, 1, 16_384).unwrap();
+            let mut cursor = 0usize;
+            let output = process_in_blocks(effect.as_mut(), &input, 1, |_| {
+                let block = irregular[cursor % irregular.len()];
+                cursor += 1;
+                block
+            });
+            let difference = max_difference(&reference, &output);
+            assert!(
+                difference < 1e-3,
+                "irregular blocks changed the {name} output by {difference}"
+            );
+        }
+    }
+
+    #[test]
+    fn spectral_repair_has_continuous_block_edges_and_aligned_latency() {
+        let input = vec![0.5f32; 8_192];
+        let mut effect = create("spectral_repair", SAMPLE_RATE, 1, 8_192).unwrap();
+        let output = process_in_blocks(effect.as_mut(), &input, 1, |_| 512);
+        let latency = effect.latency_samples();
+        assert!(latency > 0, "the STFT should report its latency");
+        assert_finite(&output);
+
+        let warmup = latency + 1_024;
+        let steady = &output[warmup..];
+        assert!(
+            steady.iter().all(|sample| (sample - 0.5).abs() < 1e-3),
+            "DC should pass through unchanged after the warm-up"
+        );
+        let largest_step = steady
+            .windows(2)
+            .map(|window| (window[1] - window[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            largest_step < 1e-3,
+            "block edges should not step, largest step was {largest_step}"
+        );
+
+        let clean = sine(440.0, 0.1, 8_192);
+        let mut effect = create("spectral_repair", SAMPLE_RATE, 1, 8_192).unwrap();
+        let output = process_in_blocks(effect.as_mut(), &clean, 1, |_| 512);
+        let latency = effect.latency_samples();
+        let start = latency + 2_048;
+        let difference = clean[2_048..clean.len() - latency]
+            .iter()
+            .zip(output[start..].iter())
+            .map(|(dry, wet)| (dry - wet).abs())
+            .fold(0.0, f32::max);
+        assert!(
+            difference < 1e-3,
+            "declared latency should align clean audio after the warm-up, difference was {difference}"
+        );
+    }
+
+    #[test]
+    fn spectral_repair_removes_click_after_declared_latency() {
+        let mut input = sine(440.0, 0.05, 8_192);
+        input[5_000] = 1.0;
+        let mut effect = create("spectral_repair", SAMPLE_RATE, 1, 8_192).unwrap();
+        let output = process_in_blocks(effect.as_mut(), &input, 1, |_| 512);
+        let latency = effect.latency_samples();
+        let center = latency + 5_000;
+        let click_peak = peak(&output[center - 200..center + 200]);
+        assert!(
+            click_peak < 0.2,
+            "the click should be repaired, peak was {click_peak}"
+        );
+        assert_finite(&output);
     }
 
     #[test]
