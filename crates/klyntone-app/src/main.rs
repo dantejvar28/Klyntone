@@ -15,6 +15,7 @@ mod project_load;
 mod project_processor;
 mod screen_keyboard;
 mod settings;
+mod setup_check;
 mod windows_bridge;
 
 use std::path::PathBuf;

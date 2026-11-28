@@ -1,13 +1,14 @@
 #!/bin/sh
 # Downloads open-source orchestral sample libraries for Klyntone.
 #
-# Usage: install_orchestra.sh vsco2|sonatina|vpo|all
+# Usage: install_orchestra.sh vsco2|sonatina|nbo|vpo|vcsl|all
 #
 # The files are installed under:
 #   ${XDG_DATA_HOME:-$HOME/.local/share}/klyntone/orchestra/<id>
 #
-# VSCO 2 CE and Sonatina are large downloads. Virtual Playing Orchestra is
-# distributed from its own page and is opened in the browser.
+# VSCO 2 CE, Sonatina and No Budget Orchestra are downloaded directly.
+# Virtual Playing Orchestra and VCSL are distributed from their own pages, so
+# this script only opens them in the browser.
 
 set -eu
 
@@ -69,6 +70,13 @@ install_sonatina() {
         "Sonatina Symphonic Orchestra (CC Sampling Plus 1.0)"
 }
 
+install_nbo() {
+    download_zip \
+        "nbo" \
+        "https://www.bandshed.net/sounds/sfz/nbo_2.zip" \
+        "No Budget Orchestra (CC BY-SA 4.0)"
+}
+
 install_vpo() {
     echo "Virtual Playing Orchestra se descarga desde su sitio oficial:"
     echo "  https://virtualplaying.com/virtual-playing-orchestra/"
@@ -78,17 +86,29 @@ install_vpo() {
     fi
 }
 
+install_vcsl() {
+    echo "VCSL (Versilian Community Sample Library) se descarga desde su sitio oficial:"
+    echo "  https://versilian-studios.com/vcsl/"
+    echo "Licencia CC0 1.0 (dominio público)."
+    if command -v xdg-open >/dev/null 2>&1; then
+        xdg-open "https://versilian-studios.com/vcsl/" >/dev/null 2>&1 || true
+    fi
+}
+
 case "$id" in
     vsco2) install_vsco2 ;;
     sonatina) install_sonatina ;;
+    nbo) install_nbo ;;
     vpo) install_vpo ;;
+    vcsl) install_vcsl ;;
     all)
         install_vsco2
         install_sonatina
+        install_nbo
         install_vpo
         ;;
     *)
-        echo "Uso: $0 vsco2|sonatina|vpo|all" >&2
+        echo "Uso: $0 vsco2|sonatina|nbo|vpo|vcsl|all" >&2
         exit 2
         ;;
 esac

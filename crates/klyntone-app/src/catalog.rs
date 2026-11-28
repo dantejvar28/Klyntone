@@ -167,8 +167,8 @@ pub const ENTRIES: &[CatalogEntry] = &[
         category: CatalogCategory::Instrument,
         format: "VST3 · LV2",
         license: "BSD-2-Clause",
-        description: "Sampler SFZ. Es el motor recomendado para las librerías de orquesta.",
-        package: Some("sfizz-vst3"),
+        description: "Sampler SFZ (VST3, LV2 y Pd). Es el motor recomendado para las librerías de orquesta.",
+        package: Some("sfizz-ui"),
         url: Some("https://sfz.tools/sfizz/"),
         match_names: &["sfizz"],
         size: "~8 MB",
@@ -356,7 +356,89 @@ pub const ENTRIES: &[CatalogEntry] = &[
         size: "618 MB",
         orchestra: true,
     },
+    CatalogEntry {
+        id: "vcsl",
+        name: "VCSL (Versilian Community Sample Library)",
+        vendor: "Versilian Studios",
+        category: CatalogCategory::Orchestra,
+        format: "SFZ · sfizz",
+        license: "CC0-1.0",
+        description: "Biblioteca general de dominio público con orquesta, percusión e instrumentos del mundo.",
+        package: None,
+        url: Some("https://versilian-studios.com/vcsl/"),
+        match_names: &["vcsl"],
+        size: "~5 GB",
+        orchestra: true,
+    },
+    CatalogEntry {
+        id: "nbo",
+        name: "No Budget Orchestra",
+        vendor: "Mihai Sorohan",
+        category: CatalogCategory::Orchestra,
+        format: "SFZ · sfizz",
+        license: "CC BY-SA 4.0",
+        description: "Orquesta completa en SFZ con cuerdas, maderas, metales y percusión sinfónica.",
+        package: None,
+        url: Some("https://github.com/ssj71/No-Budget-Orchestra"),
+        match_names: &["no budget"],
+        size: "~615 MB",
+        orchestra: true,
+    },
 ];
+
+/// Orchestra libraries that need an SFZ sampler (sfizz) to be played.
+pub const ORCHESTRA_LIBRARY_IDS: [&str; 5] = ["vsco2", "sonatina", "vpo", "nbo", "vcsl"];
+
+/// Arch packages that ship the sfizz plugins. `sfizz-ui` pulls the VST3, LV2
+/// and Pd builds in one step.
+pub const SFIZZ_PACKAGES: [&str; 3] = ["sfizz-ui", "sfizz-vst3", "sfizz-lv2"];
+
+/// Usual install locations of the sfizz VST3/LV2 plugins.
+pub fn sfizz_plugin_paths() -> Vec<PathBuf> {
+    let mut paths = vec![
+        PathBuf::from("/usr/lib/vst3/sfizz.vst3"),
+        PathBuf::from("/usr/local/lib/vst3/sfizz.vst3"),
+        PathBuf::from("/usr/lib/lv2/sfizz.lv2"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        paths.push(home.join(".vst3/sfizz.vst3"));
+        paths.push(home.join(".lv2/sfizz.lv2"));
+    }
+    paths
+}
+
+/// Pure sfizz probe: `package_installed` comes from the package manager and
+/// `exists` checks every candidate plugin path. Tests inject both.
+pub fn sfizz_detected_with(
+    package_installed: bool,
+    candidates: &[PathBuf],
+    exists: &dyn Fn(&std::path::Path) -> bool,
+) -> bool {
+    package_installed || candidates.iter().any(|path| exists(path))
+}
+
+/// Detects sfizz through pacman or its plugin files on disk.
+pub fn sfizz_detected() -> bool {
+    let package_installed = SFIZZ_PACKAGES.iter().any(|package| {
+        Command::new("pacman")
+            .args(["-Qq", package])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    });
+    sfizz_detected_with(package_installed, &sfizz_plugin_paths(), &|path| {
+        path.exists()
+    })
+}
+
+/// True when at least one orchestra library is installed but sfizz is not:
+/// without a sampler the SFZ files cannot be played.
+pub fn should_warn_missing_sampler(orchestra_ids: &[&str], sfizz_present: bool) -> bool {
+    !sfizz_present
+        && orchestra_ids
+            .iter()
+            .any(|id| ORCHESTRA_LIBRARY_IDS.contains(id))
+}
 
 pub fn orchestra_root() -> PathBuf {
     let data = std::env::var_os("XDG_DATA_HOME")
@@ -466,5 +548,72 @@ mod tests {
         let root = orchestra_root();
         assert!(root.ends_with("klyntone/orchestra"));
         assert!(orchestra_dir("vsco2").ends_with("klyntone/orchestra/vsco2"));
+    }
+
+    #[test]
+    fn sfizz_entry_installs_the_arch_ui_package() {
+        let entry = ENTRIES
+            .iter()
+            .find(|entry| entry.id == "sfizz")
+            .expect("sfizz entry");
+        assert_eq!(entry.package, Some("sfizz-ui"));
+    }
+
+    #[test]
+    fn orchestra_entries_include_vcsl_and_nbo() {
+        let vcsl = ENTRIES
+            .iter()
+            .find(|entry| entry.id == "vcsl")
+            .expect("vcsl entry");
+        assert_eq!(vcsl.license, "CC0-1.0");
+        assert_eq!(vcsl.format, "SFZ · sfizz");
+        assert_eq!(vcsl.url, Some("https://versilian-studios.com/vcsl/"));
+        assert!(vcsl.orchestra);
+
+        let nbo = ENTRIES
+            .iter()
+            .find(|entry| entry.id == "nbo")
+            .expect("nbo entry");
+        assert_eq!(nbo.license, "CC BY-SA 4.0");
+        assert_eq!(nbo.format, "SFZ · sfizz");
+        assert_eq!(
+            nbo.url,
+            Some("https://github.com/ssj71/No-Budget-Orchestra")
+        );
+        assert!(nbo.orchestra);
+    }
+
+    #[test]
+    fn every_orchestra_entry_needs_the_sampler() {
+        for entry in ENTRIES.iter().filter(|entry| entry.orchestra) {
+            assert!(
+                ORCHESTRA_LIBRARY_IDS.contains(&entry.id),
+                "{} is missing from ORCHESTRA_LIBRARY_IDS",
+                entry.id
+            );
+        }
+    }
+
+    #[test]
+    fn missing_sampler_warning_requires_orchestra_and_no_sfizz() {
+        assert!(should_warn_missing_sampler(&["vsco2"], false));
+        assert!(should_warn_missing_sampler(&["nbo", "vcsl"], false));
+        assert!(!should_warn_missing_sampler(&["vsco2"], true));
+        assert!(!should_warn_missing_sampler(&[], false));
+        assert!(!should_warn_missing_sampler(&["surge-xt", "calf"], false));
+    }
+
+    #[test]
+    fn sfizz_detection_accepts_package_or_plugin_file() {
+        let candidate = PathBuf::from("/usr/lib/vst3/sfizz.vst3");
+        let found = sfizz_detected_with(true, &[], &|_| false);
+        let plugin = sfizz_detected_with(false, std::slice::from_ref(&candidate), &|path| {
+            path.ends_with("sfizz.vst3")
+        });
+        let missing = sfizz_detected_with(false, &[candidate], &|_| false);
+
+        assert!(found);
+        assert!(plugin);
+        assert!(!missing);
     }
 }

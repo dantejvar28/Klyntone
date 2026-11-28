@@ -61,6 +61,7 @@ use crate::project_processor::{
 };
 use crate::screen_keyboard::ScreenKeyboard;
 use crate::settings::{BottomDockTab, PianoRollMode, Settings};
+use crate::setup_check::{self, DepStatus, Dependency, SetupMessage};
 use crate::windows_bridge::{self, BridgeStatus};
 
 type AudioCache = HashMap<AssetId, Arc<Vec<f32>>>;
@@ -111,6 +112,7 @@ enum MenuAction {
     Settings,
     Catalog,
     WindowsBridge,
+    SetupCheck,
     About,
     Quit,
 }
@@ -842,6 +844,9 @@ pub struct KlyntoneApp {
     catalog_busy: bool,
     catalog_status: String,
     catalog_install_rx: Option<Receiver<Result<String, String>>>,
+    /// Whether sfizz was found the last time the catalog refreshed its probe.
+    catalog_sfizz_present: bool,
+    catalog_sampler_checked: bool,
     processor_params: Option<rtrb::Producer<BuiltinParamCommand>>,
     track_peaks: Option<crate::project_processor::TrackPeakMeters>,
     analysis_consumer: Option<rtrb::Consumer<AnalysisFrame>>,
@@ -885,6 +890,31 @@ pub struct KlyntoneApp {
     windows_bridge_busy: bool,
     windows_bridge_rx: Option<Receiver<Result<String, String>>>,
     windows_bridge_log: String,
+    installer_rx: Option<Receiver<windows_bridge::InstallerMessage>>,
+    installer_busy: bool,
+    installer_cancel: Option<Arc<AtomicBool>>,
+    installer_stage: Option<windows_bridge::InstallerStage>,
+    installer_outcome: Option<windows_bridge::InstallerOutcome>,
+    installer_new_plugins: Option<usize>,
+    fonts_rx: Option<Receiver<Result<String, String>>>,
+    fonts_busy: bool,
+    fonts_result: Option<Result<String, String>>,
+    windows_fonts_count: usize,
+    installed_windows_apps: Vec<windows_bridge::InstalledApp>,
+    app_launch_rx: Option<Receiver<Result<windows_bridge::AppLaunchOutcome, String>>>,
+    launching_app: Option<PathBuf>,
+    running_apps: Vec<PathBuf>,
+    sync_rescan_pending: bool,
+    sync_plugins_before: usize,
+    sync_new_plugins: Option<usize>,
+    setup_dependencies: Vec<Dependency>,
+    setup_has_pacman: bool,
+    show_setup_check: bool,
+    setup_busy: bool,
+    setup_rx: Option<Receiver<SetupMessage>>,
+    setup_current_step: Option<String>,
+    setup_results: Vec<(String, bool)>,
+    setup_output: String,
     preset_name: String,
     preset_choice: Option<PathBuf>,
     plugin_picker: Option<PluginPickerState>,
@@ -937,6 +967,10 @@ impl KlyntoneApp {
             .unwrap_or_else(windows_bridge::default_wine_prefix);
         windows_bridge::ensure_wine_prefix(&wine_prefix);
         let windows_bridge_status = windows_bridge::detect(&wine_prefix);
+        let setup_dependencies = setup_check::detect(&wine_prefix);
+        let setup_has_pacman = setup_check::pacman_available();
+        let show_setup_check =
+            setup_check::should_show_automatically(settings.setup_dismissed, &setup_dependencies);
         let mut project = Project::new("Sin título", settings.sample_rate);
         project.add_track(TrackKind::Audio, "Audio 1");
         let automation_store =
@@ -984,6 +1018,8 @@ impl KlyntoneApp {
             catalog_busy: false,
             catalog_status: String::new(),
             catalog_install_rx: None,
+            catalog_sfizz_present: false,
+            catalog_sampler_checked: false,
             processor_params: None,
             track_peaks: None,
             analysis_consumer: None,
@@ -1021,6 +1057,31 @@ impl KlyntoneApp {
             windows_bridge_busy: false,
             windows_bridge_rx: None,
             windows_bridge_log: String::new(),
+            installer_rx: None,
+            installer_busy: false,
+            installer_cancel: None,
+            installer_stage: None,
+            installer_outcome: None,
+            installer_new_plugins: None,
+            fonts_rx: None,
+            fonts_busy: false,
+            fonts_result: None,
+            windows_fonts_count: 0,
+            installed_windows_apps: Vec::new(),
+            app_launch_rx: None,
+            launching_app: None,
+            running_apps: Vec::new(),
+            sync_rescan_pending: false,
+            sync_plugins_before: 0,
+            sync_new_plugins: None,
+            setup_dependencies,
+            setup_has_pacman,
+            show_setup_check,
+            setup_busy: false,
+            setup_rx: None,
+            setup_current_step: None,
+            setup_results: Vec::new(),
+            setup_output: String::new(),
             preset_name: String::new(),
             preset_choice: None,
             plugin_picker: None,
@@ -2801,6 +2862,8 @@ impl KlyntoneApp {
                 self.catalog_install_rx = None;
                 self.catalog_busy = false;
                 self.catalog_status = message;
+                // A package install may have added sfizz: probe again.
+                self.catalog_sampler_checked = false;
                 self.rescan_plugins();
             }
             Ok(Err(error)) => {
@@ -2929,6 +2992,40 @@ impl KlyntoneApp {
             );
         }
         let mut action = None;
+        let installed_orchestras: Vec<&str> = catalog::ENTRIES
+            .iter()
+            .filter(|entry| entry.orchestra && catalog::is_orchestra_installed(entry.id))
+            .map(|entry| entry.id)
+            .collect();
+        if catalog::should_warn_missing_sampler(&installed_orchestras, self.catalog_sfizz_present) {
+            egui::Frame::group(ui.style())
+                .fill(Color32::from_rgb(70, 48, 24))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Falta el sampler SFZ (sfizz)")
+                            .strong()
+                            .color(theme::ACCENT_WARM),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Tenés una librería de orquesta instalada, pero sfizz no está detectado. Sin él no se pueden cargar los archivos SFZ.",
+                        )
+                        .small()
+                        .color(theme::TEXT_DIM),
+                    );
+                    let sfizz_package = catalog::ENTRIES
+                        .iter()
+                        .find(|entry| entry.id == "sfizz")
+                        .and_then(|entry| entry.package);
+                    if let Some(package) = sfizz_package
+                        && ui
+                            .add_enabled(!self.catalog_busy, egui::Button::new("Instalar sfizz"))
+                            .clicked()
+                    {
+                        action = Some(CatalogAction::Packages(vec![package.to_string()]));
+                    }
+                });
+        }
         egui::ScrollArea::vertical()
             .max_height(430.0)
             .show(ui, |ui| {
@@ -3327,6 +3424,10 @@ impl KlyntoneApp {
                             }
                         });
                         ui.menu_button(check("Ayuda"), |ui| {
+                            if ui.button("Comprobar dependencias…").clicked() {
+                                action = Some(MenuAction::SetupCheck);
+                                ui.close();
+                            }
                             if ui.button("Plugins recomendados…").clicked() {
                                 action = Some(MenuAction::Catalog);
                                 ui.close();
@@ -3755,6 +3856,7 @@ impl KlyntoneApp {
                 self.show_windows_bridge = true;
                 self.refresh_windows_bridge();
             }
+            MenuAction::SetupCheck => self.open_setup_check(),
             MenuAction::About => self.show_about = true,
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
@@ -6691,6 +6793,266 @@ impl KlyntoneApp {
         );
     }
 
+    fn setup_wine_prefix(&self) -> PathBuf {
+        self.settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix)
+    }
+
+    fn refresh_setup_dependencies(&mut self) {
+        let prefix = self.setup_wine_prefix();
+        self.setup_dependencies = setup_check::detect(&prefix);
+        self.setup_has_pacman = setup_check::pacman_available();
+    }
+
+    fn open_setup_check(&mut self) {
+        self.refresh_setup_dependencies();
+        self.show_setup_check = true;
+    }
+
+    fn start_setup_install(&mut self) {
+        if self.setup_busy {
+            return;
+        }
+        let plan = setup_check::build_install_plan(&self.setup_dependencies);
+        if plan.is_empty() {
+            self.set_status("No falta ninguna dependencia");
+            return;
+        }
+        let prefix = self.setup_wine_prefix();
+        if !self.setup_has_pacman {
+            self.setup_output = setup_check::manual_commands(&self.setup_dependencies, &prefix);
+            self.set_status("No se encontró pacman: instalá las dependencias a mano");
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        self.setup_rx = Some(receiver);
+        self.setup_busy = true;
+        self.setup_current_step = None;
+        self.setup_results.clear();
+        self.setup_output.clear();
+        let spawned = std::thread::Builder::new()
+            .name("klyntone-setup".to_string())
+            .spawn(move || setup_check::run_install_plan(&plan, &prefix, &sender));
+        if let Err(error) = spawned {
+            self.setup_busy = false;
+            self.setup_rx = None;
+            self.set_status(format!("No se pudo iniciar la instalación: {error}"));
+        }
+    }
+
+    fn poll_setup_check(&mut self, ctx: &egui::Context) {
+        let Some(receiver) = self.setup_rx.take() else {
+            return;
+        };
+        loop {
+            match receiver.try_recv() {
+                Ok(SetupMessage::StepStarted {
+                    index,
+                    total,
+                    title,
+                }) => {
+                    self.setup_current_step = Some(format!("Paso {}/{total}: {title}", index + 1));
+                }
+                Ok(SetupMessage::StepFinished {
+                    title,
+                    success,
+                    output,
+                    ..
+                }) => {
+                    self.setup_results.push((title, success));
+                    if !output.is_empty() {
+                        if !self.setup_output.is_empty() {
+                            self.setup_output.push('\n');
+                        }
+                        self.setup_output.push_str(&output);
+                    }
+                }
+                Ok(SetupMessage::Finished { success }) => {
+                    self.setup_busy = false;
+                    self.setup_current_step = None;
+                    self.refresh_setup_dependencies();
+                    self.set_status(if success {
+                        "Dependencias listas"
+                    } else {
+                        "La instalación no terminó bien: revisá el detalle"
+                    });
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.setup_busy = false;
+                    self.setup_current_step = None;
+                    break;
+                }
+            }
+        }
+        if self.setup_busy {
+            self.setup_rx = Some(receiver);
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
+    fn show_setup_check_window(&mut self, ctx: &egui::Context) {
+        self.poll_setup_check(ctx);
+        if !self.show_setup_check {
+            return;
+        }
+        let mut open = self.show_setup_check;
+        let mut install = false;
+        let mut later = false;
+        let mut never_show = false;
+        let mut refresh = false;
+        let missing = self
+            .setup_dependencies
+            .iter()
+            .any(|dependency| dependency.status.is_missing());
+        let all_installed = self
+            .setup_dependencies
+            .iter()
+            .all(|dependency| dependency.status == DepStatus::Installed);
+        let prefix = self.setup_wine_prefix();
+        egui::Window::new("Configuración inicial")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size(egui::vec2(640.0, 520.0))
+            .min_size(egui::vec2(520.0, 360.0))
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Klyntone usa herramientas del sistema para plugins de Windows, \
+                         fuentes y multimedia. Revisá qué falta y, si querés, instalalo ahora.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for dependency in &self.setup_dependencies {
+                            let color = match dependency.status {
+                                DepStatus::Installed => Color32::from_rgb(120, 200, 150),
+                                DepStatus::Missing => Color32::from_rgb(220, 150, 80),
+                                DepStatus::Unknown => theme::TEXT_DIM,
+                            };
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(dependency.name).strong());
+                                ui.label(
+                                    RichText::new(dependency.status.label())
+                                        .small()
+                                        .color(color),
+                                );
+                            });
+                            ui.label(
+                                RichText::new(dependency.description)
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            );
+                            ui.add_space(6.0);
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            missing && !self.setup_busy && self.setup_has_pacman,
+                            egui::Button::new("Instalar todo lo que falta"),
+                        )
+                        .clicked()
+                    {
+                        install = true;
+                    }
+                    if ui.button("Más tarde").clicked() {
+                        later = true;
+                    }
+                    if ui.button("No volver a mostrar").clicked() {
+                        never_show = true;
+                    }
+                    if ui
+                        .add_enabled(!self.setup_busy, egui::Button::new("Volver a comprobar"))
+                        .clicked()
+                    {
+                        refresh = true;
+                    }
+                });
+                if all_installed {
+                    ui.label(
+                        RichText::new("Todo listo: no falta nada.")
+                            .small()
+                            .color(Color32::from_rgb(120, 200, 150)),
+                    );
+                }
+                if missing && !self.setup_has_pacman {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(
+                            "No se encontró pacman. Este asistente instala automáticamente en \
+                             Arch, Manjaro y CachyOS; en esta distribución ejecutá estos \
+                             comandos en una terminal:",
+                        )
+                        .small()
+                        .color(theme::ACCENT_WARM),
+                    );
+                    let mut commands =
+                        setup_check::manual_commands(&self.setup_dependencies, &prefix);
+                    ui.add(
+                        egui::TextEdit::multiline(&mut commands)
+                            .desired_width(f32::INFINITY)
+                            .font(TextStyle::Monospace)
+                            .interactive(false),
+                    );
+                }
+                if self.setup_busy {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(self.setup_current_step.as_deref().unwrap_or("Preparando…"));
+                    });
+                }
+                if !self.setup_results.is_empty() {
+                    ui.separator();
+                    for (title, success) in &self.setup_results {
+                        let (label, color) = if *success {
+                            ("OK", Color32::from_rgb(120, 200, 150))
+                        } else {
+                            ("Falló", Color32::from_rgb(220, 120, 100))
+                        };
+                        ui.label(
+                            RichText::new(format!("{label} · {title}"))
+                                .small()
+                                .color(color),
+                        );
+                    }
+                }
+                if !self.setup_output.is_empty() {
+                    ui.separator();
+                    egui::ScrollArea::vertical()
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            ui.monospace(&self.setup_output);
+                        });
+                }
+            });
+        self.show_setup_check = open;
+        if refresh {
+            self.refresh_setup_dependencies();
+        }
+        if later {
+            self.show_setup_check = false;
+        }
+        if never_show {
+            self.show_setup_check = false;
+            self.settings.setup_dismissed = true;
+            self.settings.save();
+            self.set_status("No se volverá a mostrar la configuración inicial");
+        }
+        if install {
+            self.start_setup_install();
+        }
+    }
+
     fn refresh_windows_bridge(&mut self) {
         let prefix = self
             .settings
@@ -6698,6 +7060,8 @@ impl KlyntoneApp {
             .clone()
             .unwrap_or_else(windows_bridge::default_wine_prefix);
         self.windows_bridge_status = windows_bridge::detect(&prefix);
+        self.windows_fonts_count = windows_bridge::contar_fuentes_windows(&prefix);
+        self.installed_windows_apps = windows_bridge::list_installed_apps(&prefix);
     }
 
     fn poll_windows_bridge(&mut self) {
@@ -6705,33 +7069,287 @@ impl KlyntoneApp {
             return;
         };
         match receiver.try_recv() {
-            Ok(result) => {
+            Ok(Ok(output)) => {
                 self.windows_bridge_rx = None;
                 self.windows_bridge_busy = false;
-                match result {
-                    Ok(output) => {
-                        self.windows_bridge_log = if output.is_empty() {
-                            "Operación completada".to_string()
-                        } else {
-                            output
-                        };
-                    }
-                    Err(error) => self.windows_bridge_log = error,
+                if self.sync_rescan_pending {
+                    self.sync_rescan_pending = false;
+                    let before = self.sync_plugins_before;
+                    self.rescan_plugins();
+                    let discovered = self.plugins.len().saturating_sub(before);
+                    self.sync_new_plugins = Some(discovered);
+                    let summary = if output.is_empty() {
+                        "Puentes sincronizados.".to_string()
+                    } else {
+                        output
+                    };
+                    self.windows_bridge_log = format!(
+                        "{summary}\n{discovered} plugin(s) nuevo(s) detectado(s) al volver a escanear."
+                    );
+                    self.set_status(format!(
+                        "Sincronización completada: {discovered} plugin(s) nuevo(s)"
+                    ));
+                } else {
+                    self.windows_bridge_log = if output.is_empty() {
+                        "Operación completada".to_string()
+                    } else {
+                        output
+                    };
                 }
                 self.refresh_windows_bridge();
+            }
+            Ok(Err(error)) => {
+                self.windows_bridge_rx = None;
+                self.windows_bridge_busy = false;
+                self.sync_rescan_pending = false;
+                self.windows_bridge_log = error;
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.windows_bridge_rx = None;
                 self.windows_bridge_busy = false;
+                self.sync_rescan_pending = false;
                 self.windows_bridge_log =
                     "El proceso del puente terminó inesperadamente".to_string();
             }
         }
     }
 
+    fn poll_app_launch(&mut self) {
+        let Some(receiver) = &self.app_launch_rx else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(result) => {
+                self.app_launch_rx = None;
+                self.launching_app = None;
+                match result {
+                    Ok(outcome) => {
+                        self.windows_bridge_log = outcome.summary();
+                        if outcome.still_running
+                            && !self.running_apps.iter().any(|path| path == &outcome.app)
+                        {
+                            self.running_apps.push(outcome.app);
+                        }
+                    }
+                    Err(error) => self.windows_bridge_log = error,
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.app_launch_rx = None;
+                self.launching_app = None;
+                self.windows_bridge_log =
+                    "El proceso que abría la aplicación terminó inesperadamente".to_string();
+            }
+        }
+    }
+
+    fn poll_installer(&mut self) {
+        let mut finished = None;
+        loop {
+            let message = match &self.installer_rx {
+                Some(receiver) => match receiver.try_recv() {
+                    Ok(message) => Some(message),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => {
+                        self.installer_rx = None;
+                        self.installer_busy = false;
+                        self.installer_cancel = None;
+                        self.installer_stage = None;
+                        self.windows_bridge_log =
+                            "El instalador terminó inesperadamente".to_string();
+                        return;
+                    }
+                },
+                None => return,
+            };
+            let Some(message) = message else {
+                break;
+            };
+            match message {
+                windows_bridge::InstallerMessage::Stage(stage) => {
+                    self.installer_stage = Some(stage);
+                    self.windows_bridge_log = stage.label().to_string();
+                }
+                windows_bridge::InstallerMessage::Finished(result) => {
+                    finished = Some(result);
+                    break;
+                }
+            }
+        }
+        let Some(result) = finished else {
+            return;
+        };
+        self.installer_rx = None;
+        self.installer_busy = false;
+        self.installer_cancel = None;
+        self.installer_stage = None;
+        match result {
+            Ok(outcome) => {
+                let before = self.plugins.len();
+                self.rescan_plugins();
+                let discovered = self.plugins.len().saturating_sub(before);
+                self.installer_new_plugins = Some(discovered);
+                self.windows_bridge_log = outcome.summary();
+                self.installer_outcome = Some(outcome);
+                self.refresh_windows_bridge();
+                self.set_status(format!(
+                    "Instalador completado: {discovered} plugin(s) nuevo(s)"
+                ));
+            }
+            Err(error) => {
+                self.installer_outcome = None;
+                self.installer_new_plugins = None;
+                self.windows_bridge_log = error;
+            }
+        }
+    }
+
+    fn start_windows_installer(&mut self, installer: PathBuf) {
+        if self.windows_bridge_busy || self.installer_busy || self.fonts_busy {
+            return;
+        }
+        let prefix = self
+            .settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel();
+        self.installer_busy = true;
+        self.installer_rx = Some(receiver);
+        self.installer_cancel = Some(Arc::clone(&cancel));
+        self.installer_stage = Some(windows_bridge::InstallerStage::Starting);
+        self.installer_outcome = None;
+        self.installer_new_plugins = None;
+        self.windows_bridge_log =
+            format!("Ejecutando instalador con Wine: {}", installer.display());
+        self.settings.last_windows_installer = Some(installer.clone());
+        self.settings.save();
+
+        let spawned = std::thread::Builder::new()
+            .name("klyntone-wine-installer".to_string())
+            .spawn(move || {
+                let mut on_stage = |stage| {
+                    let _ = sender.send(windows_bridge::InstallerMessage::Stage(stage));
+                };
+                let result = windows_bridge::run_installer_with_cancel(
+                    &installer,
+                    &prefix,
+                    &cancel,
+                    &mut on_stage,
+                );
+                let _ = sender.send(windows_bridge::InstallerMessage::Finished(result));
+            });
+        if let Err(error) = spawned {
+            self.installer_busy = false;
+            self.installer_rx = None;
+            self.installer_cancel = None;
+            self.installer_stage = None;
+            self.windows_bridge_log = format!("No se pudo iniciar el instalador: {error}");
+        }
+    }
+
+    fn cancel_windows_installer(&mut self) {
+        if let Some(cancel) = &self.installer_cancel {
+            cancel.store(true, Ordering::Relaxed);
+            self.windows_bridge_log = "Cancelando instalación…".to_string();
+        }
+    }
+
+    fn poll_fonts_install(&mut self) {
+        let Some(receiver) = &self.fonts_rx else {
+            return;
+        };
+        match receiver.try_recv() {
+            Ok(result) => {
+                let success = result.is_ok();
+                self.fonts_rx = None;
+                self.fonts_busy = false;
+                match &result {
+                    Ok(output) => self.windows_bridge_log = output.clone(),
+                    Err(error) => self.windows_bridge_log = error.clone(),
+                }
+                self.fonts_result = Some(result);
+                self.refresh_windows_bridge();
+                self.set_status(if success {
+                    "Fuentes de Windows actualizadas"
+                } else {
+                    "No se pudieron instalar las fuentes de Windows"
+                });
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.fonts_rx = None;
+                self.fonts_busy = false;
+                self.windows_bridge_log =
+                    "La instalación de fuentes terminó inesperadamente".to_string();
+            }
+        }
+    }
+
+    fn start_windows_fonts_install(&mut self) {
+        if self.fonts_busy || self.windows_bridge_busy || self.installer_busy {
+            return;
+        }
+        let prefix = self
+            .settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix);
+        let (sender, receiver) = mpsc::channel();
+        self.fonts_busy = true;
+        self.fonts_rx = Some(receiver);
+        self.fonts_result = None;
+        self.windows_bridge_log =
+            "Instalando fuentes de Windows (corefonts) con winetricks…".to_string();
+
+        let spawned = std::thread::Builder::new()
+            .name("klyntone-wine-fonts".to_string())
+            .spawn(move || {
+                let _ = sender.send(windows_bridge::instalar_fuentes_windows(&prefix));
+            });
+        if let Err(error) = spawned {
+            self.fonts_busy = false;
+            self.fonts_rx = None;
+            self.windows_bridge_log =
+                format!("No se pudo iniciar la instalación de fuentes: {error}");
+        }
+    }
+
+    fn start_windows_app(&mut self, app: PathBuf) {
+        if self.launching_app.is_some() || self.fonts_busy {
+            return;
+        }
+        let prefix = self
+            .settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix);
+        let display = app
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("la aplicación")
+            .to_string();
+        let (sender, receiver) = mpsc::channel();
+        self.launching_app = Some(app.clone());
+        self.app_launch_rx = Some(receiver);
+        self.windows_bridge_log = format!("Abriendo «{display}» con Wine…");
+        let spawned = std::thread::Builder::new()
+            .name("klyntone-wine-app".to_string())
+            .spawn(move || {
+                let _ = sender.send(windows_bridge::run_windows_app(&app, &prefix));
+            });
+        if let Err(error) = spawned {
+            self.launching_app = None;
+            self.app_launch_rx = None;
+            self.windows_bridge_log = format!("No se pudo iniciar el lanzador de Wine: {error}");
+        }
+    }
+
     fn start_windows_bridge_install(&mut self) {
-        if self.windows_bridge_busy {
+        if self.windows_bridge_busy || self.installer_busy || self.fonts_busy {
             return;
         }
         let (sender, receiver) = mpsc::channel();
@@ -6744,7 +7362,7 @@ impl KlyntoneApp {
     }
 
     fn start_windows_bridge_add(&mut self, directory: PathBuf) {
-        if self.windows_bridge_busy {
+        if self.windows_bridge_busy || self.installer_busy || self.fonts_busy {
             return;
         }
         let prefix = self
@@ -6762,7 +7380,7 @@ impl KlyntoneApp {
     }
 
     fn start_windows_bridge_sync(&mut self) {
-        if self.windows_bridge_busy {
+        if self.windows_bridge_busy || self.installer_busy || self.fonts_busy {
             return;
         }
         let prefix = self
@@ -6773,7 +7391,37 @@ impl KlyntoneApp {
         let (sender, receiver) = mpsc::channel();
         self.windows_bridge_busy = true;
         self.windows_bridge_rx = Some(receiver);
+        self.sync_rescan_pending = false;
+        self.sync_new_plugins = None;
         self.windows_bridge_log = "Sincronizando puentes de plugins…".to_string();
+        std::thread::spawn(move || {
+            let _ = sender.send(windows_bridge::sync(&prefix));
+        });
+    }
+
+    /// Runs `yabridgectl sync` and then rescans, reporting how many new plugins
+    /// appeared.  This is the "Ya descargué el contenido" flow after a content
+    /// manager downloaded sample libraries.
+    fn start_windows_bridge_sync_and_scan(&mut self) {
+        if self.windows_bridge_busy
+            || self.installer_busy
+            || self.fonts_busy
+            || self.launching_app.is_some()
+        {
+            return;
+        }
+        let prefix = self
+            .settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix);
+        let (sender, receiver) = mpsc::channel();
+        self.windows_bridge_busy = true;
+        self.windows_bridge_rx = Some(receiver);
+        self.sync_rescan_pending = true;
+        self.sync_plugins_before = self.plugins.len();
+        self.sync_new_plugins = None;
+        self.windows_bridge_log = "Sincronizando puentes y escaneando plugins nuevos…".to_string();
         std::thread::spawn(move || {
             let _ = sender.send(windows_bridge::sync(&prefix));
         });
@@ -6862,15 +7510,35 @@ impl KlyntoneApp {
             return;
         }
         self.poll_windows_bridge();
-        if self.windows_bridge_busy {
+        self.poll_installer();
+        self.poll_fonts_install();
+        self.poll_app_launch();
+        if self.windows_bridge_busy
+            || self.installer_busy
+            || self.fonts_busy
+            || self.launching_app.is_some()
+        {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
         let mut open = self.show_windows_bridge;
         let common_dirs = windows_bridge::common_windows_plugin_dirs();
+        let installed_apps = self.installed_windows_apps.clone();
+        let bridge_prefix = self
+            .settings
+            .windows_wine_prefix
+            .clone()
+            .unwrap_or_else(windows_bridge::default_wine_prefix);
+        let plugin_names: Vec<String> = self
+            .plugins
+            .iter()
+            .map(|plugin| plugin.name.clone())
+            .collect();
+        let missing_content =
+            windows_bridge::missing_content_warning(&plugin_names, &bridge_prefix);
         egui::Window::new("Puente Windows VST (yabridge)")
             .open(&mut open)
-            .default_size(egui::vec2(820.0, 600.0))
-            .min_size(egui::vec2(560.0, 400.0))
+            .default_size(egui::vec2(900.0, 760.0))
+            .min_size(egui::vec2(600.0, 440.0))
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new(
@@ -6917,7 +7585,7 @@ impl KlyntoneApp {
                     {
                         self.settings.windows_wine_prefix = Some(directory.clone());
                         self.settings.save();
-                        self.windows_bridge_status = windows_bridge::detect(&directory);
+                        self.refresh_windows_bridge();
                         self.set_status("Prefijo Wine guardado; reiniciá Klyntone para aplicarlo");
                     }
                 });
@@ -6954,6 +7622,294 @@ impl KlyntoneApp {
                         self.rescan_plugins();
                     }
                 });
+                ui.separator();
+                ui.heading("Fuentes de Windows");
+                ui.horizontal_wrapped(|ui| {
+                    if self.windows_fonts_count > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "Fuentes instaladas: {} archivo(s) en el prefijo",
+                                self.windows_fonts_count
+                            ))
+                            .small()
+                            .color(Color32::from_rgb(120, 200, 150)),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("Fuentes de Windows faltantes")
+                                .small()
+                                .color(Color32::from_rgb(220, 120, 90)),
+                        );
+                    }
+                    let can_install_fonts = !self.fonts_busy
+                        && !self.windows_bridge_busy
+                        && !self.installer_busy;
+                    if ui
+                        .add_enabled(
+                            can_install_fonts,
+                            egui::Button::new("Instalar fuentes (corefonts)"),
+                        )
+                        .clicked()
+                    {
+                        self.start_windows_fonts_install();
+                    }
+                    if self.fonts_busy {
+                        ui.spinner();
+                        ui.label(RichText::new("Instalando con winetricks…").small());
+                    }
+                });
+                ui.label(
+                    RichText::new(
+                        "Si el texto de un instalador o de una app de Windows se ve incompleto (letras faltantes o cuadros), casi siempre son las fuentes: instalalas acá.",
+                    )
+                    .small()
+                    .color(Color32::from_rgb(210, 180, 120)),
+                );
+                ui.label(
+                    RichText::new(
+                        "Después de instalar, cerrá y volvé a abrir la app del plugin (por ej. Spitfire) para que use las fuentes nuevas.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                if let Some(result) = &self.fonts_result {
+                    let (text, color) = match result {
+                        Ok(output) => (
+                            output.lines().next().unwrap_or("Fuentes instaladas"),
+                            Color32::from_rgb(120, 200, 150),
+                        ),
+                        Err(error) => (
+                            error
+                                .lines()
+                                .next()
+                                .unwrap_or("No se pudieron instalar las fuentes"),
+                            Color32::from_rgb(220, 120, 90),
+                        ),
+                    };
+                    ui.label(RichText::new(text).small().color(color));
+                }
+                ui.separator();
+                ui.heading("Instalar instalador de Windows");
+                ui.label(
+                    RichText::new(
+                        "Elegí el instalador .exe o .msi que descargaste (Spitfire Audio, Kontakt, LABS…). Klyntone lo ejecuta con Wine en el prefijo de arriba, agrega las carpetas VST3 nuevas, sincroniza yabridge y vuelve a escanear los plugins.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.label(
+                    RichText::new(
+                        "Aviso: la mayoría de estas librerías instalan además un gestor propietario (Spitfire Audio App, Native Access) que descarga el contenido con una cuenta. Klyntone solo ejecuta el instalador y puentea los VST3 resultantes.",
+                    )
+                    .small()
+                    .color(Color32::from_rgb(210, 180, 120)),
+                );
+                let selected_installer = self.settings.last_windows_installer.clone();
+                ui.horizontal(|ui| {
+                    if ui.button("Elegir instalador (.exe/.msi)…").clicked()
+                        && let Some(file) = rfd::FileDialog::new()
+                            .add_filter("Instaladores de Windows", &["exe", "msi", "bat", "cmd"])
+                            .pick_file()
+                    {
+                        self.settings.last_windows_installer = Some(file);
+                        self.settings.save();
+                        self.installer_outcome = None;
+                        self.installer_new_plugins = None;
+                    }
+                    match &selected_installer {
+                        Some(installer) => {
+                            ui.label(
+                                installer
+                                    .file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("instalador"),
+                            );
+                        }
+                        None => {
+                            ui.label(
+                                RichText::new("Ningún instalador elegido")
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            );
+                        }
+                    }
+                });
+                if let Some(hint) = selected_installer
+                    .as_deref()
+                    .and_then(windows_bridge::content_manager_hint)
+                {
+                    ui.label(
+                        RichText::new(hint)
+                            .small()
+                            .color(Color32::from_rgb(210, 180, 120)),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    let prefix = self
+                        .settings
+                        .windows_wine_prefix
+                        .clone()
+                        .unwrap_or_else(windows_bridge::default_wine_prefix);
+                    ui.label(
+                        RichText::new(format!("Se instalará en: {}", prefix.display()))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                    let can_install = selected_installer.is_some()
+                        && !self.installer_busy
+                        && !self.windows_bridge_busy;
+                    if ui
+                        .add_enabled(can_install, egui::Button::new("Instalar con Wine"))
+                        .clicked()
+                        && let Some(installer) = selected_installer.clone()
+                    {
+                        self.start_windows_installer(installer);
+                    }
+                    if self.installer_busy && ui.button("Cancelar instalación").clicked() {
+                        self.cancel_windows_installer();
+                    }
+                });
+                if self.installer_busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(
+                                self.installer_stage
+                                    .map(windows_bridge::InstallerStage::label)
+                                    .unwrap_or("Ejecutando instalador…"),
+                            )
+                            .small(),
+                        );
+                    });
+                }
+                if let Some(outcome) = &self.installer_outcome {
+                    ui.label(
+                        RichText::new(format!(
+                            "Instalador terminado (código {}).",
+                            outcome.exit_code
+                        ))
+                        .small()
+                        .color(Color32::from_rgb(120, 200, 150)),
+                    );
+                    match &outcome.bridge_sync {
+                        windows_bridge::BridgeSync::Failed(error) => {
+                            ui.label(
+                                RichText::new(format!(
+                                    "El instalador terminó, pero yabridgectl sync falló: {error}"
+                                ))
+                                .small()
+                                .color(Color32::from_rgb(220, 120, 90)),
+                            );
+                        }
+                        windows_bridge::BridgeSync::NotInstalled => {
+                            ui.label(
+                                RichText::new(
+                                    "El instalador terminó, pero yabridgectl no está instalado: no se crearon puentes.",
+                                )
+                                .small()
+                                .color(Color32::from_rgb(220, 120, 90)),
+                            );
+                        }
+                        windows_bridge::BridgeSync::Synced(_) => {}
+                    }
+                }
+                if let Some(count) = self.installer_new_plugins {
+                    let message = if count == 0 {
+                        "No aparecieron plugins nuevos. Revisá que el VST3 se haya instalado y volvé a sincronizar.".to_string()
+                    } else {
+                        format!("{count} plugin(s) nuevo(s) detectado(s) después de sincronizar.")
+                    };
+                    ui.label(
+                        RichText::new(message)
+                            .small()
+                            .color(Color32::from_rgb(120, 200, 150)),
+                    );
+                }
+                ui.separator();
+                ui.heading("Aplicaciones de Windows instaladas");
+                if installed_apps.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "No se encontraron aplicaciones instaladas en el prefijo Wine.",
+                        )
+                        .small()
+                        .color(theme::TEXT_DIM),
+                    );
+                } else {
+                    for app in &installed_apps {
+                        ui.horizontal(|ui| {
+                            ui.label(app.name.as_str());
+                            let running = self.running_apps.iter().any(|path| path == &app.path);
+                            let launching =
+                                self.launching_app.as_deref() == Some(app.path.as_path());
+                            if running {
+                                ui.label(
+                                    RichText::new("Ejecutando…")
+                                        .small()
+                                        .color(Color32::from_rgb(120, 200, 150)),
+                                );
+                            } else if launching {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new("Iniciando…")
+                                        .small()
+                                        .color(theme::ACCENT_WARM),
+                                );
+                            } else if ui.button("Abrir").clicked() {
+                                self.start_windows_app(app.path.clone());
+                            }
+                        });
+                        ui.label(
+                            RichText::new(app.path.display().to_string())
+                                .small()
+                                .color(theme::TEXT_DIM),
+                        );
+                    }
+                }
+                ui.label(
+                    RichText::new(
+                        "Algunas librerías (Spitfire BBC SO, LABS, Kontakt) instalan una aplicación gestora: abrila, iniciá sesión y descargá el contenido; después volvé y pulsá Sincronizar y escanear.",
+                    )
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                if let Some(warning) = &missing_content {
+                    ui.label(
+                        RichText::new(warning)
+                            .small()
+                            .color(Color32::from_rgb(210, 180, 120)),
+                    );
+                }
+                ui.horizontal(|ui| {
+                    let can_sync = !self.windows_bridge_busy
+                        && !self.installer_busy
+                        && !self.fonts_busy
+                        && self.launching_app.is_none();
+                    if ui
+                        .add_enabled(
+                            can_sync,
+                            egui::Button::new(
+                                "Ya descargué el contenido: sincronizar y escanear",
+                            ),
+                        )
+                        .clicked()
+                    {
+                        self.start_windows_bridge_sync_and_scan();
+                    }
+                });
+                if let Some(count) = self.sync_new_plugins {
+                    let message = if count == 0 {
+                        "No aparecieron plugins nuevos. Verificá que la descarga haya terminado y volvé a intentarlo."
+                            .to_string()
+                    } else {
+                        format!("{count} plugin(s) nuevo(s) detectado(s) después de sincronizar.")
+                    };
+                    ui.label(
+                        RichText::new(message)
+                            .small()
+                            .color(Color32::from_rgb(120, 200, 150)),
+                    );
+                }
                 if self.windows_bridge_busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -7016,6 +7972,10 @@ impl KlyntoneApp {
     fn show_catalog_window(&mut self, ctx: &egui::Context) {
         if !self.show_catalog_window {
             return;
+        }
+        if !self.catalog_sampler_checked {
+            self.catalog_sfizz_present = catalog::sfizz_detected();
+            self.catalog_sampler_checked = true;
         }
         let mut open = self.show_catalog_window;
         egui::Window::new("Catálogo de plugins open source")
@@ -8953,6 +9913,7 @@ impl eframe::App for KlyntoneApp {
         self.show_timeline(ui);
 
         self.show_settings_window(&ctx);
+        self.show_setup_check_window(&ctx);
         self.show_catalog_window(&ctx);
         self.show_plugin_picker_window(&ctx);
         self.show_missing_uhe_data_window(&ctx);

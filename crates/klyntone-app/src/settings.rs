@@ -47,6 +47,10 @@ pub struct Settings {
     pub midi_quantize: f64,
     /// Wine prefix used by yabridge for Windows VSTs.
     pub windows_wine_prefix: Option<PathBuf>,
+    /// User chose "No volver a mostrar" in the initial dependency wizard.
+    pub setup_dismissed: bool,
+    /// Last Windows installer (.exe/.msi/.bat) selected for Wine.
+    pub last_windows_installer: Option<PathBuf>,
     pub timeline_zoom: f32,
     pub last_project: Option<PathBuf>,
     pub test_tone: bool,
@@ -76,6 +80,8 @@ impl Default for Settings {
             midi_input_port: None,
             midi_quantize: 0.25,
             windows_wine_prefix: None,
+            setup_dismissed: false,
+            last_windows_installer: None,
             timeline_zoom: 80.0,
             last_project: None,
             test_tone: false,
