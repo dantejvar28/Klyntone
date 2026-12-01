@@ -7548,7 +7548,9 @@ impl KlyntoneApp {
                     .color(theme::TEXT_DIM),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    if self.windows_bridge_status.yabridgectl.is_some() {
+                    if self.windows_bridge_status.runtime.is_some()
+                        || self.windows_bridge_status.yabridgectl.is_some()
+                    {
                         ui.label(
                             RichText::new(format!(
                                 "yabridge {}",

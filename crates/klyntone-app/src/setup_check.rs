@@ -95,10 +95,20 @@ const SPECS: &[DepSpec] = &[
         kind: DepKind::Pacman("winetricks"),
     },
     DepSpec {
-        id: "yabridgectl",
+        id: "yabridge",
         name: "yabridge",
         description: "Puente para cargar plugins VST de Windows en Linux.",
         kind: DepKind::Pacman("yabridge"),
+    },
+    // `yabridgectl` is a separate package in current Arch (an optional
+    // dependency of `yabridge`) and is only the management CLI, not the
+    // bridge itself.  Checking it as a proxy for yabridge reports a false
+    // "Falta" when the bridge libraries are installed.
+    DepSpec {
+        id: "yabridgectl",
+        name: "yabridgectl",
+        description: "Utilidad para configurar y sincronizar los puentes de yabridge.",
+        kind: DepKind::Pacman("yabridgectl"),
     },
     DepSpec {
         id: "ffmpeg",
@@ -150,6 +160,15 @@ fn probe(id: &str, find: &dyn Fn(&str) -> Option<PathBuf>, fonts_dir: &Path) -> 
     match id {
         "wine" => token_status(find, "wine"),
         "winetricks" => token_status(find, "winetricks"),
+        "yabridge" => any_token_status(
+            find,
+            &[
+                "yabridge-host.exe.so",
+                "libyabridge-vst3.so",
+                "libyabridge-vst2.so",
+                "libyabridge-clap.so",
+            ],
+        ),
         "yabridgectl" => token_status(find, "yabridgectl"),
         // FFmpeg and Rubber Band are also usable as libraries (for example
         // through `ffmpeg-next` or a distro-provided runtime).
@@ -491,10 +510,29 @@ mod tests {
         assert_eq!(status_of(&dependencies, "wine"), DepStatus::Installed);
         assert_eq!(status_of(&dependencies, "ffmpeg"), DepStatus::Installed);
         assert_eq!(status_of(&dependencies, "winetricks"), DepStatus::Missing);
+        assert_eq!(status_of(&dependencies, "yabridge"), DepStatus::Missing);
         assert_eq!(status_of(&dependencies, "yabridgectl"), DepStatus::Missing);
         assert_eq!(status_of(&dependencies, "rubberband"), DepStatus::Missing);
         assert_eq!(status_of(&dependencies, "lilv"), DepStatus::Missing);
         assert_eq!(status_of(&dependencies, "corefonts"), DepStatus::Missing);
+
+        let _ = std::fs::remove_dir_all(&fonts);
+    }
+
+    #[test]
+    fn installed_yabridge_runtime_is_detected_without_yabridgectl() {
+        // Current Arch ships the bridge libraries in `yabridge` and the
+        // management CLI in a separate `yabridgectl` package.
+        let fonts = temp_dir("fonts-yabridge-runtime");
+        let finder = |name: &str| match name {
+            "yabridge-host.exe.so" => Some(PathBuf::from("/usr/bin/yabridge-host.exe.so")),
+            _ => None,
+        };
+
+        let dependencies = detect_with(&finder, &fonts);
+
+        assert_eq!(status_of(&dependencies, "yabridge"), DepStatus::Installed);
+        assert_eq!(status_of(&dependencies, "yabridgectl"), DepStatus::Missing);
 
         let _ = std::fs::remove_dir_all(&fonts);
     }
@@ -558,11 +596,7 @@ mod tests {
                 DepKind::Pacman("winetricks"),
                 DepStatus::Installed,
             ),
-            dependency(
-                "yabridgectl",
-                DepKind::Pacman("yabridge"),
-                DepStatus::Missing,
-            ),
+            dependency("yabridge", DepKind::Pacman("yabridge"), DepStatus::Missing),
             dependency("ffmpeg", DepKind::Pacman("ffmpeg"), DepStatus::Installed),
             dependency("lilv", DepKind::Pacman("lilv"), DepStatus::Unknown),
             dependency("lilv-dup", DepKind::Pacman("yabridge"), DepStatus::Missing),
@@ -586,6 +620,32 @@ mod tests {
             plan[1].kind,
             InstallStepKind::Winetricks {
                 verb: WINETRICKS_FONTS_VERB
+            }
+        );
+    }
+
+    #[test]
+    fn plan_installs_yabridgectl_when_only_the_cli_is_missing() {
+        let dependencies = vec![
+            dependency(
+                "yabridge",
+                DepKind::Pacman("yabridge"),
+                DepStatus::Installed,
+            ),
+            dependency(
+                "yabridgectl",
+                DepKind::Pacman("yabridgectl"),
+                DepStatus::Missing,
+            ),
+        ];
+
+        let plan = build_install_plan(&dependencies);
+
+        assert_eq!(plan.len(), 1);
+        assert_eq!(
+            plan[0].kind,
+            InstallStepKind::Pacman {
+                packages: vec!["yabridgectl"]
             }
         );
     }

@@ -99,7 +99,10 @@ impl AppLaunchOutcome {
 
 #[derive(Debug, Clone, Default)]
 pub struct BridgeStatus {
+    /// Management CLI (`yabridgectl`), a separate package on current Arch.
     pub yabridgectl: Option<PathBuf>,
+    /// Bridge host installed by the `yabridge` package, even without the CLI.
+    pub runtime: Option<PathBuf>,
     pub version: Option<String>,
     pub wine: Option<String>,
     pub wine_prefix: PathBuf,
@@ -117,6 +120,7 @@ pub fn default_wine_prefix() -> PathBuf {
 
 pub fn detect(wine_prefix: &Path) -> BridgeStatus {
     let yabridgectl = find_in_path("yabridgectl");
+    let runtime = find_in_path("yabridge-host.exe.so");
     let version = yabridgectl
         .as_ref()
         .and_then(|path| command_output(path, &["--version"]))
@@ -140,6 +144,7 @@ pub fn detect(wine_prefix: &Path) -> BridgeStatus {
         .unwrap_or_else(|| PathBuf::from("."));
     BridgeStatus {
         yabridgectl,
+        runtime,
         version,
         wine,
         wine_prefix: wine_prefix.to_path_buf(),
@@ -968,7 +973,7 @@ pub fn install_bridge() -> Result<String, String> {
     };
     let output = Command::new(pkexec)
         .arg(pacman)
-        .args(["-S", "--needed", "yabridge", "wine"])
+        .args(["-S", "--needed", "yabridge", "yabridgectl", "wine"])
         .output()
         .map_err(|error| format!("No se pudo ejecutar pkexec: {error}"))?;
     let text = command_text(&output);
