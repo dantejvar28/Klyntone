@@ -7,7 +7,12 @@ use egui::{
 use klyntone_core::{ClipId, TrackId};
 use klyntone_dsp::{Compressor, EqBand, Gate, NoiseReducer, ParametricEq, process};
 
-use crate::theme::{ACCENT, ACCENT_WARM, BG_DARKEST, GRID, TEXT, TEXT_DIM};
+use crate::theme::{font_data, palette};
+
+/// Applies an alpha to a palette token without introducing a new hue.
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
 
 #[derive(Debug, Default)]
 pub struct SampleEditor {
@@ -758,7 +763,7 @@ impl SampleEditor {
                 ui.label(
                     RichText::new("Perfil: primeros 0.5 s de la selección")
                         .small()
-                        .color(TEXT_DIM),
+                        .color(palette::N7),
                 );
             });
         }
@@ -807,11 +812,11 @@ impl SampleEditor {
         let (response, painter) =
             ui.allocate_painter(vec2(ui.available_width(), height), Sense::click_and_drag());
         let rect = response.rect;
-        painter.rect_filled(rect, CornerRadius::same(4), BG_DARKEST);
+        painter.rect_filled(rect, CornerRadius::same(4), palette::N0);
         painter.rect_stroke(
             rect,
             CornerRadius::same(4),
-            Stroke::new(1.0, GRID),
+            Stroke::new(1.0, palette::N5),
             StrokeKind::Inside,
         );
 
@@ -823,7 +828,7 @@ impl SampleEditor {
                 Align2::CENTER_CENTER,
                 "Sin muestras",
                 FontId::proportional(14.0),
-                TEXT_DIM,
+                palette::N7,
             );
             return;
         }
@@ -866,7 +871,7 @@ impl SampleEditor {
             painter.rect_filled(
                 Rect::from_min_max(pos2(x0, rect.top()), pos2(x1.max(x0 + 1.0), rect.bottom())),
                 CornerRadius::ZERO,
-                ACCENT.gamma_multiply(0.18),
+                with_alpha(palette::A800, 153),
             );
         }
 
@@ -893,20 +898,15 @@ impl SampleEditor {
             if min.is_finite() && max.is_finite() {
                 let y0 = center - max.clamp(-1.0, 1.0) * half;
                 let y1 = center - min.clamp(-1.0, 1.0) * half;
-                let color = if self.selection.is_some_and(|(s, e)| f0 >= s && f0 < e) {
-                    ACCENT_WARM
-                } else {
-                    Color32::from_rgb(110, 190, 220)
-                };
                 painter.line_segment(
                     [pos2(x, y0), pos2(x, y1.max(y0 + 1.0))],
-                    Stroke::new(1.0, color),
+                    Stroke::new(1.0, with_alpha(palette::A500, 178)),
                 );
             }
         }
         painter.line_segment(
             [pos2(rect.left(), center), pos2(rect.right(), center)],
-            Stroke::new(1.0, GRID),
+            Stroke::new(1.0, palette::N5),
         );
 
         // Selection interactions.
@@ -950,15 +950,15 @@ impl SampleEditor {
             pos2(rect.left() + 8.0, rect.bottom() - 6.0),
             Align2::LEFT_BOTTOM,
             info,
-            FontId::monospace(10.0),
-            TEXT_DIM,
+            font_data(10.0),
+            palette::N7,
         );
         painter.text(
             pos2(rect.right() - 8.0, rect.top() + 6.0),
             Align2::RIGHT_TOP,
             format!("zoom {:.2}×", self.pixels_per_frame),
-            FontId::monospace(10.0),
-            TEXT_DIM,
+            font_data(10.0),
+            palette::N7,
         );
 
         ui.add_space(4.0);
@@ -972,20 +972,25 @@ impl SampleEditor {
             ui.label(
                 RichText::new("Los cambios se aplican a una nueva versión del audio")
                     .small()
-                    .color(TEXT_DIM),
+                    .color(palette::N7),
             );
         });
     }
 
     fn show_status(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&self.status).small().color(TEXT).monospace());
+            ui.label(
+                RichText::new(&self.status)
+                    .small()
+                    .color(palette::N9)
+                    .monospace(),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some((start, end)) = self.selection {
                     ui.label(
                         RichText::new(format!("selección: {}..{}", start, end))
                             .small()
-                            .color(TEXT_DIM),
+                            .color(palette::N7),
                     );
                 }
             });

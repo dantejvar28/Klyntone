@@ -153,11 +153,18 @@ fn main() -> eframe::Result<()> {
         }
     }
 
+    let app_icon = eframe::icon_data::from_png_bytes(include_bytes!(
+        "../../../packaging/icons/hicolor/256x256/apps/klyntone.png"
+    ))
+    .expect("embedded app icon must be a valid PNG");
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Klyntone")
+            .with_app_id("klyntone")
             .with_inner_size(egui::vec2(1440.0, 900.0))
-            .with_min_inner_size(egui::vec2(960.0, 600.0)),
+            .with_min_inner_size(egui::vec2(960.0, 600.0))
+            .with_icon(app_icon),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

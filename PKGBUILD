@@ -57,6 +57,10 @@ package() {
     "$pkgdir/usr/share/applications/klyntone.desktop"
   install -Dm644 packaging/klyntone.svg \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/klyntone.svg"
+  for size in 16 22 24 32 48 64 96 128 256 512; do
+    install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/klyntone.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/klyntone.png"
+  done
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 THIRD_PARTY_LICENSES.md \
     "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES.md"

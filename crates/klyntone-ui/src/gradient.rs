@@ -4,10 +4,15 @@ use egui::{
 };
 
 use crate::icons::paint_icon;
-use crate::theme;
+use crate::theme::{font_data, palette};
 
 const MIN_GAIN_DB: f32 = -60.0;
 const MAX_GAIN_DB: f32 = 6.0;
+
+/// Alpha helper for shadows and translucent overlays.
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
 
 /// Vertical linear gradient between two colours.
 pub fn paint_vertical_gradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
@@ -187,7 +192,7 @@ pub fn master_volume(
 
     // Tiny peak meter above the pill.
     let meter = Rect::from_min_size(pos2(pill.left(), rect.top() + 4.0), vec2(pill.width(), 2.0));
-    painter.rect_filled(meter, CornerRadius::same(1), Color32::from_rgb(41, 58, 70));
+    painter.rect_filled(meter, CornerRadius::same(1), palette::N4);
     let peak = peaks.0.max(peaks.1).max(1e-6);
     let peak_db = 20.0 * peak.log10();
     let peak_amount = ((peak_db + 54.0) / 60.0).clamp(0.0, 1.0);
@@ -197,18 +202,18 @@ pub fn master_volume(
             &painter,
             filled,
             &[
-                (0.0, Color32::from_rgb(74, 196, 156)),
-                (0.7, Color32::from_rgb(224, 190, 90)),
-                (1.0, Color32::from_rgb(230, 100, 92)),
+                (0.0, palette::SUCCESS),
+                (0.7, palette::WARNING),
+                (1.0, palette::DANGER),
             ],
         );
     }
 
     // Speaker glyph.
-    paint_icon(&painter, speaker, icon_rect, theme::TEXT);
+    paint_icon(&painter, speaker, icon_rect, palette::N9);
 
     // Dark pill base and gradient fill.
-    painter.rect_filled(pill, CornerRadius::same(6), theme::BG_DARKEST);
+    painter.rect_filled(pill, CornerRadius::same(6), palette::N0);
     if amount > 0.001 {
         let fill = Rect::from_min_size(pill.min, vec2(pill.width() * amount, pill.height()));
         let clipped = painter.with_clip_rect(fill.intersect(pill));
@@ -216,17 +221,17 @@ pub fn master_volume(
             &clipped,
             pill,
             &[
-                (0.0, Color32::from_rgb(35, 78, 116)),
-                (0.42, Color32::from_rgb(48, 124, 160)),
-                (0.78, Color32::from_rgb(73, 188, 211)),
-                (1.0, Color32::from_rgb(118, 224, 235)),
+                (0.0, palette::A700),
+                (0.42, palette::A600),
+                (0.78, palette::A500),
+                (1.0, palette::A400),
             ],
         );
     }
     painter.rect_stroke(
         pill,
         CornerRadius::same(6),
-        Stroke::new(1.0, Color32::from_rgb(54, 82, 99)),
+        Stroke::new(1.0, palette::N5),
         egui::StrokeKind::Inside,
     );
 
@@ -235,20 +240,16 @@ pub fn master_volume(
     painter.circle_filled(
         pos2(handle_x, pill.center().y),
         4.5,
-        Color32::from_black_alpha(90),
+        with_alpha(palette::N0, 90),
     );
-    painter.circle_filled(
-        pos2(handle_x, pill.center().y),
-        3.7,
-        Color32::from_rgb(234, 250, 255),
-    );
+    painter.circle_filled(pos2(handle_x, pill.center().y), 3.7, palette::N9);
 
     painter.text(
         value_rect.center(),
         egui::Align2::CENTER_CENTER,
         format!("{gain:+.1} dB"),
-        egui::FontId::monospace(10.0),
-        Color32::from_rgb(164, 213, 226),
+        font_data(10.0),
+        palette::A300,
     );
 
     response = response.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);

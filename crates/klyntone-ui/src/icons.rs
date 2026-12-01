@@ -3,131 +3,120 @@ use egui::{
     TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 
-use crate::theme::{ACCENT, BG_PANEL, GRID_FAINT, TEXT_DIM};
+use crate::theme::{ACCENT, BG_HOVER, BG_PANEL, GRID_FAINT, TEXT_DIM};
 
-/// Embedded vector icons, exported from `assets/icons/*.svg` with Inkscape.
-pub struct IconSet {
-    pub logo: TextureHandle,
-    pub volume: TextureHandle,
-    pub play: TextureHandle,
-    pub pause: TextureHandle,
-    pub stop: TextureHandle,
-    pub record: TextureHandle,
-    pub skip_start: TextureHandle,
-    pub close: TextureHandle,
-    pub mute: TextureHandle,
-    pub solo: TextureHandle,
-    pub arm: TextureHandle,
-    pub pan_center: TextureHandle,
-    pub pan_left: TextureHandle,
-    pub pan_right: TextureHandle,
-    pub zoom_out: TextureHandle,
-    pub zoom_in: TextureHandle,
-    pub snap: TextureHandle,
-    pub gain: TextureHandle,
-    pub plus: TextureHandle,
+// The app draws icons at 15–16 logical px, so the embedded PNGs are the 32 px
+// export (2× of the redrawn 16 px master): sharp at 1× and on HiDPI.
+// Masters live in `assets/icons/src/{24,16}` and PNGs in
+// `assets/icons/png/{16,20,24,32}`; regenerate with
+// `packaging/generate-ui-icons.sh`.
+
+/// Embedded vector icons, generated from `assets/icons/src/*` with Inkscape.
+/// Style: 1.5 px stroke on a 24 px grid, 20 × 20 optical area, round caps and
+/// joins, no fills except the record dot. The 16 px versions are redrawn with
+/// a 1.25 px stroke and a 14 × 14 area, not scaled.
+macro_rules! icon_set {
+    ($($field:ident => $file:literal,)*) => {
+        pub struct IconSet {
+            /// Brand wordmark. Not part of the regenerated UI icon set.
+            pub logo: TextureHandle,
+            $(
+                #[doc = concat!("`assets/icons/src/24/", $file, ".svg`")]
+                pub $field: TextureHandle,
+            )*
+        }
+
+        impl IconSet {
+            pub fn load(ctx: &Context) -> Self {
+                Self {
+                    logo: load(
+                        ctx,
+                        "logo",
+                        include_bytes!("../../../assets/icons/png/logo.png"),
+                    ),
+                    $(
+                        $field: load(
+                            ctx,
+                            $file,
+                            include_bytes!(concat!(
+                                "../../../assets/icons/png/32/", $file, ".png"
+                            )),
+                        ),
+                    )*
+                }
+            }
+        }
+    };
 }
 
-impl IconSet {
-    pub fn load(ctx: &Context) -> Self {
-        Self {
-            logo: load(
-                ctx,
-                "logo",
-                include_bytes!("../../../assets/icons/png/logo.png"),
-            ),
-            volume: load(
-                ctx,
-                "volume",
-                include_bytes!("../../../assets/icons/png/volume.png"),
-            ),
-            play: load(
-                ctx,
-                "play",
-                include_bytes!("../../../assets/icons/png/play.png"),
-            ),
-            pause: load(
-                ctx,
-                "pause",
-                include_bytes!("../../../assets/icons/png/pause.png"),
-            ),
-            stop: load(
-                ctx,
-                "stop",
-                include_bytes!("../../../assets/icons/png/stop.png"),
-            ),
-            record: load(
-                ctx,
-                "record",
-                include_bytes!("../../../assets/icons/png/record.png"),
-            ),
-            skip_start: load(
-                ctx,
-                "skip-start",
-                include_bytes!("../../../assets/icons/png/skip-start.png"),
-            ),
-            close: load(
-                ctx,
-                "close",
-                include_bytes!("../../../assets/icons/png/close.png"),
-            ),
-            mute: load(
-                ctx,
-                "mute",
-                include_bytes!("../../../assets/icons/png/mute.png"),
-            ),
-            solo: load(
-                ctx,
-                "solo",
-                include_bytes!("../../../assets/icons/png/solo.png"),
-            ),
-            arm: load(
-                ctx,
-                "arm",
-                include_bytes!("../../../assets/icons/png/arm.png"),
-            ),
-            pan_center: load(
-                ctx,
-                "pan-center",
-                include_bytes!("../../../assets/icons/png/pan-center.png"),
-            ),
-            pan_left: load(
-                ctx,
-                "pan-left",
-                include_bytes!("../../../assets/icons/png/pan-left.png"),
-            ),
-            pan_right: load(
-                ctx,
-                "pan-right",
-                include_bytes!("../../../assets/icons/png/pan-right.png"),
-            ),
-            zoom_out: load(
-                ctx,
-                "zoom-out",
-                include_bytes!("../../../assets/icons/png/zoom-out.png"),
-            ),
-            zoom_in: load(
-                ctx,
-                "zoom-in",
-                include_bytes!("../../../assets/icons/png/zoom-in.png"),
-            ),
-            snap: load(
-                ctx,
-                "snap",
-                include_bytes!("../../../assets/icons/png/snap.png"),
-            ),
-            gain: load(
-                ctx,
-                "gain",
-                include_bytes!("../../../assets/icons/png/gain.png"),
-            ),
-            plus: load(
-                ctx,
-                "plus",
-                include_bytes!("../../../assets/icons/png/plus.png"),
-            ),
-        }
-    }
+icon_set! {
+    // ------------------------------------------------------------ transport
+    volume => "volume",
+    play => "play",
+    pause => "pause",
+    stop => "stop",
+    record => "record",
+    skip_start => "skip-start",
+    close => "close",
+    // ------------------------------------------------------- channel strip
+    mute => "mute",
+    solo => "solo",
+    arm => "arm",
+    pan_center => "pan-center",
+    pan_left => "pan-left",
+    pan_right => "pan-right",
+    zoom_out => "zoom-out",
+    zoom_in => "zoom-in",
+    snap => "snap",
+    gain => "gain",
+    plus => "plus",
+    minus => "minus",
+    // ---------------------------------------------------------------- files
+    save => "save",
+    save_as => "save-as",
+    file_plus => "file-plus",
+    folder_open => "folder-open",
+    history_restore => "history-restore",
+    audio_import => "audio-import",
+    film_import => "film-import",
+    audio_export => "audio-export",
+    film_export => "film-export",
+    log_out => "log-out",
+    // ----------------------------------------------------------------- edit
+    undo => "undo",
+    redo => "redo",
+    scissors => "scissors",
+    trash => "trash",
+    // --------------------------------------------------------------- tracks
+    track_add_audio => "track-add-audio",
+    track_add_instrument => "track-add-instrument",
+    track_add_video => "track-add-video",
+    track_add_bus => "track-add-bus",
+    midi_clip => "midi-clip",
+    waveform_edit => "waveform-edit",
+    piano => "piano",
+    // ----------------------------------------------------------------- view
+    fit_width => "fit-width",
+    keyboard => "keyboard",
+    settings => "settings",
+    shield_check => "shield-check",
+    puzzle => "puzzle",
+    plug_bridge => "plug-bridge",
+    info => "info",
+    waveform_down => "waveform-down",
+    chevron_up => "chevron-up",
+    chevron_down => "chevron-down",
+    rotate_ccw => "rotate-ccw",
+    curve => "curve",
+    // -------------------------------------------------------------- presets
+    preset_save => "preset-save",
+    preset_load => "preset-load",
+    // ----------------------------------------------------------------- misc
+    download => "download",
+    folder => "folder",
+    external_link => "external-link",
+    copy => "copy",
+    refresh => "refresh",
 }
 
 fn load(ctx: &Context, name: &str, bytes: &[u8]) -> TextureHandle {
@@ -237,10 +226,7 @@ fn icon_button_impl(
     } else if pressed {
         (ACCENT.gamma_multiply(0.42), Stroke::new(1.5, ACCENT))
     } else if hovered {
-        (
-            Color32::from_rgb(53, 62, 75),
-            Stroke::new(1.2, ACCENT.gamma_multiply(0.55)),
-        )
+        (BG_HOVER, Stroke::new(1.2, ACCENT.gamma_multiply(0.55)))
     } else if framed {
         (BG_PANEL, Stroke::new(1.0, GRID_FAINT))
     } else {

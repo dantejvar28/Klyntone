@@ -1,7 +1,7 @@
-use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{ACCENT, TEXT, TEXT_DIM};
+use crate::theme::{font_data, font_ui, font_ui_semibold, palette, radius};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -89,7 +89,8 @@ impl VideoMonitor {
         }
         let (response, painter) = ui.allocate_painter(available, Sense::hover());
         let rect = response.rect;
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::BLACK);
+        // §7.11: the well is `n0` with an 8px radius; no colored frames.
+        painter.rect_filled(rect, CornerRadius::same(radius::PANEL), palette::N0);
 
         let content = rect.shrink(2.0);
         if let Some(texture) = texture {
@@ -103,34 +104,32 @@ impl VideoMonitor {
                 texture.id(),
                 image_rect,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-            painter.rect_stroke(
-                image_rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, Color32::from_white_alpha(30)),
-                egui::StrokeKind::Inside,
+                palette::N9,
             );
         } else if !self.blank {
             self.paint_test_pattern(&painter, content);
         }
 
-        // Overlay timecode.
-        let bar = Rect::from_min_max(
-            pos2(rect.left() + 8.0, rect.bottom() - 26.0),
-            pos2(rect.left() + 150.0, rect.bottom() - 8.0),
+        // §7.11: timecode in a 12px mono chip on `n1`, bottom-left corner.
+        let chip = Rect::from_min_size(
+            pos2(rect.left() + 8.0, rect.bottom() - 30.0),
+            vec2(128.0, 22.0),
         );
-        painter.rect_filled(bar, CornerRadius::same(4), Color32::from_black_alpha(150));
+        painter.rect_filled(chip, CornerRadius::same(radius::CONTROL), palette::N1);
         painter.text(
-            bar.center(),
-            Align2::CENTER_CENTER,
+            pos2(chip.left() + 8.0, chip.center().y),
+            Align2::LEFT_CENTER,
             timecode,
-            FontId::monospace(13.0),
-            TEXT,
+            font_data(12.0),
+            palette::N9,
         );
 
         if playing {
-            painter.circle_filled(pos2(rect.right() - 18.0, rect.bottom() - 17.0), 5.0, ACCENT);
+            painter.circle_filled(
+                pos2(rect.right() - 18.0, rect.bottom() - 19.0),
+                5.0,
+                palette::A500,
+            );
         }
 
         if let Some((width, height)) = self.last_frame_size {
@@ -138,108 +137,48 @@ impl VideoMonitor {
                 pos2(rect.right() - 8.0, rect.top() + 8.0),
                 Align2::RIGHT_TOP,
                 format!("{width}×{height}"),
-                FontId::monospace(11.0),
-                Color32::from_white_alpha(170),
+                font_data(11.0),
+                palette::N7,
             );
         }
-
-        // A subtle frame so the panel remains visible over a dark timeline.
-        painter.rect_stroke(
-            rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.0, Color32::from_white_alpha(22)),
-            egui::StrokeKind::Inside,
-        );
     }
 
     fn paint_test_pattern(&self, painter: &egui::Painter, rect: Rect) {
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(11, 13, 17));
-
-        // Very subtle checker, like a video monitor backdrop.
-        let cell = 32.0;
-        let cols = (rect.width() / cell).ceil() as usize + 1;
-        let rows = (rect.height() / cell).ceil() as usize + 1;
-        for y in 0..rows {
-            for x in 0..cols {
-                if (x + y) % 2 == 0 {
-                    continue;
-                }
-                let tile = Rect::from_min_size(
-                    pos2(rect.left() + x as f32 * cell, rect.top() + y as f32 * cell),
-                    vec2(cell, cell),
-                );
-                painter.rect_filled(tile, CornerRadius::ZERO, Color32::from_rgb(14, 16, 21));
-            }
-        }
-
         let center = rect.center();
-        let radius = (rect.width().min(rect.height()) * 0.18).max(18.0);
-        let stroke = Color32::from_rgb(62, 101, 119);
-        painter.circle_stroke(center, radius, Stroke::new(1.5, stroke));
-        painter.circle_stroke(
-            center,
-            radius * 0.58,
-            Stroke::new(1.0, stroke.gamma_multiply(0.7)),
-        );
-        painter.line_segment(
-            [
-                pos2(center.x - radius, center.y),
-                pos2(center.x + radius, center.y),
-            ],
-            Stroke::new(1.0, Color32::from_white_alpha(25)),
-        );
-        painter.line_segment(
-            [
-                pos2(center.x, center.y - radius),
-                pos2(center.x, center.y + radius),
-            ],
-            Stroke::new(1.0, Color32::from_white_alpha(25)),
-        );
 
-        let side_radius = radius * 0.62;
-        let left_center = pos2(center.x - radius * 2.35, center.y);
-        let right_center = pos2(center.x + radius * 2.35, center.y);
-        painter.circle_stroke(left_center, side_radius, Stroke::new(1.2, stroke));
-        painter.circle_stroke(
-            left_center,
-            side_radius * 0.6,
-            Stroke::new(1.0, stroke.gamma_multiply(0.65)),
+        // §7.11: 48px illustration, `n6` stroke and a single `a500` accent.
+        let body = Rect::from_min_size(pos2(center.x - 24.0, center.y - 24.0), vec2(34.0, 26.0));
+        painter.rect_stroke(
+            body,
+            CornerRadius::same(radius::CONTROL),
+            Stroke::new(1.5, palette::N6),
+            StrokeKind::Inside,
         );
-        painter.circle_stroke(right_center, side_radius, Stroke::new(1.2, stroke));
-        painter.circle_stroke(
-            right_center,
-            side_radius * 0.6,
-            Stroke::new(1.0, stroke.gamma_multiply(0.65)),
-        );
+        let lens_top = pos2(body.right() + 1.0, body.center().y - 8.0);
+        let lens_bottom = pos2(body.right() + 1.0, body.center().y + 8.0);
+        let lens_tip = pos2(body.right() + 14.0, body.center().y);
+        painter.line_segment([lens_top, lens_tip], Stroke::new(1.5, palette::N6));
+        painter.line_segment([lens_bottom, lens_tip], Stroke::new(1.5, palette::N6));
+        painter.line_segment([lens_top, lens_bottom], Stroke::new(1.5, palette::N6));
         painter.circle_filled(
-            pos2(
-                right_center.x + side_radius * 0.45,
-                right_center.y + side_radius * 0.6,
-            ),
-            2.2,
-            Color32::from_rgb(96, 170, 194),
+            pos2(body.left() + 9.0, body.top() + 9.0),
+            3.0,
+            palette::A500,
         );
 
         painter.text(
-            pos2(center.x, center.y - radius * 1.55),
+            pos2(center.x, center.y + 18.0),
             Align2::CENTER_CENTER,
             "Importá un video para previsualizarlo",
-            FontId::proportional(11.0),
-            TEXT_DIM,
+            font_ui(11.0),
+            palette::N7,
         );
         painter.text(
             pos2(center.x, rect.bottom() - 18.0),
             Align2::CENTER_CENTER,
             "MONITOR DE VIDEO",
-            FontId::proportional(10.0),
-            TEXT_DIM,
-        );
-        painter.text(
-            pos2(rect.left() + 10.0, rect.top() + 8.0),
-            Align2::LEFT_TOP,
-            "KLYNTONE",
-            FontId::proportional(10.0),
-            TEXT_DIM,
+            font_ui_semibold(10.0),
+            palette::N7,
         );
     }
 }

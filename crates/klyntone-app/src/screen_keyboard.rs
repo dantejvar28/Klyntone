@@ -9,7 +9,7 @@ use eframe::egui::{
     Align2, Color32, CornerRadius, FontId, Key, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2,
     vec2,
 };
-use klyntone_ui::theme;
+use klyntone_ui::theme::palette;
 
 use crate::computer_keyboard::{KeyboardCommand, MAX_OCTAVE, NOTE_VELOCITY, label_for_note};
 
@@ -23,13 +23,16 @@ const BLACK_HEIGHT_FACTOR: f32 = 0.62;
 /// Teclas negras dentro de una octava (C#, D#, F#, G#, A#).
 const BLACK_AFTER_WHITE: [bool; 7] = [true, true, false, true, true, true, false];
 
-const WHITE_KEY: Color32 = Color32::from_rgb(226, 230, 236);
-const WHITE_KEY_DISABLED: Color32 = Color32::from_rgb(120, 126, 134);
-const WHITE_KEY_TEXT: Color32 = Color32::from_rgb(46, 52, 60);
-const BLACK_KEY: Color32 = Color32::from_rgb(28, 32, 39);
-const BLACK_KEY_TEXT: Color32 = Color32::from_rgb(200, 206, 214);
-const ACTIVE_KEY: Color32 = theme::ACCENT_WARM;
-const ACTIVE_KEY_TEXT: Color32 = Color32::from_rgb(35, 26, 12);
+const WHITE_KEY: Color32 = palette::N8;
+const WHITE_KEY_HIGHLIGHT: Color32 = palette::N9;
+const WHITE_KEY_DISABLED: Color32 = palette::N4;
+const WHITE_KEY_TEXT: Color32 = palette::N0;
+const BLACK_KEY: Color32 = palette::N2;
+const BLACK_KEY_HIGHLIGHT: Color32 = palette::N3;
+const BLACK_KEY_TEXT: Color32 = palette::N8;
+const ACTIVE_KEY: Color32 = palette::A500;
+const ACTIVE_KEY_TEXT: Color32 = palette::N0;
+const KEY_BORDER: Color32 = palette::N5;
 
 /// Estado del piano en pantalla.
 #[derive(Debug, Default)]
@@ -108,22 +111,27 @@ impl ScreenKeyboard {
                 pos2(left + white_width, rect.bottom()),
             );
             let note = white_note(index, base_octave);
-            let fill = if is_active(note) {
+            let active = is_active(note);
+            let fill = if active {
                 ACTIVE_KEY
             } else if note.is_some() {
                 WHITE_KEY
             } else {
                 WHITE_KEY_DISABLED
             };
-            painter.rect_filled(
-                key_rect.shrink2(vec2(0.5, 0.5)),
-                CornerRadius::same(2),
-                fill,
-            );
+            let key_face = key_rect.shrink2(vec2(0.5, 0.5));
+            painter.rect_filled(key_face, CornerRadius::same(2), fill);
+            if !active && note.is_some() {
+                let highlight = Rect::from_min_max(
+                    key_face.left_top(),
+                    pos2(key_face.right(), key_face.top() + 2.0),
+                );
+                painter.rect_filled(highlight, CornerRadius::same(2), WHITE_KEY_HIGHLIGHT);
+            }
             painter.rect_stroke(
-                key_rect.shrink2(vec2(0.5, 0.5)),
+                key_face,
                 CornerRadius::same(2),
-                Stroke::new(1.0, theme::BG_DARKEST),
+                Stroke::new(1.0, KEY_BORDER),
                 StrokeKind::Inside,
             );
             let text_color = if is_active(note) {
@@ -132,8 +140,10 @@ impl ScreenKeyboard {
                 WHITE_KEY_TEXT
             };
             if let Some(note) = note.filter(|note| note % 12 == 0) {
+                // Keep a 12px safe margin: the label used to sit 6px from the
+                // bottom edge and was clipped by the key border.
                 painter.text(
-                    pos2(key_rect.center().x, key_rect.bottom() - 6.0),
+                    pos2(key_rect.center().x, key_rect.bottom() - 12.0),
                     Align2::CENTER_BOTTOM,
                     note_octave_label(note),
                     FontId::monospace(9.0),
@@ -143,8 +153,9 @@ impl ScreenKeyboard {
             if let Some(note) = note
                 && let Some(label) = label_for_note(note, base_octave)
             {
+                // QWERTY label above the octave label, sharing the safe area.
                 painter.text(
-                    pos2(key_rect.center().x, key_rect.bottom() - 19.0),
+                    pos2(key_rect.center().x, key_rect.bottom() - 34.0),
                     Align2::CENTER_CENTER,
                     label,
                     FontId::proportional(11.0),
@@ -166,16 +177,20 @@ impl ScreenKeyboard {
                 pos2(center_x + black_width / 2.0, rect.top() + black_height),
             );
             let note = black_note(index, base_octave);
-            let fill = if is_active(note) {
-                ACTIVE_KEY
-            } else {
-                BLACK_KEY
-            };
+            let active = is_active(note);
+            let fill = if active { ACTIVE_KEY } else { BLACK_KEY };
             painter.rect_filled(key_rect, CornerRadius::same(2), fill);
+            if !active {
+                let highlight = Rect::from_min_max(
+                    key_rect.left_top(),
+                    pos2(key_rect.right(), key_rect.top() + 2.0),
+                );
+                painter.rect_filled(highlight, CornerRadius::same(2), BLACK_KEY_HIGHLIGHT);
+            }
             painter.rect_stroke(
                 key_rect,
                 CornerRadius::same(2),
-                Stroke::new(1.0, theme::BG_DARKEST),
+                Stroke::new(1.0, KEY_BORDER),
                 StrokeKind::Inside,
             );
             let text_color = if is_active(note) {

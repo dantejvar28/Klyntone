@@ -1,12 +1,11 @@
 use std::collections::HashSet;
 
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2,
-    vec2,
+    Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use klyntone_core::{ClipId, MidiNote, MidiNoteId, TrackId};
 
-use crate::theme::{ACCENT, ACCENT_WARM, BG_DARKEST, BG_PANEL, GRID, GRID_FAINT, TEXT_DIM};
+use crate::theme::{font_data, palette};
 
 const KEYBOARD_WIDTH: f32 = 56.0;
 const RULER_HEIGHT: f32 = 24.0;
@@ -19,6 +18,8 @@ const MAX_PIXELS_PER_SEMITONE: f32 = 40.0;
 const DEFAULT_PIXELS_PER_SEMITONE: f32 = 14.0;
 /// Multiplier applied by the toolbar zoom buttons.
 const VERTICAL_ZOOM_STEP: f32 = 1.25;
+/// Shared height of every control in the piano-roll toolbar (§7.13).
+const TOOLBAR_CONTROL_HEIGHT: f32 = 26.0;
 /// Height of the horizontal scrollbar strip overlaid on the grid's bottom edge.
 const HSCROLL_HEIGHT: f32 = 12.0;
 /// Inset that keeps the scrollbar channel away from the grid edges.
@@ -26,6 +27,11 @@ const HSCROLL_INSET: f32 = 4.0;
 /// Minimum thumb width so the horizontal scrollbar stays grabbable when zoomed
 /// far into a long clip.
 const HSCROLL_MIN_THUMB: f32 = 18.0;
+
+/// Applies an alpha to a palette token without introducing a new hue.
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
 
 /// Clamps the vertical scale to the supported range, falling back to the
 /// default when the value is not finite.
@@ -446,6 +452,18 @@ impl PianoRoll {
         self.status = "Lápiz: click añade · borde derecho dura · Shift selecciona".to_string();
     }
 
+    /// Frames the real note range on the next layout.
+    ///
+    /// Opt-in: the demo/auto-focus path calls this after [`Self::open`] so the
+    /// first frame already shows the clip's notes instead of an empty C2 view.
+    /// Regular opens keep the historical framing, so existing projects behave
+    /// exactly as before.
+    pub fn frame_notes_on_open(&mut self) {
+        if !self.notes.is_empty() {
+            self.pending_fit_range = true;
+        }
+    }
+
     pub fn close(&mut self) {
         self.open = false;
         self.track_id = None;
@@ -663,7 +681,7 @@ impl PianoRoll {
         let footer_top = ui.cursor().top();
         ui.separator();
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&self.status).small().color(TEXT_DIM));
+            ui.label(RichText::new(&self.status).small().color(palette::N7));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!(
@@ -673,7 +691,7 @@ impl PianoRoll {
                         self.duration_beats
                     ))
                     .small()
-                    .color(TEXT_DIM),
+                    .color(palette::N7),
                 );
             });
         });
@@ -684,6 +702,11 @@ impl PianoRoll {
 
     fn show_toolbar(&mut self, ui: &mut Ui, docked: bool) {
         ui.horizontal_wrapped(|ui| {
+            // One control height for the whole toolbar: the wrapped second row
+            // mixed buttons with labels, the zoom stepper and the checkbox, and
+            // they did not line up at the same height (§7.13).
+            ui.spacing_mut().button_padding = vec2(8.0, 3.0);
+            ui.spacing_mut().interact_size.y = TOOLBAR_CONTROL_HEIGHT;
             ui.label("Herramienta");
             if ui
                 .selectable_label(self.tool == Tool::Draw, "Lápiz")
@@ -770,7 +793,7 @@ impl PianoRoll {
             ui.label(
                 RichText::new(format!("{:.0} px/sem", self.pixels_per_semitone))
                     .small()
-                    .color(TEXT_DIM),
+                    .color(palette::N7),
             );
             if ui
                 .add_enabled(
@@ -837,11 +860,11 @@ impl PianoRoll {
         let (response, painter) =
             ui.allocate_painter(vec2(ui.available_width(), height), Sense::click_and_drag());
         let rect = response.rect;
-        painter.rect_filled(rect, CornerRadius::same(4), BG_DARKEST);
+        painter.rect_filled(rect, CornerRadius::same(4), palette::N0);
         painter.rect_stroke(
             rect,
             CornerRadius::same(4),
-            Stroke::new(1.0, GRID),
+            Stroke::new(1.0, with_alpha(palette::N5, 170)),
             StrokeKind::Inside,
         );
         let keyboard = Rect::from_min_max(
@@ -969,8 +992,27 @@ impl PianoRoll {
             move |pitch: f32| -> f32 { y_for_pitch(pitch, grid.bottom(), scroll_pitch, pps) };
         let y_to_pitch = move |y: f32| -> f32 { pitch_at_y(y, grid.bottom(), scroll_pitch, pps) };
 
+        // §7.18: black-key rows get an alternating `n3` background. This pass
+        // runs before the beat lines so the vertical grid stays on top.
+        let first_row = self.scroll_pitch.floor() as i32;
+        let last_row = (self.scroll_pitch + visible_semitones).ceil() as i32;
+        for pitch in first_row..=last_row {
+            if !(0..=127).contains(&pitch) || !matches!(pitch.rem_euclid(12), 1 | 3 | 6 | 8 | 10) {
+                continue;
+            }
+            let y = pitch_to_y(pitch as f32);
+            let row = Rect::from_min_max(
+                pos2(grid.left(), y - pps * 0.5),
+                pos2(grid.right(), y + pps * 0.5),
+            )
+            .intersect(grid);
+            if row.is_positive() {
+                painter.rect_filled(row, CornerRadius::ZERO, palette::N3);
+            }
+        }
+
         // Ruler.
-        painter.rect_filled(ruler, CornerRadius::ZERO, BG_PANEL);
+        painter.rect_filled(ruler, CornerRadius::ZERO, palette::N2);
         let first_beat = self.scroll_beat.floor() as i64;
         let last_beat = (self.scroll_beat + visible_beats).ceil() as i64;
         for beat in first_beat..=last_beat {
@@ -981,19 +1023,26 @@ impl PianoRoll {
             let is_bar = beat % 4 == 0;
             painter.line_segment(
                 [pos2(x, ruler.top()), pos2(x, ruler.bottom())],
-                Stroke::new(1.0, if is_bar { TEXT_DIM } else { GRID }),
+                Stroke::new(1.0, if is_bar { palette::N7 } else { palette::N5 }),
             );
             painter.line_segment(
                 [pos2(x, grid.top()), pos2(x, grid.bottom())],
-                Stroke::new(1.0, if is_bar { GRID } else { GRID_FAINT }),
+                Stroke::new(
+                    1.0,
+                    if is_bar {
+                        palette::N4
+                    } else {
+                        with_alpha(palette::N5, 102)
+                    },
+                ),
             );
             if is_bar || ppb >= 80.0 {
                 painter.text(
                     pos2(x + 3.0, ruler.top() + 3.0),
                     Align2::LEFT_TOP,
                     format!("{}", beat / 4 + 1),
-                    FontId::monospace(10.0),
-                    TEXT_DIM,
+                    font_data(10.0),
+                    palette::N7,
                 );
             }
         }
@@ -1014,31 +1063,37 @@ impl PianoRoll {
                 pos2(keyboard.left(), y - pps * 0.5),
                 pos2(keyboard.right(), y + pps * 0.5),
             );
-            painter.rect_filled(
-                key_rect,
-                CornerRadius::ZERO,
-                if is_black {
-                    Color32::from_rgb(28, 31, 37)
-                } else {
-                    Color32::from_rgb(205, 208, 214)
-                },
+            let (body, highlight) = if is_black {
+                (palette::N2, palette::N3)
+            } else {
+                (palette::N8, palette::N9)
+            };
+            painter.rect_filled(key_rect, CornerRadius::ZERO, body);
+            let top_band = Rect::from_min_max(
+                key_rect.left_top(),
+                pos2(
+                    key_rect.right(),
+                    (key_rect.top() + 2.0).min(key_rect.bottom()),
+                ),
             );
+            painter.rect_filled(top_band, CornerRadius::ZERO, highlight);
             painter.line_segment(
                 [pos2(grid.left(), y), pos2(grid.right(), y)],
-                Stroke::new(1.0, GRID_FAINT),
+                Stroke::new(1.0, with_alpha(palette::N5, 102)),
             );
             if pitch % 12 == 0 {
                 painter.text(
                     pos2(keyboard.left() + 4.0, y),
                     Align2::LEFT_CENTER,
                     format!("C{}", pitch / 12 - 1),
-                    FontId::monospace((pps * 0.55).clamp(7.0, 11.0)),
-                    Color32::from_rgb(40, 44, 52),
+                    font_data((pps * 0.55).clamp(7.0, 11.0)),
+                    palette::N0,
                 );
             }
         }
 
-        // Notes.
+        // Notes: `a500` at 80 %, 3px radius, 1px lighter top edge and a
+        // velocity bar on the base (§7.18).
         for note in &self.notes {
             let x0 = beat_to_x(note.start_beats);
             let x1 = beat_to_x(note.end_beats());
@@ -1052,32 +1107,47 @@ impl PianoRoll {
                 continue;
             }
             let selected = self.selected.contains(&note.id);
-            let color = if selected {
-                ACCENT
-            } else {
-                ACCENT_WARM.gamma_multiply(0.85)
-            };
-            painter.rect_filled(note_rect, CornerRadius::same(2), color);
-            painter.rect_stroke(
+            painter.rect_filled(
                 note_rect,
-                CornerRadius::same(2),
-                Stroke::new(
-                    1.0,
-                    if selected {
-                        Color32::WHITE
-                    } else {
-                        Color32::from_black_alpha(100)
-                    },
-                ),
-                StrokeKind::Inside,
+                CornerRadius::same(3),
+                with_alpha(palette::A500, 204),
             );
+            let top_color = if selected {
+                palette::A200
+            } else {
+                palette::A300
+            };
+            painter.line_segment(
+                [
+                    pos2(note_rect.left() + 1.0, note_rect.top() + 0.5),
+                    pos2(note_rect.right() - 1.0, note_rect.top() + 0.5),
+                ],
+                Stroke::new(1.0, top_color),
+            );
+            let velocity_width =
+                note_rect.width() * (note.velocity.min(127) as f32 / 127.0).clamp(0.0, 1.0);
+            if velocity_width > 0.0 && note_rect.height() > 3.0 {
+                let base = Rect::from_min_max(
+                    pos2(note_rect.left(), note_rect.bottom() - 2.0),
+                    pos2(note_rect.left() + velocity_width, note_rect.bottom()),
+                );
+                painter.rect_filled(base, CornerRadius::ZERO, with_alpha(palette::N0, 140));
+            }
+            if selected {
+                painter.rect_stroke(
+                    note_rect,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, palette::N9),
+                    StrokeKind::Inside,
+                );
+            }
         }
         painter.line_segment(
             [
                 pos2(grid.left(), grid.top()),
                 pos2(grid.left(), grid.bottom()),
             ],
-            Stroke::new(1.0, GRID),
+            Stroke::new(1.0, palette::N5),
         );
 
         // Playhead marker while the transport is running.
@@ -1086,7 +1156,7 @@ impl PianoRoll {
             if (grid.left()..=grid.right()).contains(&x) {
                 painter.line_segment(
                     [pos2(x, grid.top()), pos2(x, grid.bottom())],
-                    Stroke::new(1.5, ACCENT_WARM),
+                    Stroke::new(1.5, palette::REC),
                 );
             }
         }
@@ -1100,7 +1170,7 @@ impl PianoRoll {
             let y = pitch_to_y(pitch);
             painter.line_segment(
                 [pos2(grid.left(), y), pos2(grid.right(), y)],
-                Stroke::new(1.0, Color32::from_gray(140)),
+                Stroke::new(1.0, palette::N6),
             );
         }
 
@@ -1345,8 +1415,8 @@ impl PianoRoll {
                 pos2(rect.right() - 8.0, ruler.top() + 3.0),
                 Align2::RIGHT_TOP,
                 format!("{:.2} beats · nota {}", beat, pitch),
-                FontId::monospace(10.0),
-                TEXT_DIM,
+                font_data(10.0),
+                palette::N7,
             );
         }
         let _ = (ruler, keyboard);
@@ -1554,17 +1624,17 @@ impl PianoRoll {
             channel,
             CornerRadius::same(5),
             if hovered || dragging {
-                Color32::from_black_alpha(120)
+                with_alpha(palette::N0, 120)
             } else {
-                Color32::from_black_alpha(70)
+                with_alpha(palette::N0, 70)
             },
         );
         let thumb_color = if dragging {
-            ACCENT
+            palette::A500
         } else if hovered {
-            TEXT_DIM
+            palette::N7
         } else {
-            TEXT_DIM.gamma_multiply(0.6)
+            palette::N7.gamma_multiply(0.6)
         };
         painter.rect_filled(thumb, CornerRadius::same(5), thumb_color);
 
@@ -2540,6 +2610,19 @@ mod tests {
 
         roll.set_pixels_per_semitone_centered(DEFAULT_PIXELS_PER_SEMITONE);
         assert_eq!(roll.pixels_per_semitone(), DEFAULT_PIXELS_PER_SEMITONE);
+    }
+
+    #[test]
+    fn frame_notes_on_open_is_opt_in_and_needs_notes() {
+        let mut roll = new_roll(vec![MidiNote::new(60, 100, 0.0, 1.0)]);
+        // A regular open keeps the historical C2 framing.
+        assert!(!roll.pending_fit_range);
+        roll.frame_notes_on_open();
+        assert!(roll.pending_fit_range);
+
+        let mut empty = new_roll(Vec::new());
+        empty.frame_notes_on_open();
+        assert!(!empty.pending_fit_range);
     }
 
     #[test]

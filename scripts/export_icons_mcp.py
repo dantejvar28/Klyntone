@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Exports assets/icons/*.svg to 96x96 PNGs through the Inkscape MCP server.
+"""Regenera solo el wordmark (assets/icons/logo.svg) vía el servidor MCP de Inkscape.
+
+Los iconos de la UI ya no se exportan desde assets/icons/*.svg: viven como
+maestros en assets/icons/src/{24,16}/ y se generan con
+`packaging/generate-ui-icons.sh`. Este script queda únicamente para el logo de
+marca, que es intocable desde generate-ui-icons.sh.
 
 Run with:
     uv run --with inkscape-mcp --with mcp python scripts/export_icons_mcp.py
 
-Most SVGs use width/height 96 with a 24-unit viewBox, so the MCP's default
-Inkscape export produces 96x96 pixels. The wordmark exports at its intrinsic
-422x57 size.
+El wordmark exporta a su tamaño intrínseco 422x57.
 """
 import asyncio
 import sys
@@ -18,7 +21,7 @@ from mcp.client.stdio import stdio_client
 
 async def main() -> None:
     root = Path(__file__).resolve().parent.parent
-    icons = sorted((root / "assets" / "icons").glob("*.svg"))
+    icons = [root / "assets" / "icons" / "logo.svg"]
     out = root / "assets" / "icons" / "png"
     out.mkdir(parents=True, exist_ok=True)
     params = StdioServerParameters(command="uvx", args=["inkscape-mcp"])

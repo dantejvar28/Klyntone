@@ -6,13 +6,18 @@
 //! ranges) stays in `klyntone-dsp`.
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, Mesh, Pos2, Rect, Response, RichText, Sense,
-    Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Mesh, Pos2, Rect, Response, RichText, Sense, Shape,
+    Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
 use klyntone_dsp::biquad::{BiquadCoefficients, FilterKind, combined_magnitude_db};
 
-use crate::theme::{ACCENT, BG_DARKEST, GRID, GRID_FAINT, TEXT, TEXT_DIM};
+use crate::theme::{font_data, palette};
+
+/// Applies an alpha to a palette token without introducing a new hue.
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
 
 /// Lowest frequency represented by the editor, in Hz.
 pub const MIN_FREQUENCY: f32 = 20.0;
@@ -74,7 +79,7 @@ pub const BANDS: [EqBandDefinition; 3] = [
         default_frequency: 80.0,
         default_gain_db: 0.0,
         default_q: 1.0,
-        color: Color32::from_rgb(224, 146, 78),
+        color: palette::WARNING,
     },
     EqBandDefinition {
         name: "Peak",
@@ -84,7 +89,7 @@ pub const BANDS: [EqBandDefinition; 3] = [
         default_frequency: 1_000.0,
         default_gain_db: 0.0,
         default_q: 1.0,
-        color: Color32::from_rgb(86, 182, 214),
+        color: palette::A500,
     },
     EqBandDefinition {
         name: "High Shelf",
@@ -94,7 +99,7 @@ pub const BANDS: [EqBandDefinition; 3] = [
         default_frequency: 10_000.0,
         default_gain_db: 0.0,
         default_q: 1.0,
-        color: Color32::from_rgb(122, 200, 140),
+        color: palette::SUCCESS,
     },
 ];
 
@@ -192,11 +197,11 @@ impl<'a> EqEditor<'a> {
             pos2(rect.right() - RIGHT_MARGIN, rect.bottom() - BOTTOM_MARGIN),
         );
 
-        painter.rect_filled(rect, CornerRadius::same(4), BG_DARKEST);
+        painter.rect_filled(rect, CornerRadius::same(4), palette::N0);
         painter.rect_stroke(
             rect,
             CornerRadius::same(4),
-            Stroke::new(1.0, GRID),
+            Stroke::new(1.0, palette::N5),
             StrokeKind::Inside,
         );
 
@@ -317,7 +322,7 @@ impl<'a> EqEditor<'a> {
             ui.label(
                 RichText::new(BANDS[self.state.active_band].name)
                     .small()
-                    .color(TEXT_DIM),
+                    .color(palette::N7),
             );
             ui.label(
                 RichText::new(format!(
@@ -326,7 +331,8 @@ impl<'a> EqEditor<'a> {
                     active.gain_db,
                     active.q,
                 ))
-                .monospace(),
+                .font(font_data(11.0))
+                .color(palette::N9),
             );
         });
         ui.label(
@@ -334,7 +340,7 @@ impl<'a> EqEditor<'a> {
                 "Arrastrá los puntos: horizontal = frecuencia, vertical = ganancia · rueda = Q · doble click = reset",
             )
             .small()
-            .color(TEXT_DIM),
+            .color(palette::N7),
         );
 
         response
@@ -451,15 +457,22 @@ fn paint_grid(painter: &egui::Painter, graph: Rect) {
         let major = matches!(frequency, 100.0 | 1_000.0 | 10_000.0);
         painter.line_segment(
             [pos2(x, graph.top()), pos2(x, graph.bottom())],
-            Stroke::new(1.0, if major { GRID } else { GRID_FAINT }),
+            Stroke::new(
+                1.0,
+                if major {
+                    palette::N4
+                } else {
+                    with_alpha(palette::N5, 102)
+                },
+            ),
         );
         if matches!(frequency, 100.0 | 1_000.0 | 10_000.0) {
             painter.text(
                 pos2(x, graph.bottom() + 2.0),
                 Align2::CENTER_TOP,
                 format_frequency(frequency),
-                FontId::monospace(9.0),
-                TEXT_DIM,
+                font_data(9.0),
+                palette::N7,
             );
         }
     }
@@ -469,7 +482,14 @@ fn paint_grid(painter: &egui::Painter, graph: Rect) {
         let zero = gain.abs() < f32::EPSILON;
         painter.line_segment(
             [pos2(graph.left(), y), pos2(graph.right(), y)],
-            Stroke::new(1.0, if zero { GRID } else { GRID_FAINT }),
+            Stroke::new(
+                1.0,
+                if zero {
+                    palette::N4
+                } else {
+                    with_alpha(palette::N5, 102)
+                },
+            ),
         );
         let label = if gain > 0.0 {
             format!("+{gain:.0}")
@@ -480,16 +500,16 @@ fn paint_grid(painter: &egui::Painter, graph: Rect) {
             pos2(graph.left() - 4.0, y),
             Align2::RIGHT_CENTER,
             label,
-            FontId::monospace(9.0),
-            TEXT_DIM,
+            font_data(9.0),
+            palette::N7,
         );
     }
     painter.text(
         pos2(graph.left() + 2.0, graph.top() + 1.0),
         Align2::LEFT_TOP,
         "dB",
-        FontId::monospace(9.0),
-        GRID,
+        font_data(9.0),
+        palette::N7,
     );
 }
 
@@ -511,8 +531,8 @@ fn paint_response(
 
     // Shade between the curve and the 0 dB line.
     let mut mesh = Mesh::default();
-    let curve_color = Color32::from_rgba_unmultiplied(76, 170, 202, 70);
-    let baseline_color = Color32::from_rgba_unmultiplied(76, 170, 202, 8);
+    let curve_color = with_alpha(palette::A500, 70);
+    let baseline_color = with_alpha(palette::A500, 8);
     for pair in points.windows(2) {
         let base = mesh.vertices.len() as u32;
         mesh.colored_vertex(pair[0], curve_color);
@@ -524,7 +544,7 @@ fn paint_response(
     }
     painter.add(mesh);
 
-    painter.add(Shape::line(points, Stroke::new(1.8, ACCENT)));
+    painter.add(Shape::line(points, Stroke::new(1.8, palette::A500)));
 }
 
 fn paint_nodes(
@@ -544,20 +564,16 @@ fn paint_nodes(
             Stroke::new(1.0, definition.color.gamma_multiply(0.35)),
         );
         if index == active_band {
-            painter.circle_stroke(
-                center,
-                NODE_RADIUS + 3.0,
-                Stroke::new(1.0, definition.color),
-            );
+            painter.circle_stroke(center, NODE_RADIUS + 3.0, Stroke::new(1.0, palette::A400));
         }
         painter.circle_filled(center, NODE_RADIUS, definition.color);
-        painter.circle_stroke(center, NODE_RADIUS, Stroke::new(1.0, TEXT));
+        painter.circle_stroke(center, NODE_RADIUS, Stroke::new(1.0, palette::N9));
         painter.text(
             center,
             Align2::CENTER_CENTER,
             (index + 1).to_string(),
-            FontId::monospace(9.0),
-            BG_DARKEST,
+            font_data(9.0),
+            palette::N0,
         );
     }
 }

@@ -16,16 +16,26 @@ use klyntone_media::PeakPyramid;
 
 use crate::gradient::paint_vertical_gradient;
 use crate::icons::{IconSet, paint_icon};
-use crate::theme::{
-    ACCENT, ACCENT_WARM, BG_DARKEST, BG_HOVER, BG_PANEL, BG_RAISED, BG_RULER, BG_TRACK,
-    BG_TRACK_ALT, GRID, GRID_FAINT, PLAYHEAD, TEXT, TEXT_DIM,
-};
+use crate::theme::{font_data, font_ui, font_ui_medium, font_ui_semibold, palette, radius};
 
-const RULER_HEIGHT: f32 = 24.0;
+const RULER_HEIGHT: f32 = 26.0;
 const HEADER_WIDTH: f32 = 210.0;
+/// Width of the vertical track colour bar in the header (§7.5).
+const HEADER_COLOR_BAR_WIDTH: f32 = 3.0;
+/// Side of the M/S/R chips in the header (§7.5).
+const HEADER_CHIP_SIZE: f32 = 22.0;
+/// Horizontal gap between header chips.
+const HEADER_CHIP_GAP: f32 = 4.0;
+/// Width of the header gain fader (§7.5).
+const HEADER_FADER_WIDTH: f32 = 80.0;
+/// Gain range shown by the header fader (matches the mixer scale).
+const HEADER_MIN_GAIN_DB: f32 = -60.0;
+const HEADER_MAX_GAIN_DB: f32 = 6.0;
 const SCROLLBAR_HEIGHT: f32 = 14.0;
-const ADD_TRACK_FOOTER_HEIGHT: f32 = 58.0;
-const ADD_TRACK_BUTTON_SIZE: f32 = 42.0;
+/// Compact add-track strip. It reserves its height below the track viewport,
+/// so it must stay small enough not to starve the docks' timeline.
+const ADD_TRACK_FOOTER_HEIGHT: f32 = 34.0;
+const ADD_TRACK_BUTTON_SIZE: f32 = 26.0;
 /// Grab distance (in points) around a clip edge. Kept in screen pixels so the
 /// edge target does not change with the horizontal zoom.
 const CLIP_EDGE_GRAB: f32 = 8.0;
@@ -61,6 +71,22 @@ const HSCROLL_MIN_THUMB: f32 = 28.0;
 const HSCROLL_MIN_CHANNEL: f32 = 64.0;
 /// Gap between the footer readout and the horizontal scrollbar channel.
 const HSCROLL_TEXT_GAP: f32 = 12.0;
+/// Default height of an audio/instrument track, used by the minimum-viewport
+/// rule below (the height itself is not changed).
+const DEFAULT_TRACK_VIEW_HEIGHT: f32 = 88.0;
+/// Breathing room under the last fully visible track.
+const VIEWPORT_BOTTOM_MARGIN: f32 = 8.0;
+
+/// Height the timeline widget needs to show one whole track (including its
+/// fader), the add-track strip and the footer readout without clipping.
+///
+/// The application uses it to cap the bottom dock so the dock can never starve
+/// the track viewport, whatever the saved dock size or window height is.
+pub const MIN_TIMELINE_ONE_TRACK_HEIGHT: f32 = RULER_HEIGHT
+    + DEFAULT_TRACK_VIEW_HEIGHT
+    + VIEWPORT_BOTTOM_MARGIN
+    + ADD_TRACK_FOOTER_HEIGHT
+    + SCROLLBAR_HEIGHT;
 
 /// Clamps a requested track height to the supported range.
 pub fn clamp_track_height(height: f32) -> f32 {
@@ -527,6 +553,74 @@ fn scroll_from_thumb_left(
     }
     let t = ((thumb_left - channel.left()) / travel).clamp(0.0, 1.0);
     t as f64 * max_scroll
+}
+
+/// Fixed geometry of the timeline widget.
+///
+/// The add-track footer is laid out *below* the track viewport instead of
+/// being painted over it: `body` ends where the footer starts, so track headers
+/// and clips are never covered. The footer readout/scrollbar keeps the last
+/// [`SCROLLBAR_HEIGHT`] pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TimelineLayout {
+    /// Time ruler at the top.
+    ruler: Rect,
+    /// Track viewport (headers and lanes).
+    body: Rect,
+    /// Track headers column inside [`Self::body`].
+    headers: Rect,
+    /// Clips/lanes area inside [`Self::body`].
+    lanes: Rect,
+    /// Add-track strip under the headers, when it fits.
+    add_footer: Option<Rect>,
+    /// Bottom readout + horizontal scrollbar row.
+    footer: Rect,
+}
+
+impl TimelineLayout {
+    fn for_rect(rect: Rect) -> Self {
+        let footer_top = (rect.bottom() - SCROLLBAR_HEIGHT).max(rect.top());
+        let footer = Rect::from_min_max(pos2(rect.left(), footer_top), rect.max);
+        let ruler_bottom = (rect.top() + RULER_HEIGHT).min(footer_top);
+        let ruler = Rect::from_min_max(
+            pos2(rect.left(), rect.top()),
+            pos2(rect.right(), ruler_bottom),
+        );
+        let body_top = ruler_bottom;
+        let available = (footer_top - body_top).max(0.0);
+        // Only show the footer when it still leaves room for a full track
+        // header (name + metadata), so it never squeezes the tracks it sits
+        // under.
+        let show_add_footer = available > ADD_TRACK_FOOTER_HEIGHT + 48.0;
+        let body_bottom = if show_add_footer {
+            (footer_top - ADD_TRACK_FOOTER_HEIGHT).max(body_top)
+        } else {
+            footer_top
+        };
+        let body = Rect::from_min_max(pos2(rect.left(), body_top), pos2(rect.right(), body_bottom));
+        let headers = Rect::from_min_max(
+            pos2(rect.left(), body_top),
+            pos2(rect.left() + HEADER_WIDTH, body_bottom),
+        );
+        let lanes = Rect::from_min_max(
+            pos2(rect.left() + HEADER_WIDTH, body_top),
+            pos2(rect.right(), body_bottom),
+        );
+        let add_footer = show_add_footer.then(|| {
+            Rect::from_min_max(
+                pos2(rect.left(), body_bottom),
+                pos2(rect.left() + HEADER_WIDTH, footer_top),
+            )
+        });
+        Self {
+            ruler,
+            body,
+            headers,
+            lanes,
+            add_footer,
+            footer,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1025,32 +1119,13 @@ impl<'a> TimelineWidget<'a> {
         let rect = response.rect;
         let sample_rate = self.project.sample_rate.max(1);
 
-        painter.rect_filled(rect, CornerRadius::ZERO, BG_PANEL);
-        let ruler_rect = Rect::from_min_max(
-            pos2(rect.left(), rect.top()),
-            pos2(rect.right(), rect.top() + RULER_HEIGHT),
-        );
-        let body_rect = Rect::from_min_max(
-            pos2(rect.left(), rect.top() + RULER_HEIGHT),
-            pos2(rect.right(), rect.bottom() - SCROLLBAR_HEIGHT),
-        );
-        let lanes_rect = Rect::from_min_max(
-            pos2(rect.left() + HEADER_WIDTH, body_rect.top()),
-            pos2(rect.right(), body_rect.bottom()),
-        );
-        let headers_rect = Rect::from_min_max(
-            pos2(rect.left(), body_rect.top()),
-            pos2(rect.left() + HEADER_WIDTH, body_rect.bottom()),
-        );
-        let show_add_button = body_rect.height() > ADD_TRACK_FOOTER_HEIGHT + 24.0;
-        let add_footer_rect = Rect::from_min_max(
-            pos2(rect.left(), body_rect.bottom() - ADD_TRACK_FOOTER_HEIGHT),
-            pos2(rect.left() + HEADER_WIDTH, body_rect.bottom()),
-        );
-        let add_button_rect = Rect::from_center_size(
-            add_footer_rect.center(),
-            vec2(ADD_TRACK_BUTTON_SIZE, ADD_TRACK_BUTTON_SIZE),
-        );
+        painter.rect_filled(rect, CornerRadius::ZERO, palette::N2);
+        let layout = TimelineLayout::for_rect(rect);
+        let ruler_rect = layout.ruler;
+        let body_rect = layout.body;
+        let lanes_rect = layout.lanes;
+        let headers_rect = layout.headers;
+        let add_footer_rect = layout.add_footer;
 
         if lanes_rect.width() <= 10.0 || body_rect.height() <= 10.0 {
             return TimelineResponse { actions };
@@ -1113,8 +1188,7 @@ impl<'a> TimelineWidget<'a> {
             self.state.pixels_per_second.round() as i64,
             self.project.tracks.len()
         );
-        let footer_galley =
-            painter.layout_no_wrap(footer_text, FontId::proportional(11.0), TEXT_DIM);
+        let footer_galley = painter.layout_no_wrap(footer_text, font_ui(11.0), palette::N7);
         let footer_text_left = footer_rect.left() + 8.0;
         let footer_text_right = footer_text_left + footer_galley.size().x;
         let footer_tail = if self.recording { 28.0 } else { 8.0 };
@@ -1186,7 +1260,7 @@ impl<'a> TimelineWidget<'a> {
         let pointer_over_add_footer = ui
             .ctx()
             .pointer_hover_pos()
-            .is_some_and(|pointer| show_add_button && add_footer_rect.contains(pointer));
+            .is_some_and(|pointer| add_footer_rect.is_some_and(|footer| footer.contains(pointer)));
         if !pointer_over_add_footer {
             self.handle_input(
                 ui,
@@ -1298,13 +1372,13 @@ impl<'a> TimelineWidget<'a> {
             move |sample: i64| -> f32 { time_to_x(sample as f64 / sample_rate as f64) };
 
         // --------------------------------------------------------------- ruler
-        painter.rect_filled(ruler_rect, CornerRadius::ZERO, BG_RULER);
+        painter.rect_filled(ruler_rect, CornerRadius::ZERO, palette::N0);
         painter.line_segment(
             [
                 pos2(ruler_rect.left(), ruler_rect.bottom()),
                 pos2(ruler_rect.right(), ruler_rect.bottom()),
             ],
-            Stroke::new(1.0, GRID),
+            Stroke::new(1.0, palette::N4),
         );
         self.paint_ruler(
             &painter,
@@ -1316,13 +1390,13 @@ impl<'a> TimelineWidget<'a> {
         );
 
         // -------------------------------------------------------------- headers
-        painter.rect_filled(headers_rect, CornerRadius::ZERO, BG_RAISED);
+        painter.rect_filled(headers_rect, CornerRadius::ZERO, palette::N2);
         painter.line_segment(
             [
                 pos2(headers_rect.right(), headers_rect.top()),
                 pos2(headers_rect.right(), headers_rect.bottom()),
             ],
-            Stroke::new(1.0, GRID),
+            Stroke::new(1.0, palette::N5),
         );
 
         let mut y = body_rect.top() - self.state.scroll_y;
@@ -1402,13 +1476,17 @@ impl<'a> TimelineWidget<'a> {
                 pos2(lane_rect.right() - 104.0, lane_rect.top() + 5.0),
                 vec2(98.0, 19.0),
             );
-            painter.rect_filled(badge, CornerRadius::same(4), Color32::from_black_alpha(180));
+            painter.rect_filled(
+                badge,
+                CornerRadius::same(4),
+                with_opacity(palette::N0, 0.75),
+            );
             painter.text(
                 badge.center(),
                 Align2::CENTER_CENTER,
                 format!("Onda {:.1}×", gesture.preview_scale),
-                FontId::proportional(11.0),
-                TEXT,
+                font_ui(11.0),
+                palette::N9,
             );
         }
 
@@ -1420,15 +1498,15 @@ impl<'a> TimelineWidget<'a> {
                     pos2(playhead_x, ruler_rect.top()),
                     pos2(playhead_x, body_rect.bottom()),
                 ],
-                Stroke::new(1.5, PLAYHEAD),
+                Stroke::new(1.5, palette::REC),
             );
             painter.add(egui::Shape::convex_polygon(
                 vec![
-                    pos2(playhead_x - 5.0, ruler_rect.top()),
-                    pos2(playhead_x + 5.0, ruler_rect.top()),
+                    pos2(playhead_x - 4.0, ruler_rect.top()),
+                    pos2(playhead_x + 4.0, ruler_rect.top()),
                     pos2(playhead_x, ruler_rect.top() + 8.0),
                 ],
-                PLAYHEAD,
+                palette::REC,
                 Stroke::NONE,
             ));
         }
@@ -1442,17 +1520,17 @@ impl<'a> TimelineWidget<'a> {
                 scrollbar.channel,
                 CornerRadius::same(5),
                 if hovered || dragging {
-                    Color32::from_black_alpha(120)
+                    with_opacity(palette::N0, 0.55)
                 } else {
-                    Color32::from_black_alpha(70)
+                    with_opacity(palette::N0, 0.35)
                 },
             );
             let thumb_color = if dragging {
-                ACCENT
+                palette::A500
             } else if hovered {
-                TEXT_DIM
+                palette::N7
             } else {
-                TEXT_DIM.gamma_multiply(0.6)
+                palette::N7.gamma_multiply(0.6)
             };
             painter.rect_filled(scrollbar.thumb, CornerRadius::same(5), thumb_color);
             if hovered || dragging {
@@ -1464,8 +1542,8 @@ impl<'a> TimelineWidget<'a> {
                 let remaining = (max_scroll_y - self.state.scroll_y).max(0.0);
                 let galley = painter.layout_no_wrap(
                     format!("Vista {:.0}% · {:.0} px abajo", percent, remaining),
-                    FontId::monospace(10.0),
-                    TEXT,
+                    font_data(10.0),
+                    palette::N9,
                 );
                 let size = galley.size();
                 let max_badge_top = (lanes_rect.bottom() - size.y - 6.0).max(lanes_rect.top());
@@ -1477,8 +1555,12 @@ impl<'a> TimelineWidget<'a> {
                     ),
                     size + vec2(8.0, 6.0),
                 );
-                painter.rect_filled(badge, CornerRadius::same(4), Color32::from_black_alpha(205));
-                painter.galley(badge.min + vec2(4.0, 3.0), galley, TEXT);
+                painter.rect_filled(
+                    badge,
+                    CornerRadius::same(4),
+                    with_opacity(palette::N0, 0.85),
+                );
+                painter.galley(badge.min + vec2(4.0, 3.0), galley, palette::N9);
             }
         }
 
@@ -1488,8 +1570,8 @@ impl<'a> TimelineWidget<'a> {
                 pos2(lanes_rect.center().x, lanes_rect.center().y - 44.0),
                 Align2::CENTER_CENTER,
                 "Importá audio o video para comenzar",
-                FontId::proportional(16.0),
-                TEXT_DIM,
+                font_ui_semibold(16.0),
+                palette::N7,
             );
             let empty_button_rect = Rect::from_center_size(
                 pos2(lanes_rect.center().x, lanes_rect.center().y + 26.0),
@@ -1501,22 +1583,22 @@ impl<'a> TimelineWidget<'a> {
                 Sense::click(),
             );
             let fill = if empty_response.is_pointer_button_down_on() {
-                ACCENT.gamma_multiply(0.55)
+                palette::A500.gamma_multiply(0.55)
             } else if empty_response.hovered() {
-                BG_HOVER
+                palette::N4
             } else {
-                BG_RAISED
+                palette::N3
             };
-            painter.rect_filled(empty_button_rect, CornerRadius::same(7), fill);
+            painter.rect_filled(empty_button_rect, CornerRadius::same(radius::CONTROL), fill);
             painter.rect_stroke(
                 empty_button_rect,
-                CornerRadius::same(7),
+                CornerRadius::same(radius::CONTROL),
                 Stroke::new(
                     1.0,
                     if empty_response.hovered() {
-                        ACCENT
+                        palette::A500
                     } else {
-                        GRID
+                        palette::N5
                     },
                 ),
                 StrokeKind::Inside,
@@ -1531,7 +1613,7 @@ impl<'a> TimelineWidget<'a> {
                     ),
                     vec2(18.0, 18.0),
                 ),
-                TEXT,
+                palette::N9,
             );
             painter.text(
                 pos2(
@@ -1540,8 +1622,8 @@ impl<'a> TimelineWidget<'a> {
                 ),
                 Align2::LEFT_CENTER,
                 "Agregar pista de audio",
-                FontId::proportional(14.0),
-                TEXT,
+                font_ui_medium(14.0),
+                palette::N9,
             );
             if empty_response.clicked() {
                 actions.push(TimelineAction::AddTrack {
@@ -1552,36 +1634,67 @@ impl<'a> TimelineWidget<'a> {
         }
 
         // --------------------------------------------------- add-track footer
-        if show_add_button {
+        // The footer lives below the track viewport (`TimelineLayout`), so it
+        // never covers a track header or clips its metadata.
+        if let Some(add_footer_rect) = add_footer_rect {
+            let add_button_rect = Rect::from_center_size(
+                add_footer_rect.center(),
+                vec2(ADD_TRACK_BUTTON_SIZE, ADD_TRACK_BUTTON_SIZE),
+            );
             let add_response = ui.interact(
                 add_button_rect,
                 ui.make_persistent_id("add_track_button"),
                 Sense::click(),
             );
-            painter.rect_filled(add_footer_rect, CornerRadius::ZERO, BG_PANEL);
+            let strip = Rect::from_min_max(
+                add_footer_rect.left_top(),
+                pos2(rect.right(), add_footer_rect.bottom()),
+            );
+            painter.rect_filled(strip, CornerRadius::ZERO, palette::N2);
             painter.line_segment(
-                [add_footer_rect.left_top(), add_footer_rect.right_top()],
-                Stroke::new(1.0, GRID_FAINT),
+                [strip.left_top(), strip.right_top()],
+                Stroke::new(1.0, palette::N4),
+            );
+            painter.line_segment(
+                [
+                    pos2(add_footer_rect.right(), add_footer_rect.top()),
+                    pos2(add_footer_rect.right(), add_footer_rect.bottom()),
+                ],
+                Stroke::new(1.0, palette::N5),
+            );
+            painter.text(
+                pos2(add_footer_rect.right() + 12.0, add_footer_rect.center().y),
+                Align2::LEFT_CENTER,
+                "Añadir pista",
+                font_ui_medium(12.0),
+                palette::N7,
             );
             let fill = if add_response.is_pointer_button_down_on() {
-                ACCENT.gamma_multiply(0.55)
+                palette::A500.gamma_multiply(0.55)
             } else if add_response.hovered() {
-                BG_HOVER
+                palette::N4
             } else {
-                BG_RAISED
+                palette::N3
             };
-            painter.rect_filled(add_button_rect, CornerRadius::same(7), fill);
+            painter.rect_filled(add_button_rect, CornerRadius::same(radius::CONTROL), fill);
             painter.rect_stroke(
                 add_button_rect,
-                CornerRadius::same(7),
-                Stroke::new(1.0, if add_response.hovered() { ACCENT } else { GRID }),
+                CornerRadius::same(radius::CONTROL),
+                Stroke::new(
+                    1.0,
+                    if add_response.hovered() {
+                        palette::A500
+                    } else {
+                        palette::N5
+                    },
+                ),
                 StrokeKind::Inside,
             );
             paint_icon(
                 &painter,
                 &self.icons.plus,
-                Rect::from_center_size(add_button_rect.center(), vec2(22.0, 22.0)),
-                TEXT,
+                Rect::from_center_size(add_button_rect.center(), vec2(16.0, 16.0)),
+                palette::N9,
             );
             add_response.clone().on_hover_text("Agregar pista (Ctrl+T)");
 
@@ -1628,14 +1741,14 @@ impl<'a> TimelineWidget<'a> {
         }
 
         // ------------------------------------------------------------- footer
-        painter.rect_filled(footer_rect, CornerRadius::ZERO, BG_DARKEST);
+        painter.rect_filled(footer_rect, CornerRadius::ZERO, palette::N0);
         painter.galley(
             pos2(
                 footer_text_left,
                 footer_rect.center().y - footer_galley.size().y * 0.5,
             ),
             footer_galley,
-            TEXT_DIM,
+            palette::N7,
         );
         if let Some(scrollbar) = hscroll {
             let pointer = ui.ctx().pointer_hover_pos();
@@ -1645,17 +1758,17 @@ impl<'a> TimelineWidget<'a> {
                 scrollbar.channel,
                 CornerRadius::same(4),
                 if hovered || dragging {
-                    BG_HOVER
+                    palette::N4
                 } else {
-                    BG_RAISED
+                    palette::N3
                 },
             );
             let thumb_color = if dragging {
-                ACCENT
+                palette::A500
             } else if hovered {
-                TEXT_DIM
+                palette::N7
             } else {
-                TEXT_DIM.gamma_multiply(0.55)
+                palette::N7.gamma_multiply(0.55)
             };
             painter.rect_filled(scrollbar.thumb, CornerRadius::same(4), thumb_color);
         }
@@ -1664,12 +1777,7 @@ impl<'a> TimelineWidget<'a> {
                 pos2(footer_rect.right() - 16.0, footer_rect.center().y),
                 vec2(10.0, 10.0),
             );
-            paint_icon(
-                &painter,
-                &self.icons.record,
-                icon_rect,
-                Color32::from_rgb(235, 90, 90),
-            );
+            paint_icon(&painter, &self.icons.record, icon_rect, palette::REC);
         }
 
         // ------------------------------------------------------- context menu
@@ -2830,44 +2938,82 @@ impl<'a> TimelineWidget<'a> {
         time_to_x: &impl Fn(f64) -> f32,
         visible_seconds: f64,
     ) {
-        let intervals = [
-            0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0,
-            60.0, 120.0, 300.0, 600.0,
-        ];
-        let min_label_px = 70.0;
-        let interval = intervals
-            .iter()
-            .copied()
-            .find(|i| *i * self.state.pixels_per_second as f64 >= min_label_px)
-            .unwrap_or(600.0);
+        // §7.4: major marks on every bar, minor marks on every beat. Labels are
+        // only painted when the bar spacing leaves room for the mono scale.
+        let seconds_per_beat = self.project.tempo.seconds_per_beat().max(0.001);
+        let beats_per_bar = self.project.tempo.time_sig_num.max(1) as f64;
+        let bar_seconds = (seconds_per_beat * beats_per_bar).max(0.001);
+        let bar_px = bar_seconds * self.state.pixels_per_second.max(1.0) as f64;
+        let beat_px = seconds_per_beat * self.state.pixels_per_second.max(1.0) as f64;
 
-        let start = (self.state.scroll_seconds / interval).floor() * interval;
-        let end = self.state.scroll_seconds + visible_seconds + interval;
-        let mut t = start;
-        while t <= end {
-            let x = time_to_x(t);
-            if x >= lanes_rect.left() - 1.0 && x <= lanes_rect.right() + 1.0 {
+        // Powers of two keep the labels aligned to the bar grid at any zoom.
+        let mut label_every = 1i64;
+        while bar_px * label_every as f64 * 2.0 < 70.0 && label_every < (1 << 20) {
+            label_every *= 2;
+        }
+
+        let first_bar = (self.state.scroll_seconds / bar_seconds).floor().max(0.0) as i64;
+        let last_bar = ((self.state.scroll_seconds + visible_seconds) / bar_seconds).ceil() as i64;
+        let label_font = font_data(10.0);
+
+        for bar in first_bar..=last_bar {
+            let seconds = bar as f64 * bar_seconds;
+            let x = time_to_x(seconds);
+            if x < lanes_rect.left() - 1.0 || x > lanes_rect.right() + 1.0 {
+                continue;
+            }
+            if bar_px >= 6.0 || bar % label_every == 0 {
                 painter.line_segment(
                     [
-                        pos2(x, ruler_rect.bottom() - 8.0),
+                        pos2(x, ruler_rect.bottom() - 10.0),
                         pos2(x, ruler_rect.bottom()),
                     ],
-                    Stroke::new(1.0, GRID),
-                );
-                painter.text(
-                    pos2(x + 4.0, ruler_rect.top() + 4.0),
-                    Align2::LEFT_TOP,
-                    format_ruler((t * sample_rate as f64) as i64, sample_rate, interval < 1.0),
-                    FontId::monospace(10.0),
-                    TEXT_DIM,
-                );
-                // Faint grid line through the lanes.
-                painter.line_segment(
-                    [pos2(x, lanes_rect.top()), pos2(x, lanes_rect.bottom())],
-                    Stroke::new(1.0, GRID_FAINT),
+                    Stroke::new(1.0, palette::N6),
                 );
             }
-            t += interval;
+            if bar % label_every == 0 {
+                painter.text(
+                    pos2(x + 4.0, ruler_rect.top() + 3.0),
+                    Align2::LEFT_TOP,
+                    format_ruler(
+                        (seconds * sample_rate as f64) as i64,
+                        sample_rate,
+                        bar_seconds < 1.0,
+                    ),
+                    label_font.clone(),
+                    palette::N7,
+                );
+                // Faint grid line through the lanes, aligned with the labels.
+                painter.line_segment(
+                    [pos2(x, lanes_rect.top()), pos2(x, lanes_rect.bottom())],
+                    Stroke::new(1.0, palette::N4.gamma_multiply(0.75)),
+                );
+            }
+        }
+
+        if beat_px >= 8.0 {
+            let first_beat = (self.state.scroll_seconds / seconds_per_beat)
+                .floor()
+                .max(0.0) as i64;
+            let last_beat =
+                ((self.state.scroll_seconds + visible_seconds) / seconds_per_beat).ceil() as i64;
+            let beats_per_bar = self.project.tempo.time_sig_num.max(1) as i64;
+            for beat in first_beat..=last_beat {
+                if beat % beats_per_bar == 0 {
+                    continue;
+                }
+                let x = time_to_x(beat as f64 * seconds_per_beat);
+                if x < lanes_rect.left() - 1.0 || x > lanes_rect.right() + 1.0 {
+                    continue;
+                }
+                painter.line_segment(
+                    [
+                        pos2(x, ruler_rect.bottom() - 5.0),
+                        pos2(x, ruler_rect.bottom()),
+                    ],
+                    Stroke::new(1.0, palette::N5),
+                );
+            }
         }
 
         // Hover time indicator.
@@ -2880,11 +3026,11 @@ impl<'a> TimelineWidget<'a> {
                     + ((pointer.x - lanes_rect.left()) / self.state.pixels_per_second.max(1.0))
                         as f64;
                 painter.text(
-                    pos2(ruler_rect.right() - 8.0, ruler_rect.top() + 4.0),
+                    pos2(ruler_rect.right() - 8.0, ruler_rect.top() + 3.0),
                     Align2::RIGHT_TOP,
                     format_timecode((hover_seconds * sample_rate as f64) as i64, sample_rate),
-                    FontId::monospace(11.0),
-                    ACCENT,
+                    font_data(11.0),
+                    palette::A500,
                 );
             }
         }
@@ -2904,35 +3050,53 @@ impl<'a> TimelineWidget<'a> {
         _sample_rate: u32,
     ) {
         let lane_color = if index.is_multiple_of(2) {
-            BG_TRACK
+            palette::N0
         } else {
-            BG_TRACK_ALT
+            palette::N1
         };
         let clipped_header = header_rect.intersect(body_rect);
         let clipped_lane = lane_rect.intersect(lanes_rect);
         if clipped_header.is_positive() {
-            let accent = Color32::from_rgb(track.color[0], track.color[1], track.color[2]);
-            let header_top = BG_RAISED.lerp_to_gamma(accent, 0.20);
-            let header_bottom = BG_DARKEST.lerp_to_gamma(accent, 0.05);
-            paint_vertical_gradient(painter, clipped_header, header_top, header_bottom);
-            painter.line_segment(
-                [clipped_header.left_top(), clipped_header.right_top()],
-                Stroke::new(1.0, Color32::from_white_alpha(10)),
-            );
+            let tone = track_tone(track.color);
+            let selected = self.state.selected_track == Some(track.id);
+
+            // §7.5: flat header surface; selection is a tint plus a right rule.
+            let fill = if selected {
+                palette::N2.lerp_to_gamma(palette::A900, 0.60)
+            } else {
+                palette::N2
+            };
+            painter.rect_filled(clipped_header, CornerRadius::ZERO, fill);
             painter.line_segment(
                 [clipped_header.left_bottom(), clipped_header.right_bottom()],
-                Stroke::new(1.0, GRID_FAINT),
+                Stroke::new(1.0, palette::N4),
             );
+            if selected {
+                let rule = Rect::from_min_max(
+                    pos2(clipped_header.right() - 2.0, clipped_header.top()),
+                    clipped_header.right_bottom(),
+                );
+                painter.rect_filled(rule, CornerRadius::ZERO, palette::A500);
+            }
+
+            // Track colour bar.
             let accent_bar = Rect::from_min_max(
-                pos2(clipped_header.left(), clipped_header.top()),
-                pos2(clipped_header.left() + 5.0, clipped_header.bottom()),
+                clipped_header.left_top(),
+                pos2(
+                    clipped_header.left() + HEADER_COLOR_BAR_WIDTH,
+                    clipped_header.bottom(),
+                ),
             );
-            paint_vertical_gradient(painter, accent_bar, accent, accent.gamma_multiply(0.42));
+            painter.rect_filled(accent_bar, CornerRadius::ZERO, tone);
+
+            let content_left = clipped_header.left() + HEADER_COLOR_BAR_WIDTH + 8.0;
+            let chip_left = header_badge_rect(clipped_header, 0).1.left();
+            let name_right = (chip_left - 8.0).max(content_left + 24.0);
             let name_clip = Rect::from_min_max(
-                pos2(clipped_header.left() + 8.0, clipped_header.top()),
-                pos2(clipped_header.right() - 10.0, clipped_header.bottom()),
+                pos2(content_left, clipped_header.top() + 3.0),
+                pos2(name_right, clipped_header.top() + 21.0),
             );
-            let name_font = FontId::proportional(16.0);
+            let name_font = font_ui_semibold(13.0);
             let name = ellipsize(
                 painter,
                 &track.name,
@@ -2940,56 +3104,94 @@ impl<'a> TimelineWidget<'a> {
                 (name_clip.width() - 2.0).max(10.0),
             );
             painter.with_clip_rect(name_clip).text(
-                pos2(clipped_header.left() + 11.0, clipped_header.top() + 4.0),
+                pos2(content_left, clipped_header.top() + 4.0),
                 Align2::LEFT_TOP,
                 name,
                 name_font,
-                TEXT,
+                palette::N9,
             );
-            let meta_clip = Rect::from_min_max(
-                pos2(clipped_header.left() + 8.0, clipped_header.top() + 24.0),
-                pos2(clipped_header.right() - 98.0, clipped_header.bottom()),
-            );
-            let meta_font = FontId::proportional(13.0);
-            let meta = ellipsize(
-                painter,
-                &format!("{}  ·  {:.1} dB", track.kind.label(), track.gain_db),
-                meta_font.clone(),
-                (meta_clip.width() - 2.0).max(10.0),
-            );
-            painter.with_clip_rect(meta_clip).text(
-                pos2(clipped_header.left() + 11.0, clipped_header.top() + 26.0),
-                Align2::LEFT_TOP,
-                meta,
-                meta_font,
-                TEXT_DIM,
-            );
-            self.paint_header_badges(painter, clipped_header, track);
-            // Pan knob icon from Inkscape plus a compact position slider.
-            let pan_y = clipped_header.bottom() - 14.0;
-            let pan_icon = if track.pan < -0.01 {
-                &self.icons.pan_left
-            } else if track.pan > 0.01 {
-                &self.icons.pan_right
-            } else {
-                &self.icons.pan_center
-            };
-            paint_icon(
-                painter,
-                pan_icon,
-                Rect::from_center_size(pos2(clipped_header.left() + 20.0, pan_y), vec2(16.0, 16.0)),
-                TEXT_DIM,
-            );
-            let pan_left = clipped_header.left() + 36.0;
-            let pan_right = clipped_header.right() - 12.0;
-            if pan_right > pan_left {
-                painter.line_segment(
-                    [pos2(pan_left, pan_y), pos2(pan_right, pan_y)],
-                    Stroke::new(1.0, GRID_FAINT),
+
+            let controls_y = clipped_header.bottom() - 12.0;
+            if clipped_header.height() >= 46.0 {
+                let meta_font = font_ui(11.0);
+                let meta = format!("{} · {:.1} dB", track.kind.label(), track.gain_db);
+                let meta = ellipsize(
+                    painter,
+                    &meta,
+                    meta_font.clone(),
+                    (clipped_header.right() - 8.0 - content_left).max(10.0),
                 );
-                let pan_x =
-                    pan_left + (pan_right - pan_left) * (track.pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
-                painter.circle_filled(pos2(pan_x, pan_y), 2.8, TEXT_DIM);
+                let meta_clip = Rect::from_min_max(
+                    pos2(content_left, clipped_header.top() + 21.0),
+                    pos2(clipped_header.right() - 8.0, clipped_header.top() + 36.0),
+                );
+                painter.with_clip_rect(meta_clip).text(
+                    pos2(content_left, clipped_header.top() + 21.0),
+                    Align2::LEFT_TOP,
+                    meta,
+                    meta_font,
+                    palette::N7,
+                );
+            }
+
+            self.paint_header_badges(painter, clipped_header, track);
+
+            if clipped_header.height() >= 62.0 {
+                let fader_left = content_left;
+                let fader_right =
+                    (fader_left + HEADER_FADER_WIDTH).min(clipped_header.right() - 2.0 - 84.0);
+                if fader_right - fader_left >= 24.0 {
+                    let track_rect = Rect::from_min_max(
+                        pos2(fader_left, controls_y - 2.0),
+                        pos2(fader_right, controls_y + 2.0),
+                    );
+                    painter.rect_filled(track_rect, CornerRadius::same(2), palette::N4);
+                    let amount = ((track.gain_db - HEADER_MIN_GAIN_DB)
+                        / (HEADER_MAX_GAIN_DB - HEADER_MIN_GAIN_DB))
+                        .clamp(0.0, 1.0);
+                    if amount > 0.0 {
+                        let fill = Rect::from_min_size(
+                            track_rect.min,
+                            vec2(track_rect.width() * amount, track_rect.height()),
+                        );
+                        painter.rect_filled(fill, CornerRadius::same(2), palette::A500);
+                    }
+                    painter.circle_filled(
+                        pos2(fader_left + (fader_right - fader_left) * amount, controls_y),
+                        4.0,
+                        palette::N9,
+                    );
+
+                    // Compact pan readout keeps the information the old header
+                    // showed without stealing the fader's primary position.
+                    let pan_icon = if track.pan < -0.01 {
+                        &self.icons.pan_left
+                    } else if track.pan > 0.01 {
+                        &self.icons.pan_right
+                    } else {
+                        &self.icons.pan_center
+                    };
+                    paint_icon(
+                        painter,
+                        pan_icon,
+                        Rect::from_center_size(
+                            pos2(fader_right + 18.0, controls_y),
+                            vec2(12.0, 12.0),
+                        ),
+                        palette::N7,
+                    );
+                    let pan_left = fader_right + 28.0;
+                    let pan_right = clipped_header.right() - 10.0;
+                    if pan_right - pan_left >= 20.0 {
+                        painter.line_segment(
+                            [pos2(pan_left, controls_y), pos2(pan_right, controls_y)],
+                            Stroke::new(1.0, palette::N5),
+                        );
+                        let pan_x = pan_left
+                            + (pan_right - pan_left) * (track.pan.clamp(-1.0, 1.0) + 1.0) * 0.5;
+                        painter.circle_filled(pos2(pan_x, controls_y), 3.0, palette::N8);
+                    }
+                }
             }
         }
         if clipped_lane.is_positive() {
@@ -2999,7 +3201,7 @@ impl<'a> TimelineWidget<'a> {
                     pos2(clipped_lane.left(), clipped_lane.bottom()),
                     pos2(clipped_lane.right(), clipped_lane.bottom()),
                 ],
-                Stroke::new(1.0, GRID_FAINT),
+                Stroke::new(1.0, palette::N4),
             );
             // Center line for empty tracks.
             painter.line_segment(
@@ -3007,7 +3209,7 @@ impl<'a> TimelineWidget<'a> {
                     pos2(clipped_lane.left(), clipped_lane.center().y),
                     pos2(clipped_lane.right(), clipped_lane.center().y),
                 ],
-                Stroke::new(1.0, GRID_FAINT.gamma_multiply(0.5)),
+                Stroke::new(1.0, palette::N4.gamma_multiply(0.5)),
             );
         }
     }
@@ -3018,29 +3220,41 @@ impl<'a> TimelineWidget<'a> {
         header_rect: Rect,
         track: &klyntone_core::Track,
     ) {
-        let colors = [
-            Color32::from_rgb(210, 120, 80),
-            Color32::from_rgb(220, 190, 90),
-            Color32::from_rgb(220, 80, 80),
-        ];
+        let tones = [palette::MUTE, palette::SOLO, palette::REC];
         let icons = [&self.icons.mute, &self.icons.solo, &self.icons.arm];
         let active = [track.muted, track.solo, track.armed];
+        let pointer = painter.ctx().pointer_hover_pos();
         for (index, (icon, is_active)) in icons.iter().zip(active.iter()).enumerate() {
             let (_, rect) = header_badge_rect(header_rect, index);
-            painter.rect_filled(
-                rect,
-                CornerRadius::same(3),
-                if *is_active {
-                    colors[index].gamma_multiply(0.9)
-                } else {
-                    BG_DARKEST
-                },
-            );
+            let hovered = pointer.is_some_and(|pointer| rect.contains(pointer));
+            let fill = if *is_active {
+                tones[index]
+            } else if hovered {
+                palette::N4
+            } else {
+                palette::N3
+            };
+            painter.rect_filled(rect, CornerRadius::same(radius::CONTROL), fill);
+            if !*is_active {
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(radius::CONTROL),
+                    Stroke::new(1.0, if hovered { palette::N6 } else { palette::N5 }),
+                    StrokeKind::Inside,
+                );
+            }
+            let tint = if *is_active {
+                palette::N0
+            } else if hovered {
+                palette::N9
+            } else {
+                palette::N7
+            };
             paint_icon(
                 painter,
                 icon,
-                Rect::from_center_size(rect.center(), vec2(20.0, 20.0)),
-                if *is_active { Color32::BLACK } else { TEXT_DIM },
+                Rect::from_center_size(rect.center(), vec2(14.0, 14.0)),
+                tint,
             );
         }
     }
@@ -3066,67 +3280,74 @@ impl<'a> TimelineWidget<'a> {
             return;
         }
         let selected = self.state.selected_midi == Some((track_id, clip.id));
-        let base = [196, 150, 76];
-        painter.rect_filled(clip_rect, CornerRadius::same(4), shade(base, 0.45));
-        painter.rect_stroke(
-            clip_rect,
-            CornerRadius::same(4),
-            Stroke::new(
-                if selected { 1.5 } else { 1.0 },
-                if selected { ACCENT_WARM } else { GRID },
-            ),
-            StrokeKind::Inside,
-        );
-        let strip = Rect::from_min_max(
-            clip_rect.min,
-            pos2(clip_rect.right(), clip_rect.top() + 16.0),
-        );
-        painter.rect_filled(
-            strip,
-            CornerRadius {
-                nw: 4,
-                ne: 4,
-                sw: 0,
-                se: 0,
-            },
-            shade(base, 0.82),
-        );
-        painter.text(
+        let tone = self
+            .project
+            .track(track_id)
+            .map_or(palette::TRACKS[0], |track| track_tone(track.color));
+        let muted = self
+            .project
+            .track(track_id)
+            .is_some_and(|track| track.muted);
+        let dragging = self.state.drag.is_some_and(|drag| {
+            drag.target == DragTarget::Midi && drag.track == track_id && drag.clip == clip.id
+        });
+        let opacity = clip_opacity(muted, dragging);
+
+        if selected {
+            paint_clip_glow(&painter.with_clip_rect(lane_rect), clip_rect);
+        }
+        let inner = paint_clip_body(painter, clip_rect, tone, opacity);
+        painter.with_clip_rect(clip_rect).text(
             pos2(clip_rect.left() + 5.0, clip_rect.top() + 3.0),
             Align2::LEFT_TOP,
             &clip.name,
-            FontId::proportional(10.5),
-            Color32::from_rgb(245, 236, 210),
+            font_ui_medium(11.0),
+            with_opacity(palette::N0, opacity),
         );
-        paint_clip_edge_handles(painter, clip_rect);
 
-        let inner = Rect::from_min_max(pos2(clip_rect.left(), strip.bottom()), clip_rect.max);
-        if inner.height() <= 2.0 {
-            return;
-        }
-        let samples_per_beat = self.project.tempo.samples_per_beat(sample_rate);
-        let clip_end = start + duration;
-        for note in &clip.notes {
-            let note_start = start + (note.start_beats * samples_per_beat) as i64;
-            let note_end = note_start + (note.duration_beats * samples_per_beat) as i64;
-            // Notes outside the stretched/trimmed area stay invisible without
-            // being deleted from the clip data.
-            if note_end <= start || note_start >= clip_end {
-                continue;
+        if inner.height() > 2.0 {
+            let samples_per_beat = self.project.tempo.samples_per_beat(sample_rate);
+            let clip_end = start + duration;
+            for note in &clip.notes {
+                let note_start = start + (note.start_beats * samples_per_beat) as i64;
+                let note_end = note_start + (note.duration_beats * samples_per_beat) as i64;
+                // Notes outside the stretched/trimmed area stay invisible without
+                // being deleted from the clip data.
+                if note_end <= start || note_start >= clip_end {
+                    continue;
+                }
+                let nx0 = sample_to_x(note_start).clamp(inner.left(), inner.right());
+                let nx1 = sample_to_x(note_end).clamp(inner.left(), inner.right());
+                if nx1 <= nx0 {
+                    continue;
+                }
+                let pitch = note.pitch.clamp(24, 96) as f32;
+                let y = inner.bottom() - ((pitch - 24.0) / 72.0) * (inner.height() - 2.0) - 1.0;
+                painter.rect_filled(
+                    Rect::from_min_max(pos2(nx0, y), pos2(nx1, (y + 2.0).min(inner.bottom()))),
+                    CornerRadius::ZERO,
+                    with_opacity(palette::N0, 0.85 * opacity),
+                );
             }
-            let nx0 = sample_to_x(note_start).clamp(inner.left(), inner.right());
-            let nx1 = sample_to_x(note_end).clamp(inner.left(), inner.right());
-            if nx1 <= nx0 {
-                continue;
-            }
-            let pitch = note.pitch.clamp(24, 96) as f32;
-            let y = inner.bottom() - ((pitch - 24.0) / 72.0) * (inner.height() - 2.0) - 1.0;
-            painter.rect_filled(
-                Rect::from_min_max(pos2(nx0, y), pos2(nx1, (y + 2.0).min(inner.bottom()))),
-                CornerRadius::ZERO,
-                Color32::from_white_alpha(150),
-            );
         }
+
+        painter.rect_stroke(
+            clip_rect,
+            CornerRadius::same(radius::CONTROL),
+            Stroke::new(
+                if selected { 1.5 } else { 1.0 },
+                if selected {
+                    palette::A400
+                } else {
+                    with_opacity(palette::N5, opacity)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        if dragging {
+            paint_dashed_rect(painter, clip_rect, Stroke::new(1.0, palette::A400));
+        }
+        paint_clip_edge_handles(painter, clip_rect);
     }
 
     fn paint_clip(
@@ -3152,41 +3373,36 @@ impl<'a> TimelineWidget<'a> {
             return;
         }
 
-        let base = clip.color.unwrap_or(track_color);
-        let fill = shade(base, 0.62);
+        let tone = track_tone(clip.color.unwrap_or(track_color));
         let selected = self.state.selected_clip == Some((track_id, clip.id));
-        painter.rect_filled(clip_rect, CornerRadius::same(4), fill);
-        painter.rect_stroke(
-            clip_rect,
-            CornerRadius::same(4),
-            Stroke::new(
-                if selected { 1.5 } else { 1.0 },
-                if selected { ACCENT } else { GRID },
-            ),
-            StrokeKind::Inside,
-        );
+        let muted = self
+            .project
+            .track(track_id)
+            .is_some_and(|track| track.muted);
+        let dragging = self.state.drag.is_some_and(|drag| {
+            drag.target == DragTarget::Audio && drag.track == track_id && drag.clip == clip.id
+        });
+        let opacity = clip_opacity(muted, dragging);
 
-        // Header strip inside the clip.
-        let strip = Rect::from_min_max(
-            clip_rect.min,
-            pos2(clip_rect.right(), clip_rect.top() + 16.0),
-        );
-        painter.rect_filled(
-            strip,
-            CornerRadius {
-                nw: 4,
-                ne: 4,
-                sw: 0,
-                se: 0,
-            },
-            shade(base, 0.92),
-        );
-        painter.text(
+        if selected {
+            paint_clip_glow(&painter.with_clip_rect(lane_rect), clip_rect);
+        }
+        let inner = paint_clip_body(painter, clip_rect, tone, opacity);
+        painter.with_clip_rect(clip_rect).text(
             pos2(clip_rect.left() + 5.0, clip_rect.top() + 3.0),
             Align2::LEFT_TOP,
             &clip.name,
-            FontId::proportional(10.5),
-            Color32::from_rgb(240, 245, 252),
+            font_ui_medium(11.0),
+            with_opacity(palette::N0, opacity),
+        );
+
+        // §7.6: a single centre rule ties the waveform together.
+        painter.line_segment(
+            [
+                pos2(inner.left() + 1.0, inner.center().y),
+                pos2(inner.right() - 1.0, inner.center().y),
+            ],
+            Stroke::new(1.0, with_opacity(palette::N4, opacity)),
         );
 
         if is_video {
@@ -3201,13 +3417,13 @@ impl<'a> TimelineWidget<'a> {
             let visible = (asset_duration - offset).clamp(0, duration);
             let split_x = sample_to_x(start + visible).clamp(clip_rect.left(), clip_rect.right());
             let content_rect = Rect::from_min_max(clip_rect.min, pos2(split_x, clip_rect.bottom()));
-            self.paint_filmstrip(painter, content_rect, strip.bottom(), clip.asset_id);
+            self.paint_filmstrip(painter, content_rect, inner.top(), clip.asset_id);
             if split_x < clip_rect.right() - 0.5 {
                 // Beyond the asset duration: an intentionally empty black area.
                 painter.rect_filled(
-                    Rect::from_min_max(pos2(split_x, strip.bottom()), clip_rect.max),
+                    Rect::from_min_max(pos2(split_x, inner.top()), clip_rect.max),
                     CornerRadius::ZERO,
-                    Color32::from_black_alpha(80),
+                    with_opacity(palette::N0, 0.5 * opacity),
                 );
             }
         } else if let Some(peaks) = self.waveforms.get(&clip.asset_id) {
@@ -3219,32 +3435,26 @@ impl<'a> TimelineWidget<'a> {
             self.paint_waveform(
                 painter,
                 clip_rect,
-                strip.bottom(),
+                inner.top(),
                 peaks,
                 offset,
                 duration,
                 sample_rate,
                 waveform_scale,
-            );
-        } else {
-            painter.line_segment(
-                [
-                    pos2(clip_rect.left() + 2.0, clip_rect.center().y),
-                    pos2(clip_rect.right() - 2.0, clip_rect.center().y),
-                ],
-                Stroke::new(1.0, Color32::from_black_alpha(90)),
+                with_opacity(tone, 0.9 * opacity),
             );
         }
 
-        // Fades.
+        // Fades: 1px n6 at 40% (§7.6).
+        let fade_stroke = Stroke::new(1.0, with_opacity(palette::N6, 0.4 * opacity));
         if clip.fade_in > 0 {
             let x = sample_to_x(start + clip.fade_in).clamp(clip_rect.left(), clip_rect.right());
             painter.line_segment(
                 [
                     pos2(clip_rect.left(), clip_rect.bottom()),
-                    pos2(x, clip_rect.top() + 16.0),
+                    pos2(x, inner.top()),
                 ],
-                Stroke::new(1.0, Color32::from_white_alpha(80)),
+                fade_stroke,
             );
         }
         if clip.fade_out > 0 {
@@ -3252,16 +3462,32 @@ impl<'a> TimelineWidget<'a> {
                 .clamp(clip_rect.left(), clip_rect.right());
             painter.line_segment(
                 [
-                    pos2(x, clip_rect.top() + 16.0),
+                    pos2(x, inner.top()),
                     pos2(clip_rect.right(), clip_rect.bottom()),
                 ],
-                Stroke::new(1.0, Color32::from_white_alpha(80)),
+                fade_stroke,
             );
         }
 
         // Volume and pan envelopes (drawn above the waveform).
-        self.paint_clip_envelopes(painter, track_id, clip, full_clip_rect);
+        self.paint_clip_envelopes(painter, track_id, clip, full_clip_rect, opacity);
 
+        painter.rect_stroke(
+            clip_rect,
+            CornerRadius::same(radius::CONTROL),
+            Stroke::new(
+                if selected { 1.5 } else { 1.0 },
+                if selected {
+                    palette::A400
+                } else {
+                    with_opacity(palette::N5, opacity)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        if dragging {
+            paint_dashed_rect(painter, clip_rect, Stroke::new(1.0, palette::A400));
+        }
         paint_clip_edge_handles(painter, clip_rect);
     }
 
@@ -3288,15 +3514,15 @@ impl<'a> TimelineWidget<'a> {
                         texture.id(),
                         tile,
                         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                        Color32::WHITE,
+                        palette::N9,
                     );
                 }
-                painter.rect_filled(area, CornerRadius::ZERO, Color32::from_black_alpha(20));
+                painter.rect_filled(area, CornerRadius::ZERO, with_opacity(palette::N0, 0.12));
                 return;
             }
         }
         // Placeholder filmstrip for a video clip without thumbnails.
-        let sprocket_color = Color32::from_black_alpha(80);
+        let sprocket_color = with_opacity(palette::N0, 0.5);
         let mut x = area.left() + 8.0;
         while x < area.right() {
             painter.line_segment(
@@ -3309,8 +3535,8 @@ impl<'a> TimelineWidget<'a> {
             area.center(),
             Align2::CENTER_CENTER,
             "VIDEO",
-            FontId::proportional(11.0),
-            Color32::from_white_alpha(120),
+            font_ui(11.0),
+            palette::N8,
         );
     }
 
@@ -3324,6 +3550,7 @@ impl<'a> TimelineWidget<'a> {
         duration: i64,
         sample_rate: u32,
         waveform_scale: f32,
+        color: Color32,
     ) {
         if peaks.levels.is_empty() {
             return;
@@ -3376,7 +3603,7 @@ impl<'a> TimelineWidget<'a> {
             let y1 = center_y - min.clamp(-1.0, 1.0) * scaled_half_height;
             painter.line_segment(
                 [pos2(x, y0), pos2(x, y1.max(y0 + 1.0))],
-                Stroke::new(1.0, Color32::from_rgb(15, 20, 26)),
+                Stroke::new(1.0, color),
             );
         }
     }
@@ -3389,6 +3616,7 @@ impl<'a> TimelineWidget<'a> {
         track_id: TrackId,
         clip: &Clip,
         clip_rect: Rect,
+        opacity: f32,
     ) {
         if clip_rect.height() <= CLIP_STRIP_HEIGHT + 3.0 {
             return;
@@ -3401,9 +3629,9 @@ impl<'a> TimelineWidget<'a> {
         // Pan first so the volume line, which spans the whole clip height, stays
         // on top where the two cross.
         for (kind, points) in [(EnvelopeKind::Pan, pan), (EnvelopeKind::Volume, volume)] {
-            paint_envelope_line(&painter, clip_rect, bands, kind, points, selected);
+            paint_envelope_line(&painter, clip_rect, bands, kind, points, selected, opacity);
             if selected {
-                paint_envelope_vertices(&painter, clip_rect, bands, kind, points);
+                paint_envelope_vertices(&painter, clip_rect, bands, kind, points, opacity);
             }
         }
 
@@ -3466,16 +3694,18 @@ fn paint_envelope_line(
     kind: EnvelopeKind,
     points: &[EnvelopePoint],
     selected: bool,
+    opacity: f32,
 ) {
     let base = match kind {
-        EnvelopeKind::Volume => Color32::from_rgb(250, 228, 118),
-        EnvelopeKind::Pan => Color32::from_rgb(150, 214, 245),
+        EnvelopeKind::Volume => palette::WARNING,
+        EnvelopeKind::Pan => palette::A300,
     };
     let color = if selected {
         base
     } else {
         base.gamma_multiply(0.35)
     };
+    let color = with_opacity(color, opacity);
     let width = match kind {
         EnvelopeKind::Volume => {
             if selected {
@@ -3514,7 +3744,7 @@ fn paint_envelope_line(
     // A dark halo keeps the volume line readable over the waveform and where it
     // crosses the pan line.
     if kind == EnvelopeKind::Volume {
-        let halo = Stroke::new(width + 1.4, Color32::from_black_alpha(120));
+        let halo = Stroke::new(width + 1.4, with_opacity(palette::N0, 0.6 * opacity));
         for pair in path.windows(2) {
             painter.line_segment([pair[0], pair[1]], halo);
         }
@@ -3531,10 +3761,11 @@ fn paint_envelope_vertices(
     bands: EnvelopeBands,
     kind: EnvelopeKind,
     points: &[EnvelopePoint],
+    opacity: f32,
 ) {
     let color = match kind {
-        EnvelopeKind::Volume => Color32::from_rgb(255, 230, 150),
-        EnvelopeKind::Pan => Color32::from_rgb(170, 225, 255),
+        EnvelopeKind::Volume => palette::WARNING,
+        EnvelopeKind::Pan => palette::A300,
     };
     for point in points {
         let center = pos2(
@@ -3542,11 +3773,11 @@ fn paint_envelope_vertices(
             bands.y(kind, point.value),
         );
         let rect = Rect::from_center_size(center, vec2(CLIP_ENVELOPE_VERTEX, CLIP_ENVELOPE_VERTEX));
-        painter.rect_filled(rect, CornerRadius::same(1), color);
+        painter.rect_filled(rect, CornerRadius::same(1), with_opacity(color, opacity));
         painter.rect_stroke(
             rect,
             CornerRadius::same(1),
-            Stroke::new(1.0, Color32::from_black_alpha(170)),
+            Stroke::new(1.0, with_opacity(palette::N0, 0.7 * opacity)),
             StrokeKind::Inside,
         );
     }
@@ -3566,8 +3797,8 @@ fn paint_envelope_tooltip(
     ));
     let galley = painter.layout_no_wrap(
         format_envelope_value(kind, value),
-        FontId::monospace(10.0),
-        TEXT,
+        font_data(10.0),
+        palette::N9,
     );
     let size = galley.size() + vec2(8.0, 5.0);
     let mut min = pos2(anchor.x - size.x * 0.5, anchor.y - size.y - 8.0);
@@ -3579,8 +3810,8 @@ fn paint_envelope_tooltip(
         (clip_rect.right() - size.x).max(clip_rect.left()),
     );
     let rect = Rect::from_min_size(min, size);
-    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_black_alpha(215));
-    painter.galley(rect.min + vec2(4.0, 2.5), galley, TEXT);
+    painter.rect_filled(rect, CornerRadius::same(4), with_opacity(palette::N0, 0.9));
+    painter.galley(rect.min + vec2(4.0, 2.5), galley, palette::N9);
 }
 
 /// Draws the two trim handles of a clip. They stay subtle until the pointer
@@ -3595,9 +3826,9 @@ fn paint_clip_edge_handles(painter: &egui::Painter, clip_rect: Rect) {
                 && pointer.y <= clip_rect.bottom()
         });
         let color = if hovered {
-            ACCENT
+            palette::A400
         } else {
-            Color32::from_white_alpha(45)
+            with_opacity(palette::N7, 0.4)
         };
         let half_width = if hovered { 1.5 } else { 1.0 };
         let handle = Rect::from_min_max(
@@ -3610,7 +3841,7 @@ fn paint_clip_edge_handles(painter: &egui::Painter, clip_rect: Rect) {
 
 fn ellipsize(painter: &egui::Painter, text: &str, font: FontId, max_width: f32) -> String {
     if painter
-        .layout_no_wrap(text.to_owned(), font.clone(), TEXT)
+        .layout_no_wrap(text.to_owned(), font.clone(), palette::N9)
         .size()
         .x
         <= max_width
@@ -3623,7 +3854,7 @@ fn ellipsize(painter: &egui::Painter, text: &str, font: FontId, max_width: f32) 
         candidate.push(character);
         candidate.push('…');
         if painter
-            .layout_no_wrap(candidate, font.clone(), TEXT)
+            .layout_no_wrap(candidate, font.clone(), palette::N9)
             .size()
             .x
             > max_width
@@ -3635,17 +3866,6 @@ fn ellipsize(painter: &egui::Painter, text: &str, font: FontId, max_width: f32) 
     result.push('…');
     result
 }
-
-const TRACK_COLOR_PALETTE: [[u8; 3]; 8] = [
-    [61, 156, 190],
-    [181, 138, 74],
-    [128, 103, 181],
-    [94, 148, 112],
-    [190, 92, 112],
-    [196, 196, 96],
-    [92, 172, 168],
-    [150, 150, 160],
-];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrackMenuEntry {
@@ -3910,21 +4130,22 @@ fn track_context_menu_ui(
             TrackMenuEntry::Color => {
                 ui.menu_button(label, |ui| {
                     ui.horizontal(|ui| {
-                        for color in TRACK_COLOR_PALETTE {
-                            let button = egui::Button::new("")
-                                .min_size(vec2(22.0, 18.0))
-                                .fill(Color32::from_rgb(color[0], color[1], color[2]));
+                        for tone in palette::TRACKS {
+                            let button =
+                                egui::Button::new("").min_size(vec2(22.0, 18.0)).fill(tone);
                             if ui
                                 .add(button)
                                 .on_hover_text(format!(
                                     "#{:02X}{:02X}{:02X}",
-                                    color[0], color[1], color[2]
+                                    tone.r(),
+                                    tone.g(),
+                                    tone.b()
                                 ))
                                 .clicked()
                             {
                                 actions.push(TimelineAction::SetTrackColor {
                                     track: track.id,
-                                    color,
+                                    color: [tone.r(), tone.g(), tone.b()],
                                 });
                                 ui.close();
                             }
@@ -3986,19 +4207,111 @@ fn header_badge_rect(header_rect: Rect, index: usize) -> (HeaderBadge, Rect) {
         1 => HeaderBadge::Solo,
         _ => HeaderBadge::Arm,
     };
-    let x = header_rect.right() - 8.0 - (2 - index) as f32 * 29.0;
+    let right =
+        header_rect.right() - 8.0 - (2 - index) as f32 * (HEADER_CHIP_SIZE + HEADER_CHIP_GAP);
     (
         badge,
-        Rect::from_min_size(pos2(x - 26.0, header_rect.top() + 25.0), vec2(26.0, 24.0)),
+        Rect::from_min_size(
+            pos2(right - HEADER_CHIP_SIZE, header_rect.top() + 6.0),
+            vec2(HEADER_CHIP_SIZE, HEADER_CHIP_SIZE),
+        ),
     )
 }
 
-fn shade(color: [u8; 3], factor: f32) -> Color32 {
-    Color32::from_rgb(
-        (color[0] as f32 * factor) as u8,
-        (color[1] as f32 * factor) as u8,
-        (color[2] as f32 * factor) as u8,
-    )
+/// Maps a project colour to the nearest approved track tone (§3.3).
+///
+/// Projects may still carry the legacy defaults or a hand-picked RGB value;
+/// snapping to [`palette::TRACKS`] keeps every drawn surface inside the palette
+/// while preserving the user's intent.
+fn track_tone(color: [u8; 3]) -> Color32 {
+    palette::TRACKS
+        .iter()
+        .copied()
+        .min_by_key(|tone| {
+            let dr = tone.r() as i32 - color[0] as i32;
+            let dg = tone.g() as i32 - color[1] as i32;
+            let db = tone.b() as i32 - color[2] as i32;
+            dr * dr + dg * dg + db * db
+        })
+        .unwrap_or(palette::TRACKS[0])
+}
+
+/// Multiplies a colour's alpha by `opacity`, so muted and dragged clips fade
+/// over the lane instead of turning into a different solid colour.
+fn with_opacity(color: Color32, opacity: f32) -> Color32 {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity >= 0.999 {
+        return color;
+    }
+    let alpha = (color.a() as f32 * opacity).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+/// §7.6: muted clips paint at 45%, dragged clips at 70%.
+fn clip_opacity(muted: bool, dragging: bool) -> f32 {
+    let base = if muted { 0.45 } else { 1.0 };
+    if dragging { base * 0.70 } else { base }
+}
+
+/// Paints the clip base, the tone gradient body and the 16px title strip.
+/// Returns the body rect below the strip.
+fn paint_clip_body(painter: &egui::Painter, rect: Rect, tone: Color32, opacity: f32) -> Rect {
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(radius::CONTROL),
+        with_opacity(palette::N3, opacity),
+    );
+
+    let strip = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + CLIP_STRIP_HEIGHT));
+    let inner = Rect::from_min_max(
+        pos2(rect.left() + 1.0, strip.bottom()),
+        pos2(rect.right() - 1.0, rect.bottom() - 1.0),
+    );
+    if inner.is_positive() && inner.height() > 1.0 {
+        paint_vertical_gradient(
+            painter,
+            inner,
+            with_opacity(palette::N3.lerp_to_gamma(tone, 0.15), opacity),
+            with_opacity(palette::N3.lerp_to_gamma(tone, 0.30), opacity),
+        );
+    }
+    painter.rect_filled(
+        strip,
+        CornerRadius {
+            nw: radius::CONTROL,
+            ne: radius::CONTROL,
+            sw: 0,
+            se: 0,
+        },
+        with_opacity(palette::N3.lerp_to_gamma(tone, 0.90), opacity),
+    );
+    inner
+}
+
+/// Soft 8px `a500` halo around a selected clip (§7.6).
+fn paint_clip_glow(painter: &egui::Painter, rect: Rect) {
+    for (spread, width, alpha) in [(1.0, 2.0, 64.0), (3.0, 4.0, 32.0), (5.0, 4.0, 16.0)] {
+        painter.rect_stroke(
+            rect.expand(spread),
+            CornerRadius::same(radius::CONTROL.saturating_add(spread as u8)),
+            Stroke::new(width, with_opacity(palette::A500, alpha / 255.0)),
+            StrokeKind::Outside,
+        );
+    }
+}
+
+/// Dashed guide used by the clip drag ghost (§7.6).
+fn paint_dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke) {
+    let points = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+        rect.left_top(),
+    ];
+    for pair in points.windows(2) {
+        painter.extend(egui::Shape::dashed_line(pair, stroke, 4.0, 3.0));
+    }
 }
 
 // Kept as a convenience constructor for callers that prefer it over Default.
@@ -4011,6 +4324,23 @@ impl TimelineState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_colors_snap_to_the_approved_palette() {
+        for tone in palette::TRACKS {
+            assert_eq!(track_tone([tone.r(), tone.g(), tone.b()]), tone);
+        }
+        // Legacy project colours still resolve to one of the six tones, so the
+        // timeline never paints a colour outside the palette.
+        for legacy in [
+            [61, 156, 190],
+            [181, 138, 74],
+            [128, 103, 181],
+            [94, 148, 112],
+        ] {
+            assert!(palette::TRACKS.contains(&track_tone(legacy)));
+        }
+    }
 
     #[test]
     fn zoom_at_keeps_anchor_time_stable() {
@@ -4047,6 +4377,30 @@ mod tests {
         assert_eq!(clamp_track_height(88.0), 88.0);
         assert_eq!(clamp_track_height(10_000.0), MAX_TRACK_HEIGHT);
         assert_eq!(clamp_track_height(f32::NAN), MIN_TRACK_HEIGHT);
+    }
+
+    #[test]
+    fn add_track_footer_reserves_its_height_and_never_overlaps_the_body() {
+        // A timeline with room for the footer (the demo screenshot size).
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 200.0));
+        let layout = TimelineLayout::for_rect(rect);
+        let add_footer = layout.add_footer.expect("footer fits");
+        assert!((add_footer.height() - ADD_TRACK_FOOTER_HEIGHT).abs() < 0.01);
+        assert!(add_footer.top() >= layout.body.bottom());
+        assert_eq!(add_footer.bottom(), layout.footer.top());
+        assert_eq!(layout.body.bottom(), add_footer.top());
+        assert_eq!(layout.ruler.bottom(), layout.body.top());
+        assert_eq!(layout.lanes.left(), HEADER_WIDTH);
+        assert_eq!(layout.headers.right(), layout.lanes.left());
+        // The body no longer reaches into the footer: the header metadata of
+        // the first track cannot be clipped by the add-track strip.
+        assert!(layout.body.height() >= 88.0);
+
+        // A short timeline hides the footer instead of squeezing the tracks.
+        let short = Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 90.0));
+        let layout = TimelineLayout::for_rect(short);
+        assert!(layout.add_footer.is_none());
+        assert_eq!(layout.body.bottom(), layout.footer.top());
     }
 
     #[test]

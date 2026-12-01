@@ -13,6 +13,12 @@ rm -rf "$APPDIR"
 install -Dm755 target/release/klyntone "$APPDIR/usr/bin/klyntone"
 install -Dm644 packaging/klyntone.desktop "$APPDIR/usr/share/applications/klyntone.desktop"
 install -Dm644 packaging/klyntone.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/klyntone.svg"
+for size in 16 22 24 32 48 64 96 128 256 512; do
+  install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/klyntone.png" \
+    "$APPDIR/usr/share/icons/hicolor/${size}x${size}/apps/klyntone.png"
+done
+install -Dm644 packaging/icons/hicolor/256x256/apps/klyntone.png "$APPDIR/klyntone.png"
+ln -s klyntone.png "$APPDIR/.DirIcon"
 ln -s usr/share/icons/hicolor/scalable/apps/klyntone.svg "$APPDIR/klyntone.svg"
 ln -s usr/bin/klyntone "$APPDIR/AppRun"
 install -Dm644 LICENSE "$APPDIR/LICENSE"

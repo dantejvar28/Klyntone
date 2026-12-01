@@ -1,10 +1,10 @@
 use egui::{
-    Color32, CornerRadius, CursorIcon, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle,
-    Ui, pos2, vec2,
+    CornerRadius, CursorIcon, Rect, Response, Sense, Stroke, StrokeKind, TextureHandle, Ui, pos2,
+    vec2,
 };
 
 use crate::icons::paint_icon;
-use crate::theme::{ACCENT, BG_DARKEST, GRID, TEXT, TEXT_DIM};
+use crate::theme::palette;
 
 /// Horizontal logarithmic zoom control with a visible rail, end stops, icon
 /// endpoints and a draggable handle. Double-click resets to 80 px/s.
@@ -43,32 +43,36 @@ pub fn zoom_slider_sized(
     let hovered = response.hovered();
     let pressed = response.is_pointer_button_down_on();
 
-    // Rail: a light base with a dark groove makes the track and its end
-    // stops visible even when the handle is at the minimum.
-    painter.rect_filled(track, CornerRadius::same(5), Color32::from_rgb(49, 57, 69));
+    // Rail: a `n3` base with an `n0` groove makes the track and its end stops
+    // visible even when the handle is at the minimum (§7.2 tools).
+    painter.rect_filled(track, CornerRadius::same(5), palette::N3);
     painter.rect_stroke(
         track,
         CornerRadius::same(5),
-        Stroke::new(1.2, GRID),
+        Stroke::new(1.0, palette::N5),
         StrokeKind::Inside,
     );
     let groove = Rect::from_center_size(track.center(), vec2(track.width() - 2.0, 4.0));
-    painter.rect_filled(groove, CornerRadius::same(2), BG_DARKEST);
+    painter.rect_filled(groove, CornerRadius::same(2), palette::N0);
     let filled = Rect::from_min_max(groove.min, pos2(handle_x, groove.bottom()));
     painter.rect_filled(
         filled,
         CornerRadius::same(2),
-        ACCENT.gamma_multiply(if hovered || pressed { 1.0 } else { 0.85 }),
+        palette::A500.gamma_multiply(if hovered || pressed { 1.0 } else { 0.85 }),
     );
     // End stops.
     for x in [track.left(), track.right()] {
         painter.line_segment(
             [pos2(x, track.top() - 4.0), pos2(x, track.bottom() + 4.0)],
-            Stroke::new(1.5, TEXT_DIM),
+            Stroke::new(1.5, palette::N7),
         );
     }
     // Inkscape zoom endpoints replace the old "2 / 2k" character labels.
-    let icon_tint = if hovered || pressed { TEXT } else { TEXT_DIM };
+    let icon_tint = if hovered || pressed {
+        palette::N9
+    } else {
+        palette::N7
+    };
     paint_icon(
         painter,
         zoom_out,
@@ -84,17 +88,13 @@ pub fn zoom_slider_sized(
         ),
         icon_tint,
     );
-    // Handle.
+    // Handle: `n9` 12px with an `n0` border (§7.8 slider handle).
     let handle_radius = if hovered || pressed { 7.0 } else { 6.0 };
-    painter.circle_filled(
-        pos2(handle_x, track.center().y),
-        handle_radius,
-        if pressed { Color32::WHITE } else { TEXT },
-    );
+    painter.circle_filled(pos2(handle_x, track.center().y), handle_radius, palette::N9);
     painter.circle_stroke(
         pos2(handle_x, track.center().y),
         handle_radius,
-        Stroke::new(2.0, BG_DARKEST),
+        Stroke::new(2.0, palette::N0),
     );
 
     let mut changed = false;

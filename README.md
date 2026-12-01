@@ -124,22 +124,27 @@ puenteado con yabridge. El host fue probado con ZynAddSubFX y ZynChorus.
 
 ## Iconos
 
-Los iconos de transporte, mute/solo/arm y cierre son SVG en `assets/icons/` con
-una vista de 24 unidades y exportación a PNG de 96×96. Se generan con Inkscape:
+Los iconos de la UI viven como maestros SVG en `assets/icons/src/{24,16}/`
+(trazo 1.5 px en 24 y 1.25 px redibujado en 16) y se exportan a
+`assets/icons/png/{16,20,24,32}/` con Inkscape:
 
 ```bash
-./scripts/build-icons.sh
+./packaging/generate-ui-icons.sh
 ```
 
-También se pueden exportar a través del servidor MCP de Inkscape:
+El detalle del estilo, los gates de calidad y la tabla de tamaños están en
+[`assets/icons/src/README.md`](assets/icons/src/README.md) y en
+[`docs/ui-redesign-plan.md`](docs/ui-redesign-plan.md) §11.
 
-```bash
-uv run --with inkscape-mcp --with mcp python scripts/export_icons_mcp.py
-```
+El logo de marca es la excepción: `assets/icons/png/logo.png` (junto a
+`assets/icons/logo.svg`) es intocable y no lo genera el script de iconos de UI.
+Los iconos de la aplicación (Linux, Windows, macOS y favicon) se generan aparte
+desde [`assets/branding/klyntone-icon.svg`](assets/branding/klyntone-icon.svg)
+con `./packaging/generate-icons.sh`.
 
-La UI los embebe en el binario y los tiñe según el tema; no depende de Inkscape
-en tiempo de ejecución. Los botones tienen base, hover, estado presionado,
-estado activo y tooltips; el grupo de transporte usa un tamaño uniforme.
+La UI embebe los PNG en el binario y los tiñe según el tema; no depende de
+Inkscape en tiempo de ejecución. Los botones tienen base, hover, estado
+presionado, estado activo y tooltips; cada barra usa un tamaño uniforme.
 
 ## Empaquetado
 
@@ -159,6 +164,16 @@ AppImage/AppDir:
 
 Crea `packaging/Klyntone.AppDir`; si `appimagetool` está instalado, genera el
 `.AppImage`. El AppDir todavía no bundlea todas las bibliotecas del sistema.
+
+Los iconos de la app (Linux, Windows, macOS y favicon) se generan desde
+[`assets/branding/klyntone-icon.svg`](assets/branding/klyntone-icon.svg) con:
+
+```bash
+./packaging/generate-icons.sh
+```
+
+Los tamaños y archivos incluidos están documentados en
+[`packaging/icons/README.md`](packaging/icons/README.md).
 
 ## Tests
 

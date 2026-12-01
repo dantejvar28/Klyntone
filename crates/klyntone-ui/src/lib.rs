@@ -12,6 +12,7 @@ pub mod piano_roll;
 pub mod sample_editor;
 pub mod theme;
 pub mod timeline;
+pub mod ui_kit;
 pub mod video_monitor;
 pub mod zoom;
 

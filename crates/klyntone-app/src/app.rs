@@ -8,9 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use eframe::egui;
-use egui::{
-    Align, Color32, CornerRadius, FontId, Frame, Layout, RichText, Sense, Stroke, TextStyle, Vec2,
-};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, RichText, Sense, Stroke, TextStyle, Vec2};
 use klyntone_audio::{
     AudioEngine, ClipMix, EngineConfig, EngineHandle, InputConfig, InputEngine, InputHandle,
     MixSnapshot, ProjectProcessor as ProjectProcessorTrait, TrackMix, list_input_devices,
@@ -33,8 +31,8 @@ use klyntone_plugin::{
 use klyntone_ui::{
     EqBandValues, EqEditor, EqEditorState, IconSet, Knob, PianoRoll, PreviewEvent, SampleEditor,
     TimelineAction, TimelineState, TimelineWidget, VideoMonitor, VideoPanelPosition, apply_theme,
-    clamp_track_height, icon_button, icon_button_active, icon_button_framed, icon_label,
-    master_volume, paint_horizontal_gradient, paint_icon, paint_vertical_gradient, theme,
+    clamp_track_height, icon_button, icon_button_framed, icon_label, master_volume,
+    paint_horizontal_gradient, paint_icon, paint_vertical_gradient, theme, ui_kit,
     zoom_slider_sized,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -69,12 +67,62 @@ type ChannelMap = HashMap<AssetId, u16>;
 
 const STATUS_DURATION: Duration = Duration::from_secs(7);
 const ORCHESTRA_SCRIPT: &str = include_str!("../../../scripts/install_orchestra.sh");
+/// Smallest usable height for the bottom dock (tabs + editor).
+const MIN_BOTTOM_DOCK_HEIGHT: f32 = 160.0;
+
+/// Caps the bottom dock so the central timeline keeps
+/// [`MIN_TIMELINE_ONE_TRACK_HEIGHT`] and never clips a whole track.
+fn bottom_dock_max_height(available_height: f32) -> f32 {
+    (available_height - klyntone_ui::timeline::MIN_TIMELINE_ONE_TRACK_HEIGHT)
+        .clamp(MIN_BOTTOM_DOCK_HEIGHT, 900.0)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InspectorTab {
     Inspector,
     Mixer,
     Plugins,
+}
+
+/// Sections of the settings dialog (§7.19). The list is fixed and mirrors the
+/// navigation column on the left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsSection {
+    Audio,
+    Video,
+    Plugins,
+    Appearance,
+    Shortcuts,
+}
+
+impl SettingsSection {
+    const ALL: [Self; 5] = [
+        Self::Audio,
+        Self::Video,
+        Self::Plugins,
+        Self::Appearance,
+        Self::Shortcuts,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Audio => "Audio",
+            Self::Video => "Video",
+            Self::Plugins => "Plugins",
+            Self::Appearance => "Apariencia",
+            Self::Shortcuts => "Atajos",
+        }
+    }
+
+    fn icon(self, icons: &IconSet) -> &egui::TextureHandle {
+        match self {
+            Self::Audio => &icons.volume,
+            Self::Video => &icons.film_export,
+            Self::Plugins => &icons.puzzle,
+            Self::Appearance => &icons.settings,
+            Self::Shortcuts => &icons.keyboard,
+        }
+    }
 }
 
 impl InspectorTab {
@@ -87,7 +135,7 @@ impl InspectorTab {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
     New,
     Open,
@@ -115,6 +163,397 @@ enum MenuAction {
     SetupCheck,
     About,
     Quit,
+}
+
+/// Groups used by the Ctrl+K palette (§7.3). They follow the menu order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum CommandCategory {
+    Project,
+    Track,
+    Edit,
+    View,
+    Plugins,
+    Help,
+}
+
+impl CommandCategory {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Project => "Proyecto",
+            Self::Track => "Pista",
+            Self::Edit => "Edición",
+            Self::View => "Ver",
+            Self::Plugins => "Plugins",
+            Self::Help => "Ayuda",
+        }
+    }
+}
+
+/// Icon used by a palette row. The palette and the menus read the same
+/// inventory (§11.5), so adding an icon to a command wires it in both places.
+#[derive(Debug, Clone, Copy)]
+enum CommandIcon {
+    FilePlus,
+    FolderOpen,
+    Save,
+    SaveAs,
+    HistoryRestore,
+    AudioImport,
+    FilmImport,
+    AudioExport,
+    FilmExport,
+    LogOut,
+    Undo,
+    Redo,
+    Scissors,
+    Trash,
+    WaveformEdit,
+    TrackAudio,
+    TrackInstrument,
+    TrackVideo,
+    TrackBus,
+    MidiClip,
+    FitWidth,
+    Keyboard,
+    Settings,
+    ShieldCheck,
+    Puzzle,
+    PlugBridge,
+    Info,
+    Monitor,
+}
+
+impl CommandIcon {
+    fn texture(self, icons: &IconSet) -> &egui::TextureHandle {
+        match self {
+            Self::FilePlus => &icons.file_plus,
+            Self::FolderOpen => &icons.folder_open,
+            Self::Save => &icons.save,
+            Self::SaveAs => &icons.save_as,
+            Self::HistoryRestore => &icons.history_restore,
+            Self::AudioImport => &icons.audio_import,
+            Self::FilmImport => &icons.film_import,
+            Self::AudioExport => &icons.audio_export,
+            Self::FilmExport => &icons.film_export,
+            Self::LogOut => &icons.log_out,
+            Self::Undo => &icons.undo,
+            Self::Redo => &icons.redo,
+            Self::Scissors => &icons.scissors,
+            Self::Trash => &icons.trash,
+            Self::WaveformEdit => &icons.waveform_edit,
+            Self::TrackAudio => &icons.track_add_audio,
+            Self::TrackInstrument => &icons.track_add_instrument,
+            Self::TrackVideo => &icons.track_add_video,
+            Self::TrackBus => &icons.track_add_bus,
+            Self::MidiClip => &icons.midi_clip,
+            Self::FitWidth => &icons.fit_width,
+            Self::Keyboard => &icons.keyboard,
+            Self::Settings => &icons.settings,
+            Self::ShieldCheck => &icons.shield_check,
+            Self::Puzzle => &icons.puzzle,
+            Self::PlugBridge => &icons.plug_bridge,
+            Self::Info => &icons.info,
+            Self::Monitor => &icons.film_export,
+        }
+    }
+}
+
+/// One entry of the command palette. Each action appears exactly once; the menu
+/// bar and Ctrl+K both render from this table (§7.3).
+struct CommandSpec {
+    action: MenuAction,
+    name: &'static str,
+    category: CommandCategory,
+    shortcut: Option<&'static str>,
+    icon: CommandIcon,
+}
+
+const COMMANDS: &[CommandSpec] = &[
+    // Proyecto.
+    CommandSpec {
+        action: MenuAction::New,
+        name: "Nuevo proyecto",
+        category: CommandCategory::Project,
+        shortcut: None,
+        icon: CommandIcon::FilePlus,
+    },
+    CommandSpec {
+        action: MenuAction::Open,
+        name: "Abrir…",
+        category: CommandCategory::Project,
+        shortcut: Some("Ctrl+O"),
+        icon: CommandIcon::FolderOpen,
+    },
+    CommandSpec {
+        action: MenuAction::Save,
+        name: "Guardar",
+        category: CommandCategory::Project,
+        shortcut: Some("Ctrl+S"),
+        icon: CommandIcon::Save,
+    },
+    CommandSpec {
+        action: MenuAction::SaveAs,
+        name: "Guardar como…",
+        category: CommandCategory::Project,
+        shortcut: None,
+        icon: CommandIcon::SaveAs,
+    },
+    CommandSpec {
+        action: MenuAction::RecoverAutosave,
+        name: "Recuperar autosave",
+        category: CommandCategory::Project,
+        shortcut: None,
+        icon: CommandIcon::HistoryRestore,
+    },
+    CommandSpec {
+        action: MenuAction::ImportAudio,
+        name: "Importar audio…",
+        category: CommandCategory::Project,
+        shortcut: None,
+        icon: CommandIcon::AudioImport,
+    },
+    CommandSpec {
+        action: MenuAction::ImportVideo,
+        name: "Importar video…",
+        category: CommandCategory::Project,
+        shortcut: None,
+        icon: CommandIcon::FilmImport,
+    },
+    CommandSpec {
+        action: MenuAction::ExportAudio,
+        name: "Exportar audio…",
+        category: CommandCategory::Project,
+        shortcut: None,
+        icon: CommandIcon::AudioExport,
+    },
+    CommandSpec {
+        action: MenuAction::ExportVideo,
+        name: "Exportar video…",
+        category: CommandCategory::Project,
+        shortcut: None,
+        icon: CommandIcon::FilmExport,
+    },
+    CommandSpec {
+        action: MenuAction::Quit,
+        name: "Salir",
+        category: CommandCategory::Project,
+        shortcut: None,
+        icon: CommandIcon::LogOut,
+    },
+    // Pista.
+    CommandSpec {
+        action: MenuAction::AddTrack(TrackKind::Audio),
+        name: "Añadir pista de audio",
+        category: CommandCategory::Track,
+        shortcut: None,
+        icon: CommandIcon::TrackAudio,
+    },
+    CommandSpec {
+        action: MenuAction::AddTrack(TrackKind::Instrument),
+        name: "Añadir pista de instrumento",
+        category: CommandCategory::Track,
+        shortcut: None,
+        icon: CommandIcon::TrackInstrument,
+    },
+    CommandSpec {
+        action: MenuAction::AddTrack(TrackKind::Video),
+        name: "Añadir pista de video",
+        category: CommandCategory::Track,
+        shortcut: None,
+        icon: CommandIcon::TrackVideo,
+    },
+    CommandSpec {
+        action: MenuAction::AddTrack(TrackKind::Bus),
+        name: "Añadir pista de bus",
+        category: CommandCategory::Track,
+        shortcut: None,
+        icon: CommandIcon::TrackBus,
+    },
+    CommandSpec {
+        action: MenuAction::AddMidiClip,
+        name: "Añadir clip MIDI",
+        category: CommandCategory::Track,
+        shortcut: None,
+        icon: CommandIcon::MidiClip,
+    },
+    // Edición.
+    CommandSpec {
+        action: MenuAction::Undo,
+        name: "Deshacer",
+        category: CommandCategory::Edit,
+        shortcut: Some("Ctrl+Z"),
+        icon: CommandIcon::Undo,
+    },
+    CommandSpec {
+        action: MenuAction::Redo,
+        name: "Rehacer",
+        category: CommandCategory::Edit,
+        shortcut: Some("Ctrl+Shift+Z"),
+        icon: CommandIcon::Redo,
+    },
+    CommandSpec {
+        action: MenuAction::SplitAtPlayhead,
+        name: "Dividir en el playhead",
+        category: CommandCategory::Edit,
+        shortcut: Some("Ctrl+E"),
+        icon: CommandIcon::Scissors,
+    },
+    CommandSpec {
+        action: MenuAction::DeleteClip,
+        name: "Eliminar clip",
+        category: CommandCategory::Edit,
+        shortcut: Some("Supr"),
+        icon: CommandIcon::Trash,
+    },
+    CommandSpec {
+        action: MenuAction::SampleEditor,
+        name: "Editor de muestra…",
+        category: CommandCategory::Edit,
+        shortcut: None,
+        icon: CommandIcon::WaveformEdit,
+    },
+    // Ver.
+    CommandSpec {
+        action: MenuAction::ZoomFit,
+        name: "Ajustar zoom a la ventana",
+        category: CommandCategory::View,
+        shortcut: Some("F"),
+        icon: CommandIcon::FitWidth,
+    },
+    CommandSpec {
+        action: MenuAction::ShowKeyboardTab,
+        name: "Mostrar teclado en pantalla",
+        category: CommandCategory::View,
+        shortcut: None,
+        icon: CommandIcon::Keyboard,
+    },
+    CommandSpec {
+        action: MenuAction::ToggleComputerKeyboard,
+        name: "Teclado MIDI de computadora",
+        category: CommandCategory::View,
+        shortcut: None,
+        icon: CommandIcon::Keyboard,
+    },
+    CommandSpec {
+        action: MenuAction::SetVideoPanel(VideoPanelPosition::Bottom),
+        name: "Monitor de video: abajo",
+        category: CommandCategory::View,
+        shortcut: None,
+        icon: CommandIcon::Monitor,
+    },
+    CommandSpec {
+        action: MenuAction::SetVideoPanel(VideoPanelPosition::Top),
+        name: "Monitor de video: arriba",
+        category: CommandCategory::View,
+        shortcut: None,
+        icon: CommandIcon::Monitor,
+    },
+    CommandSpec {
+        action: MenuAction::SetVideoPanel(VideoPanelPosition::Right),
+        name: "Monitor de video: derecha",
+        category: CommandCategory::View,
+        shortcut: None,
+        icon: CommandIcon::Monitor,
+    },
+    CommandSpec {
+        action: MenuAction::SetVideoPanel(VideoPanelPosition::Left),
+        name: "Monitor de video: izquierda",
+        category: CommandCategory::View,
+        shortcut: None,
+        icon: CommandIcon::Monitor,
+    },
+    CommandSpec {
+        action: MenuAction::SetVideoPanel(VideoPanelPosition::Hidden),
+        name: "Ocultar monitor de video",
+        category: CommandCategory::View,
+        shortcut: None,
+        icon: CommandIcon::Monitor,
+    },
+    // Plugins.
+    CommandSpec {
+        action: MenuAction::Catalog,
+        name: "Plugins recomendados…",
+        category: CommandCategory::Plugins,
+        shortcut: None,
+        icon: CommandIcon::Puzzle,
+    },
+    CommandSpec {
+        action: MenuAction::WindowsBridge,
+        name: "Puente Windows VST…",
+        category: CommandCategory::Plugins,
+        shortcut: None,
+        icon: CommandIcon::PlugBridge,
+    },
+    // Ayuda.
+    CommandSpec {
+        action: MenuAction::Settings,
+        name: "Ajustes…",
+        category: CommandCategory::Help,
+        shortcut: None,
+        icon: CommandIcon::Settings,
+    },
+    CommandSpec {
+        action: MenuAction::SetupCheck,
+        name: "Comprobar dependencias…",
+        category: CommandCategory::Help,
+        shortcut: None,
+        icon: CommandIcon::ShieldCheck,
+    },
+    CommandSpec {
+        action: MenuAction::About,
+        name: "Acerca de Klyntone",
+        category: CommandCategory::Help,
+        shortcut: None,
+        icon: CommandIcon::Info,
+    },
+];
+
+/// State of the Ctrl+K overlay. Kept in the app so the focus and the query
+/// survive frames while the window is open.
+#[derive(Default)]
+struct CommandPaletteState {
+    open: bool,
+    query: String,
+    last_query: String,
+    selected: usize,
+    focus_search: bool,
+    previous_focus: Option<egui::Id>,
+}
+
+/// A notification from §7.16. They are derived from the existing status/error
+/// messages; no new event sources are introduced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToastKind {
+    Info,
+    Warning,
+    Error,
+}
+
+impl ToastKind {
+    fn accent(self) -> Color32 {
+        match self {
+            Self::Info => theme::palette::A500,
+            Self::Warning => theme::palette::WARNING,
+            Self::Error => theme::palette::DANGER,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Info => "Klyntone",
+            Self::Warning => "Aviso",
+            Self::Error => "Error",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Toast {
+    id: u64,
+    kind: ToastKind,
+    text: String,
+    /// `None` for errors: they stay until the user dismisses them.
+    expires_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -932,6 +1371,7 @@ pub struct KlyntoneApp {
     project_path: Option<PathBuf>,
     inspector_tab: InspectorTab,
     show_settings: bool,
+    settings_section: SettingsSection,
     show_catalog_window: bool,
     show_about: bool,
     confirm_new: bool,
@@ -940,6 +1380,13 @@ pub struct KlyntoneApp {
     confirm_delete_track: Option<TrackId>,
     status: String,
     status_time: Instant,
+    /// Ctrl+K overlay (§7.3).
+    command_palette: CommandPaletteState,
+    /// Recently executed commands, newest first. Used by the empty query view.
+    command_recents: Vec<MenuAction>,
+    /// Bottom-right notifications (§7.16), newest first.
+    toasts: Vec<Toast>,
+    next_toast_id: u64,
     last_snapshot_revision: u64,
     /// Track graph the live [`ProjectProcessor`] was built from.  A mismatch
     /// with the current project means the processor needs a restart.
@@ -1099,6 +1546,7 @@ impl KlyntoneApp {
             project_path: None,
             inspector_tab: InspectorTab::Inspector,
             show_settings: false,
+            settings_section: SettingsSection::Audio,
             show_catalog_window: false,
             show_about: false,
             confirm_new: false,
@@ -1107,6 +1555,10 @@ impl KlyntoneApp {
             confirm_delete_track: None,
             status: "Listo. Importá audio o video para comenzar.".to_string(),
             status_time: Instant::now(),
+            command_palette: CommandPaletteState::default(),
+            command_recents: Vec::new(),
+            toasts: Vec::new(),
+            next_toast_id: 0,
             last_snapshot_revision: u64::MAX,
             processor_track_ids: Vec::new(),
             recording: false,
@@ -1369,6 +1821,9 @@ impl KlyntoneApp {
                 .map(|clip| (track_id, clip.id));
             self.timeline.selected_clip = None;
             self.open_piano_roll();
+            // The demo notes sit in C4–C5; frame them so the first frame is not
+            // an empty C2 grid. Other opens keep the historical framing.
+            self.piano_roll.frame_notes_on_open();
         }
     }
 
@@ -2963,10 +3418,7 @@ impl KlyntoneApp {
         });
         ui.horizontal_wrapped(|ui| {
             let enabled = !self.catalog_busy;
-            if ui
-                .add_enabled(enabled, egui::Button::new("Instalar todos"))
-                .clicked()
-            {
+            if icon_text_button(ui, &self.icons.download, "Instalar todos", enabled).clicked() {
                 let packages = catalog::ENTRIES
                     .iter()
                     .filter_map(|entry| entry.package.map(str::to_string))
@@ -2998,29 +3450,36 @@ impl KlyntoneApp {
             .map(|entry| entry.id)
             .collect();
         if catalog::should_warn_missing_sampler(&installed_orchestras, self.catalog_sfizz_present) {
-            egui::Frame::group(ui.style())
-                .fill(Color32::from_rgb(70, 48, 24))
+            Frame::new()
+                .fill(theme::palette::N3)
+                .stroke(Stroke::new(1.0, theme::palette::WARNING))
+                .corner_radius(CornerRadius::same(theme::radius::CONTROL))
+                .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.label(
                         RichText::new("Falta el sampler SFZ (sfizz)")
-                            .strong()
-                            .color(theme::ACCENT_WARM),
+                            .font(theme::font_ui_medium(12.5))
+                            .color(theme::palette::WARNING),
                     );
                     ui.label(
                         RichText::new(
                             "Tenés una librería de orquesta instalada, pero sfizz no está detectado. Sin él no se pueden cargar los archivos SFZ.",
                         )
                         .small()
-                        .color(theme::TEXT_DIM),
+                        .color(theme::palette::N7),
                     );
                     let sfizz_package = catalog::ENTRIES
                         .iter()
                         .find(|entry| entry.id == "sfizz")
                         .and_then(|entry| entry.package);
                     if let Some(package) = sfizz_package
-                        && ui
-                            .add_enabled(!self.catalog_busy, egui::Button::new("Instalar sfizz"))
-                            .clicked()
+                        && icon_text_button(
+                            ui,
+                            &self.icons.download,
+                            "Instalar sfizz",
+                            !self.catalog_busy,
+                        )
+                        .clicked()
                     {
                         action = Some(CatalogAction::Packages(vec![package.to_string()]));
                     }
@@ -3034,64 +3493,136 @@ impl KlyntoneApp {
                     if !self.catalog_filter.matches(entry, installed) {
                         continue;
                     }
-                    ui.group(|ui| {
-                        ui.label(RichText::new(entry.name).strong());
-                        ui.label(
-                            RichText::new(format!(
-                                "{} · {} · {} · {}",
-                                entry.vendor,
-                                entry.category.label(),
-                                entry.format,
-                                entry.license
-                            ))
-                            .small()
-                            .color(theme::TEXT_DIM),
-                        );
-                        ui.label(
-                            RichText::new(entry.description)
-                                .small()
-                                .color(theme::TEXT_DIM),
-                        );
-                        ui.horizontal_wrapped(|ui| {
-                            if installed {
-                                ui.label(
-                                    RichText::new("Instalado")
-                                        .small()
-                                        .color(Color32::from_rgb(100, 200, 140)),
+                    Frame::new()
+                        .fill(theme::palette::N2)
+                        .stroke(Stroke::new(1.0, theme::palette::N5))
+                        .corner_radius(CornerRadius::same(theme::radius::CONTROL))
+                        .inner_margin(egui::Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            // §7.15: 32px row with a 16px icon and the metadata
+                            // on the right, plus a text+color status chip.
+                            let header_rect = egui::Rect::from_min_size(
+                                egui::pos2(ui.max_rect().left(), ui.cursor().top()),
+                                egui::vec2(ui.available_width(), 32.0),
+                            );
+                            if ui.rect_contains_pointer(header_rect) {
+                                ui.painter().rect_filled(
+                                    header_rect,
+                                    CornerRadius::same(theme::radius::CONTROL),
+                                    theme::palette::N4,
                                 );
-                                if entry.orchestra && ui.small_button("Abrir carpeta").clicked() {
-                                    action = Some(CatalogAction::OpenPath(catalog::orchestra_dir(
-                                        entry.id,
-                                    )));
-                                }
-                            } else if let Some(package) = entry.package {
-                                if ui
-                                    .add_enabled(!self.catalog_busy, egui::Button::new("Instalar"))
+                            }
+                            ui.allocate_ui_with_layout(
+                                header_rect.size(),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    let icon = if entry.orchestra {
+                                        &self.icons.folder
+                                    } else {
+                                        &self.icons.puzzle
+                                    };
+                                    icon_label(ui, icon, 16.0, theme::palette::N7);
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(entry.name)
+                                            .font(theme::font_ui_medium(13.0))
+                                            .color(theme::palette::N9),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let (label, tone) = if installed {
+                                            ("OK", ui_kit::ChipTone::Success)
+                                        } else {
+                                            ("Falta", ui_kit::ChipTone::Warning)
+                                        };
+                                        ui_kit::chip(ui, label, tone);
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{} · {} · {} · {}",
+                                                entry.vendor,
+                                                entry.category.label(),
+                                                entry.format,
+                                                entry.license
+                                            ))
+                                            .font(theme::font_ui(11.0))
+                                            .color(theme::palette::N7),
+                                        );
+                                    });
+                                },
+                            );
+                            ui.label(
+                                RichText::new(entry.description)
+                                    .font(theme::font_ui(11.5))
+                                    .color(theme::palette::N7),
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                if installed {
+                                    if entry.orchestra
+                                        && icon_text_button(
+                                            ui,
+                                            &self.icons.folder,
+                                            "Abrir carpeta",
+                                            true,
+                                        )
+                                        .clicked()
+                                    {
+                                        action = Some(CatalogAction::OpenPath(
+                                            catalog::orchestra_dir(entry.id),
+                                        ));
+                                    }
+                                } else if let Some(package) = entry.package {
+                                    if icon_text_button(
+                                        ui,
+                                        &self.icons.download,
+                                        "Instalar",
+                                        !self.catalog_busy,
+                                    )
+                                    .clicked()
+                                    {
+                                        action = Some(CatalogAction::Packages(vec![
+                                            package.to_string(),
+                                        ]));
+                                    }
+                                } else if entry.orchestra
+                                    && icon_text_button(
+                                        ui,
+                                        &self.icons.download,
+                                        "Descargar",
+                                        !self.catalog_busy,
+                                    )
                                     .clicked()
                                 {
-                                    action =
-                                        Some(CatalogAction::Packages(vec![package.to_string()]));
+                                    action = Some(CatalogAction::Orchestra(entry.id));
                                 }
-                            } else if entry.orchestra
-                                && ui
-                                    .add_enabled(!self.catalog_busy, egui::Button::new("Descargar"))
+                                if let Some(url) = entry.url
+                                    && icon_text_button(
+                                        ui,
+                                        &self.icons.external_link,
+                                        "Página",
+                                        true,
+                                    )
                                     .clicked()
-                            {
-                                action = Some(CatalogAction::Orchestra(entry.id));
-                            }
-                            if let Some(url) = entry.url
-                                && ui.small_button("Página").clicked()
-                            {
-                                action = Some(CatalogAction::OpenUrl(url));
-                            }
-                            if let Some(package) = entry.package
-                                && ui.small_button("Copiar comando").clicked()
-                            {
-                                action = Some(CatalogAction::CopyCommand(package.to_string()));
-                            }
-                            ui.label(RichText::new(entry.size).small().color(theme::TEXT_DIM));
+                                {
+                                    action = Some(CatalogAction::OpenUrl(url));
+                                }
+                                if let Some(package) = entry.package
+                                    && icon_text_button(
+                                        ui,
+                                        &self.icons.copy,
+                                        "Copiar comando",
+                                        true,
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(CatalogAction::CopyCommand(package.to_string()));
+                                }
+                                ui.label(
+                                    RichText::new(entry.size)
+                                        .font(theme::font_data(10.5))
+                                        .color(theme::palette::N7),
+                                );
+                            });
                         });
-                    });
+                    ui.add_space(4.0);
                 }
             });
         match action {
@@ -3117,8 +3648,101 @@ impl KlyntoneApp {
     // ------------------------------------------------------------------- UI
 
     fn set_status(&mut self, message: impl Into<String>) {
-        self.status = message.into();
+        let message = message.into();
+        self.status = message.clone();
         self.status_time = Instant::now();
+        self.push_toast(&message);
+    }
+
+    /// Turns a status message into a toast (§7.16). Errors stay until dismissed;
+    /// info and warning toasts close themselves after 6 s.
+    fn push_toast(&mut self, message: &str) {
+        if message.trim().is_empty() {
+            return;
+        }
+        let kind = toast_kind_for(message);
+        let expires_at = match kind {
+            ToastKind::Error => None,
+            ToastKind::Info | ToastKind::Warning => Some(Instant::now() + Duration::from_secs(6)),
+        };
+        if let Some(toast) = self.toasts.first_mut()
+            && toast.text == message
+        {
+            toast.expires_at = expires_at;
+            return;
+        }
+        let id = self.next_toast_id;
+        self.next_toast_id += 1;
+        self.toasts.insert(
+            0,
+            Toast {
+                id,
+                kind,
+                text: message.to_owned(),
+                expires_at,
+            },
+        );
+        // Keep the stack short so it never covers the inspector.
+        while self.toasts.len() > 4 {
+            self.toasts.pop();
+        }
+    }
+
+    fn record_command_recent(&mut self, action: MenuAction) {
+        self.command_recents.retain(|recent| *recent != action);
+        self.command_recents.insert(0, action);
+        self.command_recents.truncate(8);
+    }
+
+    /// `None` when the command can run; otherwise the reason shown in the
+    /// palette and used to dim the row (§7.3).
+    fn command_unavailable(&self, action: MenuAction) -> Option<&'static str> {
+        match action {
+            MenuAction::Undo if !self.history.can_undo() => Some("No hay cambios para deshacer"),
+            MenuAction::Redo if !self.history.can_redo() => Some("No hay cambios para rehacer"),
+            MenuAction::RecoverAutosave if self.recovery_available.is_none() => {
+                Some("No hay autosave disponible")
+            }
+            MenuAction::SplitAtPlayhead | MenuAction::DeleteClip | MenuAction::SampleEditor
+                if self.timeline.selected_clip.is_none() =>
+            {
+                Some("Requiere un clip seleccionado")
+            }
+            _ => None,
+        }
+    }
+
+    fn open_command_palette(&mut self, ctx: &egui::Context) {
+        if self.command_palette.open {
+            return;
+        }
+        self.command_palette.open = true;
+        self.command_palette.query.clear();
+        self.command_palette.last_query.clear();
+        self.command_palette.selected = 0;
+        self.command_palette.focus_search = true;
+        self.command_palette.previous_focus = ctx.memory(|memory| memory.focused());
+        ctx.memory_mut(|memory| memory.request_focus(command_search_id()));
+        ctx.request_repaint();
+    }
+
+    fn close_command_palette(&mut self, ctx: &egui::Context) {
+        if !self.command_palette.open {
+            return;
+        }
+        self.command_palette.open = false;
+        if let Some(focus) = self.command_palette.previous_focus.take() {
+            ctx.memory_mut(|memory| memory.request_focus(focus));
+        }
+    }
+
+    /// Ctrl+K is global: it is handled before the regular shortcuts so it also
+    /// works while a text field has focus.
+    fn handle_command_palette_shortcut(&mut self, ctx: &egui::Context) {
+        let pressed = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K));
+        if pressed {
+            self.open_command_palette(ctx);
+        }
     }
 
     fn current_status(&self) -> &str {
@@ -3132,6 +3756,10 @@ impl KlyntoneApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // The palette owns the keyboard while it is open (arrows, Enter, Esc).
+        if self.command_palette.open {
+            return;
+        }
         if ctx.egui_wants_keyboard_input() {
             return;
         }
@@ -3257,191 +3885,520 @@ impl KlyntoneApp {
         let video_position = self.monitor.position;
         let mut test_tone = self.settings.test_tone;
         let mut computer_keyboard = self.computer_keyboard.enabled();
-        let check = |text: &str| RichText::new(text).size(11.0).color(theme::TEXT_DIM);
+        let project_name = self.history.project().name.clone();
+        let project_dirty = self.history.is_dirty();
+        let audio_error = self.audio_error.clone();
+        let engine_info = self.engine.as_ref().map(|engine| {
+            let status = engine.status();
+            format!(
+                "{} · {} Hz · {} ch",
+                status.device_name, status.sample_rate, status.channels
+            )
+        });
+        let (engine_tone, engine_label, engine_tooltip) = if let Some(error) = &audio_error {
+            (theme::palette::WARNING, "Audio con error", error.clone())
+        } else if let Some(info) = &engine_info {
+            (theme::palette::SUCCESS, "Audio activo", info.clone())
+        } else {
+            (
+                theme::palette::N7,
+                "Audio inactivo",
+                "Sin motor de audio".to_owned(),
+            )
+        };
 
         egui::Panel::top("menu_bar")
-            .exact_size(22.0)
-            .frame(Frame::NONE.fill(theme::BG_DARKEST))
+            .exact_size(28.0)
+            .frame(Frame::NONE.fill(theme::palette::N0))
             .show(ui, |ui| {
-                let rect = ui.max_rect();
-                paint_vertical_gradient(
-                    ui.painter(),
-                    rect,
-                    Color32::from_rgb(16, 19, 23),
-                    Color32::from_rgb(10, 12, 15),
-                );
-                ui.painter().line_segment(
-                    [rect.left_bottom(), rect.right_bottom()],
-                    Stroke::new(1.0, Color32::from_rgb(31, 38, 46)),
-                );
                 ui.spacing_mut().item_spacing.x = 2.0;
-                ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
+                ui.spacing_mut().button_padding = egui::vec2(10.0, 4.0);
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Button, FontId::proportional(12.0));
+                    .insert(TextStyle::Button, theme::font_ui_medium(12.5));
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Body, FontId::proportional(12.0));
+                    .insert(TextStyle::Body, theme::font_ui(12.5));
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(4.0);
-                    egui::MenuBar::new().ui(ui, |ui| {
-                        ui.menu_button(check("Archivo"), |ui| {
-                            if ui.button("Nuevo proyecto").clicked() {
-                                action = Some(MenuAction::New);
-                                ui.close();
-                            }
-                            if ui.button("Abrir…").clicked() {
-                                action = Some(MenuAction::Open);
-                                ui.close();
-                            }
-                            if ui.button("Guardar").clicked() {
-                                action = Some(MenuAction::Save);
-                                ui.close();
-                            }
-                            if ui.button("Guardar como…").clicked() {
-                                action = Some(MenuAction::SaveAs);
-                                ui.close();
-                            }
-                            if has_recovery && ui.button("Recuperar autosave").clicked() {
-                                action = Some(MenuAction::RecoverAutosave);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Importar audio…").clicked() {
-                                action = Some(MenuAction::ImportAudio);
-                                ui.close();
-                            }
-                            if ui.button("Importar video…").clicked() {
-                                action = Some(MenuAction::ImportVideo);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Exportar audio…").clicked() {
-                                action = Some(MenuAction::ExportAudio);
-                                ui.close();
-                            }
-                            if ui.button("Exportar video…").clicked() {
-                                action = Some(MenuAction::ExportVideo);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Salir").clicked() {
-                                action = Some(MenuAction::Quit);
-                                ui.close();
-                            }
-                        });
-                        ui.menu_button(check("Editar"), |ui| {
-                            if ui
-                                .add_enabled(can_undo, egui::Button::new("Deshacer"))
-                                .clicked()
-                            {
-                                action = Some(MenuAction::Undo);
-                                ui.close();
-                            }
-                            if ui
-                                .add_enabled(can_redo, egui::Button::new("Rehacer"))
-                                .clicked()
-                            {
-                                action = Some(MenuAction::Redo);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Dividir en el playhead").clicked() {
-                                action = Some(MenuAction::SplitAtPlayhead);
-                                ui.close();
-                            }
-                            if ui.button("Eliminar clip").clicked() {
-                                action = Some(MenuAction::DeleteClip);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Editor de muestra…").clicked() {
-                                action = Some(MenuAction::SampleEditor);
-                                ui.close();
-                            }
-                        });
-                        ui.menu_button(check("Pista"), |ui| {
-                            if ui.button("Añadir pista de audio").clicked() {
-                                action = Some(MenuAction::AddTrack(TrackKind::Audio));
-                                ui.close();
-                            }
-                            if ui.button("Añadir pista de instrumento").clicked() {
-                                action = Some(MenuAction::AddTrack(TrackKind::Instrument));
-                                ui.close();
-                            }
-                            if ui.button("Añadir pista de video").clicked() {
-                                action = Some(MenuAction::AddTrack(TrackKind::Video));
-                                ui.close();
-                            }
-                            if ui.button("Añadir pista de bus").clicked() {
-                                action = Some(MenuAction::AddTrack(TrackKind::Bus));
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Añadir clip MIDI").clicked() {
-                                action = Some(MenuAction::AddMidiClip);
-                                ui.close();
-                            }
-                        });
-                        ui.menu_button(check("Ver"), |ui| {
-                            if ui.button("Ajustar zoom a la ventana").clicked() {
-                                action = Some(MenuAction::ZoomFit);
-                                ui.close();
-                            }
-                            ui.separator();
-                            ui.label("Monitor de video");
-                            for position in VideoPanelPosition::all() {
-                                if ui
-                                    .selectable_label(video_position == position, position.label())
-                                    .clicked()
-                                {
-                                    action = Some(MenuAction::SetVideoPanel(position));
-                                    ui.close();
-                                }
-                            }
-                            ui.separator();
-                            ui.checkbox(
-                                &mut test_tone,
-                                RichText::new("Tono de prueba 440 Hz").size(12.0),
-                            );
-                            ui.separator();
-                            ui.checkbox(
-                                &mut computer_keyboard,
-                                RichText::new("Teclado MIDI de computadora").size(12.0),
+                    ui.add_space(6.0);
+                    chrome_menu_button(ui, "Archivo", |ui| {
+                        let width = 248.0;
+                        menu_begin(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Nuevo proyecto",
+                            Some(&self.icons.file_plus),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::New);
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Abrir…",
+                            Some(&self.icons.folder_open),
+                            Some("Ctrl+O"),
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::Open);
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Guardar",
+                            Some(&self.icons.save),
+                            Some("Ctrl+S"),
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::Save);
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Guardar como…",
+                            Some(&self.icons.save_as),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::SaveAs);
+                            ui.close();
+                        }
+                        if has_recovery
+                            && menu_entry(
+                                ui,
+                                width,
+                                "Recuperar autosave",
+                                Some(&self.icons.history_restore),
+                                None,
+                                true,
+                                None,
                             )
-                            .on_hover_text(
-                                "Toca el instrumento seleccionado con Z/S/X… y Q/2/W…; \
-                                 octava con [ y ]. El piano aparece en la pestaña Teclado.",
-                            );
-                            if ui.button("Mostrar teclado en pantalla").clicked() {
-                                action = Some(MenuAction::ShowKeyboardTab);
+                            .clicked()
+                        {
+                            action = Some(MenuAction::RecoverAutosave);
+                            ui.close();
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Importar audio…",
+                            Some(&self.icons.audio_import),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::ImportAudio);
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Importar video…",
+                            Some(&self.icons.film_import),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::ImportVideo);
+                            ui.close();
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Exportar audio…",
+                            Some(&self.icons.audio_export),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::ExportAudio);
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Exportar video…",
+                            Some(&self.icons.film_export),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::ExportVideo);
+                            ui.close();
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Salir",
+                            Some(&self.icons.log_out),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::Quit);
+                            ui.close();
+                        }
+                    });
+                    chrome_menu_button(ui, "Editar", |ui| {
+                        let width = 240.0;
+                        menu_begin(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Deshacer",
+                            Some(&self.icons.undo),
+                            Some("Ctrl+Z"),
+                            can_undo,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::Undo);
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Rehacer",
+                            Some(&self.icons.redo),
+                            Some("Ctrl+Shift+Z"),
+                            can_redo,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::Redo);
+                            ui.close();
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Dividir en el playhead",
+                            Some(&self.icons.scissors),
+                            Some("Ctrl+E"),
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::SplitAtPlayhead);
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Eliminar clip",
+                            Some(&self.icons.trash),
+                            Some("Supr"),
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::DeleteClip);
+                            ui.close();
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Editor de muestra…",
+                            Some(&self.icons.waveform_edit),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::SampleEditor);
+                            ui.close();
+                        }
+                    });
+                    chrome_menu_button(ui, "Pista", |ui| {
+                        let width = 252.0;
+                        menu_begin(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Añadir pista de audio",
+                            Some(&self.icons.track_add_audio),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::AddTrack(TrackKind::Audio));
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Añadir pista de instrumento",
+                            Some(&self.icons.track_add_instrument),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::AddTrack(TrackKind::Instrument));
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Añadir pista de video",
+                            Some(&self.icons.track_add_video),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::AddTrack(TrackKind::Video));
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Añadir pista de bus",
+                            Some(&self.icons.track_add_bus),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::AddTrack(TrackKind::Bus));
+                            ui.close();
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Añadir clip MIDI",
+                            Some(&self.icons.midi_clip),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::AddMidiClip);
+                            ui.close();
+                        }
+                    });
+                    chrome_menu_button(ui, "Ver", |ui| {
+                        let width = 268.0;
+                        menu_begin(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Ajustar zoom a la ventana",
+                            Some(&self.icons.fit_width),
+                            Some("F"),
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::ZoomFit);
+                            ui.close();
+                        }
+                        menu_separator(ui, width);
+                        menu_heading(ui, width, "Monitor de video");
+                        for position in VideoPanelPosition::all() {
+                            if menu_entry(
+                                ui,
+                                width,
+                                position.label(),
+                                None,
+                                None,
+                                true,
+                                Some(video_position == position),
+                            )
+                            .clicked()
+                            {
+                                action = Some(MenuAction::SetVideoPanel(position));
                                 ui.close();
                             }
-                            ui.separator();
-                            if ui.button("Ajustes…").clicked() {
-                                action = Some(MenuAction::Settings);
-                                ui.close();
-                            }
-                        });
-                        ui.menu_button(check("Ayuda"), |ui| {
-                            if ui.button("Comprobar dependencias…").clicked() {
-                                action = Some(MenuAction::SetupCheck);
-                                ui.close();
-                            }
-                            if ui.button("Plugins recomendados…").clicked() {
-                                action = Some(MenuAction::Catalog);
-                                ui.close();
-                            }
-                            if ui.button("Puente Windows VST…").clicked() {
-                                action = Some(MenuAction::WindowsBridge);
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Acerca de Klyntone").clicked() {
-                                action = Some(MenuAction::About);
-                                ui.close();
-                            }
-                        });
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Tono de prueba 440 Hz",
+                            Some(&self.icons.volume),
+                            None,
+                            true,
+                            Some(test_tone),
+                        )
+                        .clicked()
+                        {
+                            test_tone = !test_tone;
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Teclado MIDI de computadora",
+                            Some(&self.icons.keyboard),
+                            None,
+                            true,
+                            Some(computer_keyboard),
+                        )
+                        .on_hover_text(
+                            "Toca el instrumento seleccionado con Z/S/X… y Q/2/W…; \
+                             octava con [ y ]. El piano aparece en la pestaña Teclado.",
+                        )
+                        .clicked()
+                        {
+                            computer_keyboard = !computer_keyboard;
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Mostrar teclado en pantalla",
+                            Some(&self.icons.keyboard),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::ShowKeyboardTab);
+                            ui.close();
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Ajustes…",
+                            Some(&self.icons.settings),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::Settings);
+                            ui.close();
+                        }
+                    });
+                    chrome_menu_button(ui, "Ayuda", |ui| {
+                        let width = 248.0;
+                        menu_begin(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Comprobar dependencias…",
+                            Some(&self.icons.shield_check),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::SetupCheck);
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Plugins recomendados…",
+                            Some(&self.icons.puzzle),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::Catalog);
+                            ui.close();
+                        }
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Puente Windows VST…",
+                            Some(&self.icons.plug_bridge),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::WindowsBridge);
+                            ui.close();
+                        }
+                        menu_separator(ui, width);
+                        if menu_entry(
+                            ui,
+                            width,
+                            "Acerca de Klyntone",
+                            Some(&self.icons.info),
+                            None,
+                            true,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            action = Some(MenuAction::About);
+                            ui.close();
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(8.0);
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot_rect.center(), 3.5, engine_tone);
+                        ui.label(
+                            RichText::new(engine_label)
+                                .size(11.5)
+                                .color(theme::palette::N7),
+                        )
+                        .on_hover_text(&engine_tooltip);
+                        Self::paint_vertical_separator(ui, 16.0);
+                        if project_dirty {
+                            ui.label(RichText::new("*").size(12.0).color(theme::palette::WARNING));
+                        }
+                        ui.label(
+                            RichText::new(&project_name)
+                                .font(theme::font_ui_medium(12.0))
+                                .color(theme::palette::N8),
+                        );
                     });
                 });
             });
@@ -3482,144 +4439,183 @@ impl KlyntoneApp {
         let logo_size = self.icons.logo.size();
         let logo_aspect = logo_size[0] as f32 / logo_size[1].max(1) as f32;
 
+        let timecode = format_timecode(playhead, sample_rate);
+
         egui::Panel::top("control_bar")
             .exact_size(42.0)
-            .frame(Frame::NONE.fill(theme::BG_DARKEST))
+            .frame(Frame::NONE.fill(theme::palette::N0))
             .show(ui, |ui| {
                 paint_control_bar_background(ui.painter(), ui.max_rect());
                 ui.spacing_mut().item_spacing.x = 6.0;
                 ui.spacing_mut().button_padding = egui::vec2(3.0, 2.0);
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Button, FontId::proportional(11.0));
+                    .insert(TextStyle::Button, theme::font_ui_medium(11.0));
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Body, FontId::proportional(11.5));
+                    .insert(TextStyle::Body, theme::font_ui(11.5));
                 ui.style_mut()
                     .text_styles
-                    .insert(TextStyle::Monospace, FontId::monospace(11.0));
+                    .insert(TextStyle::Monospace, theme::font_data(11.0));
                 ui.horizontal_centered(|ui| {
-                    ui.add_space(6.0);
+                    // 1. Marca.
+                    ui.add_space(8.0);
                     let logo_height = 18.0;
                     let (logo_rect, _) = ui.allocate_exact_size(
                         egui::vec2(logo_height * logo_aspect, logo_height),
                         Sense::hover(),
                     );
                     paint_icon(ui.painter(), &self.icons.logo, logo_rect, Color32::WHITE);
-                    ui.add_space(5.0);
-                    Self::paint_vertical_separator(ui, 22.0);
-                    ui.add_space(1.0);
-                    ui.label(
-                        RichText::new(format_timecode(playhead, sample_rate))
-                            .monospace()
-                            .size(16.0)
-                            .strong()
-                            .color(theme::TEXT),
-                    );
-                    ui.add_space(3.0);
-                    ui.label(RichText::new("BPM").size(9.0).color(theme::TEXT_DIM));
-                    ui.add(
-                        egui::DragValue::new(&mut bpm)
-                            .speed(0.1)
-                            .range(20.0..=300.0),
-                    );
+                    ui.add_space(4.0);
+                    Self::paint_vertical_separator(ui, 20.0);
+                    ui.add_space(4.0);
+
+                    // 2. Pozo de tiempo.
+                    time_well(ui, &timecode, "HH:MM:SS.mmm");
+                    ui.add_space(4.0);
+                    Self::paint_vertical_separator(ui, 20.0);
+                    ui.add_space(4.0);
+
+                    // 3. Tempo.
+                    Frame::new()
+                        .fill(theme::palette::N0)
+                        .stroke(Stroke::new(1.0, theme::palette::N5))
+                        .corner_radius(CornerRadius::same(theme::radius::CONTROL))
+                        .inner_margin(egui::Margin::symmetric(6, 1))
+                        .show(ui, |ui| {
+                            ui.style_mut().visuals.widgets.inactive = chrome_widget_visuals(
+                                Color32::TRANSPARENT,
+                                theme::palette::N8,
+                                Color32::TRANSPARENT,
+                            );
+                            ui.style_mut().visuals.widgets.hovered = chrome_widget_visuals(
+                                theme::palette::N4,
+                                theme::palette::N9,
+                                Color32::TRANSPARENT,
+                            );
+                            ui.style_mut().visuals.widgets.active = chrome_widget_visuals(
+                                theme::palette::A700,
+                                theme::palette::A200,
+                                theme::palette::A400,
+                            );
+                            ui.spacing_mut().item_spacing.x = 3.0;
+                            ui.label(
+                                RichText::new("BPM")
+                                    .font(theme::font_data(9.0))
+                                    .color(theme::palette::N7),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut bpm)
+                                    .speed(0.1)
+                                    .range(20.0..=300.0)
+                                    .fixed_decimals(1),
+                            );
+                        });
+                    ui.add_space(4.0);
                     ui.label(
                         RichText::new(format!("{time_sig_num}/{time_sig_den}"))
-                            .size(9.0)
-                            .color(theme::TEXT_DIM),
+                            .font(theme::font_data(11.0))
+                            .color(theme::palette::N7),
                     );
-                    if icon_button_active(
-                        ui,
-                        &self.icons.snap,
-                        15.0,
-                        theme::TEXT_DIM,
-                        "Snap al grid",
-                        snap,
-                        true,
-                    )
-                    .clicked()
-                    {
+                    ui.add_space(4.0);
+                    Self::paint_vertical_separator(ui, 20.0);
+                    ui.add_space(4.0);
+
+                    // 4. Herramientas.
+                    if chrome_toggle(ui, &self.icons.snap, snap, "Snap al grid").clicked() {
                         snap = !snap;
                     }
-                    ui.label(RichText::new("Snap").size(10.0).color(theme::TEXT_DIM));
-                    ui.label(RichText::new("Zoom").size(9.0).color(theme::TEXT_DIM));
+                    ui.add_space(2.0);
                     zoom_slider_sized(
                         ui,
                         &mut zoom,
                         2.0,
                         2000.0,
-                        100.0,
+                        120.0,
                         &self.icons.zoom_out,
                         &self.icons.zoom_in,
                     );
                     ui.label(
                         RichText::new(format!("{zoom:.0} px/s"))
-                            .size(9.0)
-                            .color(theme::TEXT_DIM),
+                            .font(theme::font_data(10.0))
+                            .color(theme::palette::N7),
                     );
-                    ui.add_space(2.0);
+                    ui.add_space(4.0);
+                    Self::paint_vertical_separator(ui, 20.0);
+                    ui.add_space(4.0);
 
-                    let play_icon = if playing {
-                        &self.icons.pause
-                    } else {
-                        &self.icons.play
-                    };
-                    if icon_button_active(
-                        ui,
-                        play_icon,
-                        16.0,
-                        theme::TEXT,
-                        "Reproducir / pausar (Espacio)",
-                        playing,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        transport_action = Some(TransportAction::PlayPause);
-                    }
-                    if icon_button(
-                        ui,
-                        &self.icons.stop,
-                        16.0,
-                        theme::TEXT,
-                        "Detener y volver al inicio",
-                    )
-                    .clicked()
-                    {
-                        transport_action = Some(TransportAction::Stop);
-                    }
-                    if icon_button(
-                        ui,
-                        &self.icons.skip_start,
-                        16.0,
-                        theme::TEXT_DIM,
-                        "Ir al inicio",
-                    )
-                    .clicked()
-                    {
-                        transport_action = Some(TransportAction::Home);
-                    }
-                    if icon_button_active(
-                        ui,
-                        &self.icons.record,
-                        16.0,
-                        Color32::from_rgb(235, 105, 105),
-                        if self.recording || self.midi_recording {
-                            "Detener grabación"
+                    // 5. Transporte: botones contiguos de 30 px.
+                    ui.scope(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let play_icon = if playing {
+                            &self.icons.pause
                         } else {
-                            "Grabar en la pista armada o seleccionada"
-                        },
-                        self.recording || self.midi_recording,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        transport_action = Some(TransportAction::ToggleRecord);
-                    }
+                            &self.icons.play
+                        };
+                        if chrome_transport_button(
+                            ui,
+                            play_icon,
+                            playing,
+                            theme::palette::A500,
+                            theme::palette::N0,
+                            "Reproducir / pausar (Espacio)",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            transport_action = Some(TransportAction::PlayPause);
+                        }
+                        if chrome_transport_button(
+                            ui,
+                            &self.icons.stop,
+                            false,
+                            theme::palette::A500,
+                            theme::palette::N0,
+                            "Detener y volver al inicio",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            transport_action = Some(TransportAction::Stop);
+                        }
+                        if chrome_transport_button(
+                            ui,
+                            &self.icons.skip_start,
+                            false,
+                            theme::palette::A500,
+                            theme::palette::N0,
+                            "Ir al inicio",
+                            false,
+                        )
+                        .clicked()
+                        {
+                            transport_action = Some(TransportAction::Home);
+                        }
+                        let record_active = self.recording || self.midi_recording;
+                        if chrome_transport_button(
+                            ui,
+                            &self.icons.record,
+                            record_active,
+                            theme::palette::REC,
+                            theme::palette::N9,
+                            if record_active {
+                                "Detener grabación"
+                            } else {
+                                "Grabar en la pista armada o seleccionada"
+                            },
+                            self.recording,
+                        )
+                        .clicked()
+                        {
+                            transport_action = Some(TransportAction::ToggleRecord);
+                        }
+                    });
 
+                    // 6. Salida: medidor master al extremo derecho.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(7.0);
+                        ui.add_space(8.0);
                         master_volume(ui, &mut master_db, peaks, &self.icons.volume);
+                        Self::paint_vertical_separator(ui, 20.0);
                     });
                 });
             });
@@ -3668,8 +4664,12 @@ impl KlyntoneApp {
 
     fn paint_vertical_separator(ui: &mut egui::Ui, height: f32) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, height), Sense::hover());
-        ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(53, 68, 82));
+        let border = theme::palette::COMMAND_BAR_BORDER;
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(border.r(), border.g(), border.b(), 153),
+        );
     }
 
     fn add_track(&mut self, kind: TrackKind, after_selected: bool) {
@@ -3813,6 +4813,7 @@ impl KlyntoneApp {
     }
 
     fn handle_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
+        self.record_command_recent(action);
         match action {
             MenuAction::New => {
                 if self.history.is_dirty() {
@@ -3865,48 +4866,42 @@ impl KlyntoneApp {
     fn show_bottom_dock(&mut self, ui: &mut egui::Ui) {
         let timecode = format_timecode(self.playhead_samples(), self.history.project().sample_rate);
         let playing = self.is_playing();
-        let size = self.settings.video_panel_size.clamp(160.0, 900.0);
+        // Keep one full timeline track (with its fader) visible no matter how
+        // tall the saved dock is or how small the window gets. This is a layout
+        // rule for the whole dock, not a demo-only tweak.
+        let max_dock = bottom_dock_max_height(ui.available_height());
+        let requested = self
+            .settings
+            .video_panel_size
+            .clamp(MIN_BOTTOM_DOCK_HEIGHT, 900.0);
+        let size = requested.min(max_dock);
         let response = egui::Panel::bottom("bottom_dock")
             .resizable(true)
             .default_size(size)
-            .min_size(160.0)
-            .max_size(900.0)
+            .min_size(MIN_BOTTOM_DOCK_HEIGHT)
+            .max_size(max_dock)
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .selectable_label(
-                            self.settings.bottom_dock_tab == BottomDockTab::Video,
-                            "Video",
-                        )
-                        .clicked()
-                    {
-                        self.settings.bottom_dock_tab = BottomDockTab::Video;
-                        self.settings.save();
-                    }
+                    let mut tabs: Vec<(BottomDockTab, &str)> =
+                        vec![(BottomDockTab::Video, "Video")];
                     if self.piano_roll.is_open()
                         && self.settings.piano_roll_mode == PianoRollMode::Dock
-                        && ui
-                            .selectable_label(
-                                self.settings.bottom_dock_tab == BottomDockTab::PianoRoll,
-                                "Piano roll",
-                            )
-                            .clicked()
                     {
-                        self.settings.bottom_dock_tab = BottomDockTab::PianoRoll;
-                        self.settings.save();
+                        tabs.push((BottomDockTab::PianoRoll, "Piano roll"));
                     }
-                    if ui
-                        .selectable_label(
-                            self.settings.bottom_dock_tab == BottomDockTab::Keyboard,
-                            "Teclado",
-                        )
-                        .on_hover_text(
-                            "Piano en pantalla: click para tocar la pista de instrumento",
-                        )
-                        .clicked()
+                    tabs.push((BottomDockTab::Keyboard, "Teclado"));
+                    let names: Vec<&str> = tabs.iter().map(|(_, name)| *name).collect();
+                    let active = tabs
+                        .iter()
+                        .position(|(tab, _)| *tab == self.settings.bottom_dock_tab)
+                        .unwrap_or(0);
+                    let width = names.len() as f32 * 92.0 + 6.0;
+                    if let Some(index) =
+                        segmented_tabs(ui, "bottom_dock_tabs", &names, active, Some(width))
                     {
-                        self.settings.bottom_dock_tab = BottomDockTab::Keyboard;
+                        let tab = tabs[index].0;
+                        self.settings.bottom_dock_tab = tab;
                         self.settings.save();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4119,23 +5114,26 @@ impl KlyntoneApp {
             .resizable(true)
             .default_size(200.0)
             .min_size(160.0)
+            .frame(
+                Frame::NONE
+                    .fill(theme::palette::N2)
+                    .inner_margin(egui::Margin::same(8)),
+            )
             .show(ui, |ui| {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    for tab in [
-                        InspectorTab::Inspector,
-                        InspectorTab::Mixer,
-                        InspectorTab::Plugins,
-                    ] {
-                        if ui
-                            .selectable_label(self.inspector_tab == tab, tab.label())
-                            .clicked()
-                        {
-                            self.inspector_tab = tab;
-                        }
-                    }
-                });
-                ui.separator();
+                let labels = [
+                    InspectorTab::Inspector,
+                    InspectorTab::Mixer,
+                    InspectorTab::Plugins,
+                ];
+                let names: Vec<&str> = labels.iter().map(|tab| tab.label()).collect();
+                let active = labels
+                    .iter()
+                    .position(|tab| *tab == self.inspector_tab)
+                    .unwrap_or(0);
+                if let Some(index) = segmented_tabs(ui, "inspector_tabs", &names, active, None) {
+                    self.inspector_tab = labels[index];
+                }
+                ui.add_space(6.0);
                 match self.inspector_tab {
                     InspectorTab::Inspector => self.show_inspector_tab(ui),
                     InspectorTab::Mixer => self.show_mixer_tab(ui),
@@ -4148,367 +5146,425 @@ impl KlyntoneApp {
         let mut open_piano = false;
         let mut delete_midi = false;
         let mut render_vsti = None;
+        let mut add_audio_track = false;
         let sample_rate = self.history.project().sample_rate;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            if let Some(track_id) = self.timeline.selected_track {
-                let Some(original) = self.history.project().track(track_id).cloned() else {
-                    return;
-                };
-                let mut track = original.clone();
-                ui.heading("Pista");
-                ui.horizontal(|ui| {
-                    ui.label("Nombre");
-                    ui.text_edit_singleline(&mut track.name);
-                });
-                ui.horizontal(|ui| {
-                    icon_label(ui, &self.icons.gain, 15.0, theme::TEXT_DIM)
-                        .on_hover_text("Ganancia");
-                    ui.add(
-                        egui::DragValue::new(&mut track.gain_db)
-                            .speed(0.1)
-                            .range(-60.0..=12.0)
-                            .suffix(" dB"),
-                    );
-                });
-                let pan_icon = if track.pan < -0.01 {
-                    &self.icons.pan_left
-                } else if track.pan > 0.01 {
-                    &self.icons.pan_right
-                } else {
-                    &self.icons.pan_center
-                };
-                ui.horizontal(|ui| {
-                    icon_label(ui, pan_icon, 15.0, theme::TEXT_DIM).on_hover_text("Pan");
-                    ui.add(egui::Slider::new(&mut track.pan, -1.0..=1.0));
-                });
-                ui.horizontal(|ui| {
-                    if icon_button_framed(
-                        ui,
-                        &self.icons.mute,
-                        15.0,
-                        theme::TEXT_DIM,
-                        "Mute",
-                        track.muted,
-                        Color32::from_rgb(210, 120, 80),
-                    )
-                    .clicked()
-                    {
-                        track.muted = !track.muted;
-                    }
-                    if icon_button_framed(
-                        ui,
-                        &self.icons.solo,
-                        15.0,
-                        theme::TEXT_DIM,
-                        "Solo",
-                        track.solo,
-                        Color32::from_rgb(220, 190, 90),
-                    )
-                    .clicked()
-                    {
-                        track.solo = !track.solo;
-                    }
-                    if icon_button_framed(
-                        ui,
-                        &self.icons.arm,
-                        15.0,
-                        theme::TEXT_DIM,
-                        "Armar para grabar",
-                        track.armed,
-                        Color32::from_rgb(220, 80, 80),
-                    )
-                    .clicked()
-                    {
-                        track.armed = !track.armed;
-                    }
-                });
-                ui.label("Entrada");
-                egui::ComboBox::from_id_salt("input_source")
-                    .selected_text(input_label(&track.input))
-                    .show_ui(ui, |ui| {
-                        for option in [
-                            InputSource::None,
-                            InputSource::Mono(0),
-                            InputSource::Mono(1),
-                            InputSource::Stereo(0, 1),
-                        ] {
-                            ui.selectable_value(&mut track.input, option, input_label(&option));
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                if let Some(track_id) = self.timeline.selected_track {
+                    let Some(original) = self.history.project().track(track_id).cloned() else {
+                        return;
+                    };
+                    let mut track = original.clone();
+                    ui_kit::section_header(ui, "Pista");
+                    inspector_row(ui, "Nombre", |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut track.name)
+                                .desired_width(ui.available_width()),
+                        );
+                    });
+                    inspector_row(ui, "Ganancia", |ui| {
+                        panel_slider(ui, &mut track.gain_db, -60.0..=12.0, " dB", 1, 0.0);
+                    });
+                    inspector_row(ui, "Pan", |ui| {
+                        panel_slider(ui, &mut track.pan, -1.0..=1.0, "", 2, 0.0);
+                    });
+                    inspector_row(ui, "Estado", |ui| {
+                        if icon_button_framed(
+                            ui,
+                            &self.icons.mute,
+                            15.0,
+                            theme::palette::N7,
+                            "Mute",
+                            track.muted,
+                            theme::palette::MUTE,
+                        )
+                        .clicked()
+                        {
+                            track.muted = !track.muted;
+                        }
+                        if icon_button_framed(
+                            ui,
+                            &self.icons.solo,
+                            15.0,
+                            theme::palette::N7,
+                            "Solo",
+                            track.solo,
+                            theme::palette::SOLO,
+                        )
+                        .clicked()
+                        {
+                            track.solo = !track.solo;
+                        }
+                        if icon_button_framed(
+                            ui,
+                            &self.icons.arm,
+                            15.0,
+                            theme::palette::N7,
+                            "Armar para grabar",
+                            track.armed,
+                            theme::palette::REC,
+                        )
+                        .clicked()
+                        {
+                            track.armed = !track.armed;
                         }
                     });
-                if track.kind == TrackKind::Instrument {
-                    ui.separator();
-                    ui.label("Instrumento");
-                    if let Some(instrument) = &track.instrument {
-                        ui.horizontal(|ui| {
-                            if ui.button(&instrument.name).clicked() {
-                                self.effect_editor = Some(EffectEditorState {
-                                    target: EffectTarget::Instrument(track.id),
-                                    slot_id: instrument.id,
-                                });
+                    inspector_row(ui, "Entrada", |ui| {
+                        field_scope(ui);
+                        egui::ComboBox::from_id_salt("input_source")
+                            .selected_text(input_label(&track.input))
+                            .width(ui.available_width())
+                            .show_ui(ui, |ui| {
+                                for option in [
+                                    InputSource::None,
+                                    InputSource::Mono(0),
+                                    InputSource::Mono(1),
+                                    InputSource::Stereo(0, 1),
+                                ] {
+                                    ui.selectable_value(
+                                        &mut track.input,
+                                        option,
+                                        input_label(&option),
+                                    );
+                                }
+                            });
+                    });
+
+                    if track.kind == TrackKind::Instrument {
+                        ui.add_space(8.0);
+                        ui_kit::section_header(ui, "Instrumento");
+                        if let Some(instrument) = &track.instrument {
+                            ui.horizontal(|ui| {
+                                if ui_kit::button(
+                                    ui,
+                                    ui_kit::ButtonKind::Secondary,
+                                    instrument.name.as_str(),
+                                )
+                                .clicked()
+                                {
+                                    self.effect_editor = Some(EffectEditorState {
+                                        target: EffectTarget::Instrument(track.id),
+                                        slot_id: instrument.id,
+                                    });
+                                }
+                                if icon_text_button(ui, &self.icons.waveform_edit, "Editor", true)
+                                    .on_hover_text("Abrir el editor nativo del VSTi")
+                                    .clicked()
+                                {
+                                    self.open_native_editor(instrument.id);
+                                }
+                                if icon_button(
+                                    ui,
+                                    &self.icons.close,
+                                    10.0,
+                                    theme::palette::N7,
+                                    "Quitar instrumento",
+                                )
+                                .clicked()
+                                {
+                                    let track_id = track.id;
+                                    let _ = self.history.edit("Quitar instrumento", |project| {
+                                        if let Some(track) = project.track_mut(track_id) {
+                                            track.instrument = None;
+                                        }
+                                        Ok(())
+                                    });
+                                    self.restart_audio_preserving_transport();
+                                }
+                            });
+                        } else if icon_text_button(ui, &self.icons.plus, "Agregar VSTi", true)
+                            .clicked()
+                        {
+                            self.open_plugin_picker(PluginPickerTarget::Instrument(track.id));
+                        }
+                        if icon_text_button(ui, &self.icons.piano, "Abrir piano roll", true)
+                            .on_hover_text(
+                                "Abre el clip MIDI de esta pista; si no hay clip, crea uno",
+                            )
+                            .clicked()
+                        {
+                            self.open_piano_roll_for_track(track.id);
+                        }
+                    }
+
+                    ui.add_space(8.0);
+                    ui_kit::section_header(ui, "Insertos");
+                    self.show_effect_rows(
+                        ui,
+                        EffectTarget::Track(track.id),
+                        track.effects.clone(),
+                        "+ Añadir efecto",
+                    );
+                    self.track_output_selector(ui, track.id, track.output);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "{} clips · {} efectos",
+                            track.clips.len(),
+                            track.effects.len()
+                        ))
+                        .font(theme::font_data(10.5))
+                        .color(theme::palette::N7),
+                    );
+                    if track != original {
+                        let _ = self.history.edit("Editar pista", |project| {
+                            if let Some(slot) = project.track_mut(track_id) {
+                                slot.name = track.name;
+                                slot.gain_db = track.gain_db;
+                                slot.pan = track.pan;
+                                slot.muted = track.muted;
+                                slot.solo = track.solo;
+                                slot.armed = track.armed;
+                                slot.input = track.input;
                             }
-                            if ui
-                                .small_button("Editor")
-                                .on_hover_text("Abrir el editor nativo del VSTi")
+                            Ok(())
+                        });
+                        self.rebuild_snapshot();
+                    }
+                } else if empty_state(
+                    ui,
+                    Some(&self.icons.gain),
+                    "Sin selección",
+                    "Seleccioná una pista o un clip en la timeline para editarlo.",
+                    Some("Agregar pista"),
+                ) {
+                    add_audio_track = true;
+                }
+
+                ui.add_space(12.0);
+                ui_kit::section_header(ui, "Automatización");
+                let lanes = self.history.project().automation.clone();
+                if lanes.is_empty() {
+                    ui.label(
+                        RichText::new("Sin lanes. Usá el botón A en un parámetro.")
+                            .font(theme::font_ui(11.0))
+                            .color(theme::palette::N7),
+                    );
+                } else {
+                    let mut open_lane = None;
+                    let mut delete_lane = None;
+                    for lane in &lanes {
+                        ui.horizontal(|ui| {
+                            if ui_kit::button(ui, ui_kit::ButtonKind::Ghost, lane.name.as_str())
                                 .clicked()
                             {
-                                self.open_native_editor(instrument.id);
+                                open_lane = Some(lane.id);
                             }
+                            ui.label(
+                                RichText::new(format!("{} puntos", lane.points.len()))
+                                    .font(theme::font_data(10.0))
+                                    .color(theme::palette::N7),
+                            );
                             if icon_button(
                                 ui,
                                 &self.icons.close,
                                 10.0,
-                                theme::TEXT_DIM,
-                                "Quitar instrumento",
+                                theme::palette::N7,
+                                "Eliminar automatización",
                             )
                             .clicked()
                             {
-                                let track_id = track.id;
-                                let _ = self.history.edit("Quitar instrumento", |project| {
-                                    if let Some(track) = project.track_mut(track_id) {
-                                        track.instrument = None;
-                                    }
-                                    Ok(())
-                                });
-                                self.restart_audio_preserving_transport();
+                                delete_lane = Some(lane.id);
                             }
                         });
-                    } else if ui.button("Agregar VSTi").clicked() {
-                        self.open_plugin_picker(PluginPickerTarget::Instrument(track.id));
                     }
-                    if ui
-                        .button("Abrir piano roll")
-                        .on_hover_text("Abre el clip MIDI de esta pista; si no hay clip, crea uno")
-                        .clicked()
-                    {
-                        self.open_piano_roll_for_track(track.id);
+                    if let Some(id) = open_lane {
+                        self.automation_editor_lane = Some(id);
                     }
-                }
-                ui.separator();
-                ui.label("Insertos");
-                self.show_effect_rows(
-                    ui,
-                    EffectTarget::Track(track.id),
-                    track.effects.clone(),
-                    "+ Añadir efecto",
-                );
-                self.track_output_selector(ui, track.id, track.output);
-                ui.separator();
-                ui.label(format!(
-                    "{} clips · {} efectos",
-                    track.clips.len(),
-                    track.effects.len()
-                ));
-                if track != original {
-                    let _ = self.history.edit("Editar pista", |project| {
-                        if let Some(slot) = project.track_mut(track_id) {
-                            slot.name = track.name;
-                            slot.gain_db = track.gain_db;
-                            slot.pan = track.pan;
-                            slot.muted = track.muted;
-                            slot.solo = track.solo;
-                            slot.armed = track.armed;
-                            slot.input = track.input;
+                    if let Some(id) = delete_lane {
+                        let _ = self.history.edit("Eliminar automatización", |project| {
+                            project.automation.retain(|lane| lane.id != id);
+                            Ok(())
+                        });
+                        self.automation_store
+                            .store(Arc::new(self.history.project().automation.clone()));
+                        if self.automation_editor_lane == Some(id) {
+                            self.automation_editor_lane = None;
                         }
-                        Ok(())
-                    });
-                    self.rebuild_snapshot();
+                    }
                 }
-            } else {
-                ui.label("Seleccioná una pista en la timeline");
-            }
 
-            ui.separator();
-            ui.heading("Automatización");
-            let lanes = self.history.project().automation.clone();
-            if lanes.is_empty() {
-                ui.label(
-                    RichText::new("Sin lanes. Usá el botón A en un parámetro.")
-                        .small()
-                        .color(theme::TEXT_DIM),
-                );
-            } else {
-                let mut open_lane = None;
-                let mut delete_lane = None;
-                for lane in &lanes {
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(false, &lane.name).clicked() {
-                            open_lane = Some(lane.id);
-                        }
-                        ui.label(
-                            RichText::new(format!("{} puntos", lane.points.len()))
-                                .small()
-                                .color(theme::TEXT_DIM),
-                        );
-                        if icon_button(
-                            ui,
-                            &self.icons.close,
-                            10.0,
-                            theme::TEXT_DIM,
-                            "Eliminar automatización",
-                        )
-                        .clicked()
-                        {
-                            delete_lane = Some(lane.id);
-                        }
-                    });
-                }
-                if let Some(id) = open_lane {
-                    self.automation_editor_lane = Some(id);
-                }
-                if let Some(id) = delete_lane {
-                    let _ = self.history.edit("Eliminar automatización", |project| {
-                        project.automation.retain(|lane| lane.id != id);
-                        Ok(())
-                    });
-                    self.automation_store
-                        .store(Arc::new(self.history.project().automation.clone()));
-                    if self.automation_editor_lane == Some(id) {
-                        self.automation_editor_lane = None;
-                    }
-                }
-            }
-
-            ui.add_space(12.0);
-            if let Some((track_id, clip_id)) = self.timeline.selected_clip {
-                let Some(original) = self.history.project().clip(track_id, clip_id).cloned() else {
-                    return;
-                };
-                let mut clip = original.clone();
-                let sample_rate = self.history.project().sample_rate;
-                ui.heading("Clip");
-                ui.horizontal(|ui| {
-                    ui.label("Nombre");
-                    ui.text_edit_singleline(&mut clip.name);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Inicio");
-                    ui.label(format_timecode(clip.start, sample_rate));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Duración");
-                    ui.label(format_timecode(clip.duration, sample_rate));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Fade in");
-                    let mut fade_in = samples_to_seconds(clip.fade_in, sample_rate);
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut fade_in)
-                                .speed(0.01)
-                                .range(0.0..=60.0)
-                                .suffix(" s"),
-                        )
-                        .changed()
-                    {
-                        clip.fade_in =
-                            seconds_to_samples(fade_in, sample_rate).clamp(0, clip.duration);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Fade out");
-                    let mut fade_out = samples_to_seconds(clip.fade_out, sample_rate);
-                    if ui
-                        .add(
-                            egui::DragValue::new(&mut fade_out)
-                                .speed(0.01)
-                                .range(0.0..=60.0)
-                                .suffix(" s"),
-                        )
-                        .changed()
-                    {
-                        clip.fade_out =
-                            seconds_to_samples(fade_out, sample_rate).clamp(0, clip.duration);
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Ganancia");
-                    ui.add(
-                        egui::DragValue::new(&mut clip.gain_db)
-                            .speed(0.1)
-                            .range(-60.0..=24.0)
-                            .suffix(" dB"),
-                    );
-                });
-                ui.horizontal(|ui| {
-                    if ui.button("Dividir en playhead").clicked() {
-                        self.split_selected_at_playhead();
-                    }
-                    if ui.button("Eliminar").clicked() {
-                        self.delete_selected_clip();
-                    }
-                });
-                if clip != original {
-                    let _ = self.history.edit("Editar clip", |project| {
-                        if let Some(slot) = project.clip_mut(track_id, clip_id) {
-                            slot.name = clip.name;
-                            slot.fade_in = clip.fade_in;
-                            slot.fade_out = clip.fade_out;
-                            slot.gain_db = clip.gain_db;
-                        }
-                        Ok(())
-                    });
-                    self.rebuild_snapshot();
-                }
-            }
-
-            if let Some((track_id, clip_id)) = self.timeline.selected_midi
-                && let Some(clip) = self.history.project().midi_clip(track_id, clip_id).cloned()
-            {
                 ui.add_space(12.0);
-                ui.heading("Clip MIDI");
-                ui.label(format!("Nombre: {}", clip.name));
-                ui.label(format!(
-                    "Inicio: {}",
-                    format_timecode(clip.start, sample_rate)
-                ));
-                ui.label(format!(
-                    "Duración: {}",
-                    format_timecode(clip.duration, sample_rate)
-                ));
-                ui.label(format!("{} notas", clip.notes.len()));
-                ui.horizontal(|ui| {
-                    if ui.button("Abrir piano roll").clicked() {
-                        open_piano = true;
+                if let Some((track_id, clip_id)) = self.timeline.selected_clip {
+                    let Some(original) = self.history.project().clip(track_id, clip_id).cloned()
+                    else {
+                        return;
+                    };
+                    let mut clip = original.clone();
+                    let sample_rate = self.history.project().sample_rate;
+                    ui_kit::section_header(ui, "Clip");
+                    inspector_row(ui, "Nombre", |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut clip.name)
+                                .desired_width(ui.available_width()),
+                        );
+                    });
+                    inspector_row(ui, "Inicio", |ui| {
+                        ui.label(
+                            RichText::new(format_timecode(clip.start, sample_rate))
+                                .font(theme::font_data(11.5))
+                                .color(theme::palette::N8),
+                        );
+                    });
+                    inspector_row(ui, "Duración", |ui| {
+                        ui.label(
+                            RichText::new(format_timecode(clip.duration, sample_rate))
+                                .font(theme::font_data(11.5))
+                                .color(theme::palette::N8),
+                        );
+                    });
+                    inspector_row(ui, "Fade in", |ui| {
+                        mono_scope(ui, |ui| {
+                            let mut fade_in = samples_to_seconds(clip.fade_in, sample_rate);
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut fade_in)
+                                        .speed(0.01)
+                                        .range(0.0..=60.0)
+                                        .suffix(" s"),
+                                )
+                                .changed()
+                            {
+                                clip.fade_in = seconds_to_samples(fade_in, sample_rate)
+                                    .clamp(0, clip.duration);
+                            }
+                        });
+                    });
+                    inspector_row(ui, "Fade out", |ui| {
+                        mono_scope(ui, |ui| {
+                            let mut fade_out = samples_to_seconds(clip.fade_out, sample_rate);
+                            if ui
+                                .add(
+                                    egui::DragValue::new(&mut fade_out)
+                                        .speed(0.01)
+                                        .range(0.0..=60.0)
+                                        .suffix(" s"),
+                                )
+                                .changed()
+                            {
+                                clip.fade_out = seconds_to_samples(fade_out, sample_rate)
+                                    .clamp(0, clip.duration);
+                            }
+                        });
+                    });
+                    inspector_row(ui, "Ganancia", |ui| {
+                        panel_slider(ui, &mut clip.gain_db, -60.0..=24.0, " dB", 1, 0.0);
+                    });
+                    ui.horizontal(|ui| {
+                        if icon_text_button(ui, &self.icons.scissors, "Dividir en playhead", true)
+                            .clicked()
+                        {
+                            self.split_selected_at_playhead();
+                        }
+                        if ui_kit::button(ui, ui_kit::ButtonKind::Danger, "Eliminar").clicked() {
+                            self.delete_selected_clip();
+                        }
+                    });
+                    if clip != original {
+                        let _ = self.history.edit("Editar clip", |project| {
+                            if let Some(slot) = project.clip_mut(track_id, clip_id) {
+                                slot.name = clip.name;
+                                slot.fade_in = clip.fade_in;
+                                slot.fade_out = clip.fade_out;
+                                slot.gain_db = clip.gain_db;
+                            }
+                            Ok(())
+                        });
+                        self.rebuild_snapshot();
                     }
-                    if ui.button("Eliminar clip MIDI").clicked() {
-                        delete_midi = true;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.vsti_send_program, "Program change");
-                    ui.add(
-                        egui::DragValue::new(&mut self.vsti_program)
-                            .speed(1.0)
-                            .range(0..=127)
-                            .prefix("Programa "),
-                    );
-                });
-                let plugin = self.selected_or_default_vst2();
-                if ui
-                    .add_enabled(
-                        plugin.is_some() && !self.vsti_render_in_flight,
-                        egui::Button::new("Renderizar VSTi a audio"),
-                    )
-                    .clicked()
-                    && let Some(plugin) = plugin.clone()
+                }
+
+                if let Some((track_id, clip_id)) = self.timeline.selected_midi
+                    && let Some(clip) = self.history.project().midi_clip(track_id, clip_id).cloned()
                 {
-                    render_vsti = Some(plugin);
+                    ui.add_space(12.0);
+                    ui_kit::section_header(ui, "Clip MIDI");
+                    inspector_row(ui, "Nombre", |ui| {
+                        ui.label(
+                            RichText::new(&clip.name)
+                                .font(theme::font_ui(12.0))
+                                .color(theme::palette::N8),
+                        );
+                    });
+                    inspector_row(ui, "Inicio", |ui| {
+                        ui.label(
+                            RichText::new(format_timecode(clip.start, sample_rate))
+                                .font(theme::font_data(11.5))
+                                .color(theme::palette::N8),
+                        );
+                    });
+                    inspector_row(ui, "Duración", |ui| {
+                        ui.label(
+                            RichText::new(format_timecode(clip.duration, sample_rate))
+                                .font(theme::font_data(11.5))
+                                .color(theme::palette::N8),
+                        );
+                    });
+                    inspector_row(ui, "Notas", |ui| {
+                        ui.label(
+                            RichText::new(format!("{}", clip.notes.len()))
+                                .font(theme::font_data(11.5))
+                                .color(theme::palette::N8),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        if icon_text_button(ui, &self.icons.piano, "Abrir piano roll", true)
+                            .clicked()
+                        {
+                            open_piano = true;
+                        }
+                        if ui_kit::button(ui, ui_kit::ButtonKind::Danger, "Eliminar clip MIDI")
+                            .clicked()
+                        {
+                            delete_midi = true;
+                        }
+                    });
+                    inspector_row(ui, "Programa", |ui| {
+                        let _ = toggle_switch(ui, &mut self.vsti_send_program);
+                        mono_scope(ui, |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.vsti_program)
+                                    .speed(1.0)
+                                    .range(0..=127)
+                                    .prefix("#"),
+                            );
+                        });
+                    });
+                    let plugin = self.selected_or_default_vst2();
+                    let enabled = plugin.is_some() && !self.vsti_render_in_flight;
+                    let clicked = ui
+                        .add_enabled_ui(enabled, |ui| {
+                            ui_kit::button(
+                                ui,
+                                ui_kit::ButtonKind::Secondary,
+                                "Renderizar VSTi a audio",
+                            )
+                        })
+                        .inner
+                        .clicked();
+                    if clicked && let Some(plugin) = plugin.clone() {
+                        render_vsti = Some(plugin);
+                    }
+                    if let Some(plugin) = &plugin {
+                        ui.label(
+                            RichText::new(format!("VSTi: {} (VST2)", plugin.name))
+                                .font(theme::font_data(10.0))
+                                .color(theme::palette::N7),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new("Seleccioná un VST2 en Plugins o instalá ZynAddSubFX")
+                                .font(theme::font_ui(11.0))
+                                .color(theme::palette::N7),
+                        );
+                    }
                 }
-                if let Some(plugin) = &plugin {
-                    ui.label(
-                        RichText::new(format!("VSTi: {} (VST2)", plugin.name))
-                            .small()
-                            .color(theme::TEXT_DIM),
-                    );
-                } else {
-                    ui.label(
-                        RichText::new("Seleccioná un VST2 en Plugins o instalá ZynAddSubFX")
-                            .small()
-                            .color(theme::TEXT_DIM),
-                    );
-                }
-            }
-        });
+            });
+        if add_audio_track {
+            self.add_track(TrackKind::Audio, false);
+        }
         if open_piano {
             self.open_piano_roll();
         }
@@ -4534,189 +5590,282 @@ impl KlyntoneApp {
             .filter(|track| track.kind != TrackKind::Video)
             .cloned()
             .collect();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for original in tracks {
-                let mut track = original.clone();
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&track.name).strong());
-                        ui.label(
-                            RichText::new(track.kind.label())
-                                .small()
-                                .color(theme::TEXT_DIM),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if icon_button_framed(
-                                ui,
-                                &self.icons.solo,
-                                15.0,
-                                theme::TEXT_DIM,
-                                "Solo",
-                                track.solo,
-                                Color32::from_rgb(220, 190, 90),
-                            )
-                            .clicked()
-                            {
-                                track.solo = !track.solo;
-                            }
-                            if icon_button_framed(
-                                ui,
-                                &self.icons.mute,
-                                15.0,
-                                theme::TEXT_DIM,
-                                "Mute",
-                                track.muted,
-                                Color32::from_rgb(210, 120, 80),
-                            )
-                            .clicked()
-                            {
-                                track.muted = !track.muted;
-                            }
-                        });
-                    });
+        let selected = self.timeline.selected_track;
+        let mut add_audio_track = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if tracks.is_empty()
+                    && empty_state(
+                        ui,
+                        Some(&self.icons.volume),
+                        "Sin pistas",
+                        "Agregá una pista de audio para empezar a mezclar.",
+                        Some("Agregar pista"),
+                    )
+                {
+                    add_audio_track = true;
+                }
 
+                for original in tracks {
+                    let mut track = original.clone();
+                    let is_selected = selected == Some(track.id);
                     let peak = self.track_peak(track.id);
-                    paint_track_meter(ui, peak);
+                    Frame::new()
+                        .fill(theme::palette::N2)
+                        .stroke(Stroke::new(1.0, theme::palette::N5))
+                        .corner_radius(CornerRadius::same(theme::radius::PANEL))
+                        .inner_margin(egui::Margin::same(8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.label(
+                                        RichText::new(&track.name)
+                                            .font(theme::font_ui_semibold(12.0))
+                                            .color(theme::palette::N9),
+                                    );
+                                    ui.label(
+                                        RichText::new(track.kind.label())
+                                            .font(theme::font_ui(10.0))
+                                            .color(theme::palette::N7),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icon_button_framed(
+                                        ui,
+                                        &self.icons.solo,
+                                        15.0,
+                                        theme::palette::N7,
+                                        "Solo",
+                                        track.solo,
+                                        theme::palette::SOLO,
+                                    )
+                                    .clicked()
+                                    {
+                                        track.solo = !track.solo;
+                                    }
+                                    if icon_button_framed(
+                                        ui,
+                                        &self.icons.mute,
+                                        15.0,
+                                        theme::palette::N7,
+                                        "Mute",
+                                        track.muted,
+                                        theme::palette::MUTE,
+                                    )
+                                    .clicked()
+                                    {
+                                        track.muted = !track.muted;
+                                    }
+                                });
+                            });
 
-                    if track.kind == TrackKind::Instrument {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new("Instrumento").small().color(theme::TEXT_DIM));
-                            if let Some(instrument) = &track.instrument {
-                                if ui.button(&instrument.name).clicked() {
-                                    self.effect_editor = Some(EffectEditorState {
-                                        target: EffectTarget::Instrument(track.id),
-                                        slot_id: instrument.id,
+                            // §7.10: 84px strip with a vertical meter and fader.
+                            let mut gain = track.gain_db;
+                            ui.add_space(4.0);
+                            ui.vertical_centered(|ui| {
+                                let strip = Frame::new()
+                                    .fill(theme::palette::N1)
+                                    .corner_radius(CornerRadius::same(theme::radius::CONTROL))
+                                    .inner_margin(egui::Margin::symmetric(6, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_min_width(72.0);
+                                        ui.vertical_centered(|ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!("{gain:+.1} dB"))
+                                                        .font(theme::font_data(11.0))
+                                                        .color(if is_selected {
+                                                            theme::palette::A500
+                                                        } else {
+                                                            theme::palette::N8
+                                                        }),
+                                                );
+                                                if chrome_text_button(ui, "A")
+                                                    .on_hover_text("Automatizar ganancia")
+                                                    .clicked()
+                                                {
+                                                    self.create_automation_lane(
+                                                        AutomationTarget::TrackGain {
+                                                            track: track.id,
+                                                        },
+                                                        format!("{} · Volumen", track.name),
+                                                        -60.0,
+                                                        24.0,
+                                                        0.0,
+                                                        "dB",
+                                                        gain,
+                                                    );
+                                                }
+                                            });
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 2.0;
+                                                vertical_meter(ui, peak, 84.0);
+                                                vertical_fader(ui, &mut gain, -60.0..=12.0, 84.0);
+                                            });
+                                        });
                                     });
+                                if is_selected {
+                                    let rect = strip.response.rect;
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_max(
+                                            rect.min,
+                                            egui::pos2(rect.right(), rect.top() + 2.0),
+                                        ),
+                                        CornerRadius {
+                                            nw: theme::radius::CONTROL,
+                                            ne: theme::radius::CONTROL,
+                                            sw: 0,
+                                            se: 0,
+                                        },
+                                        theme::palette::A500,
+                                    );
                                 }
-                                if ui
-                                    .small_button("Editor")
-                                    .on_hover_text("Abrir el editor nativo del VSTi")
+                            });
+                            track.gain_db = gain;
+
+                            if track.kind == TrackKind::Instrument {
+                                field_caption(ui, "Instrumento");
+                                ui.horizontal_wrapped(|ui| {
+                                    if let Some(instrument) = &track.instrument {
+                                        if ui_kit::button(
+                                            ui,
+                                            ui_kit::ButtonKind::Secondary,
+                                            instrument.name.as_str(),
+                                        )
+                                        .clicked()
+                                        {
+                                            self.effect_editor = Some(EffectEditorState {
+                                                target: EffectTarget::Instrument(track.id),
+                                                slot_id: instrument.id,
+                                            });
+                                        }
+                                        if icon_text_button(
+                                            ui,
+                                            &self.icons.waveform_edit,
+                                            "Editor",
+                                            true,
+                                        )
+                                        .on_hover_text("Abrir el editor nativo del VSTi")
+                                        .clicked()
+                                        {
+                                            self.open_native_editor(instrument.id);
+                                        }
+                                        if icon_button(
+                                            ui,
+                                            &self.icons.close,
+                                            10.0,
+                                            theme::palette::N7,
+                                            "Quitar instrumento",
+                                        )
+                                        .clicked()
+                                        {
+                                            let track_id = track.id;
+                                            let _ = self.history.edit(
+                                                "Quitar instrumento",
+                                                |project| {
+                                                    if let Some(track) = project.track_mut(track_id)
+                                                    {
+                                                        track.instrument = None;
+                                                    }
+                                                    Ok(())
+                                                },
+                                            );
+                                            self.restart_audio_preserving_transport();
+                                        }
+                                    } else if icon_text_button(
+                                        ui,
+                                        &self.icons.plus,
+                                        "Agregar VSTi",
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.open_plugin_picker(PluginPickerTarget::Instrument(
+                                            track.id,
+                                        ));
+                                    }
+                                    if icon_text_button(ui, &self.icons.piano, "Piano roll", true)
+                                        .on_hover_text("Abre o crea el clip MIDI de esta pista")
+                                        .clicked()
+                                    {
+                                        self.open_piano_roll_for_track(track.id);
+                                    }
+                                });
+                            }
+
+                            field_caption(ui, "Insertos");
+                            self.show_effect_rows(
+                                ui,
+                                EffectTarget::Track(track.id),
+                                track.effects.clone(),
+                                "+ Añadir efecto",
+                            );
+
+                            self.track_output_selector(ui, track.id, track.output);
+
+                            ui.horizontal(|ui| {
+                                icon_label(ui, &self.icons.pan_center, 15.0, theme::palette::N7)
+                                    .on_hover_text("Pan");
+                                panel_slider(ui, &mut track.pan, -1.0..=1.0, "", 2, 0.0);
+                                if chrome_text_button(ui, "A")
+                                    .on_hover_text("Automatizar pan")
                                     .clicked()
                                 {
-                                    self.open_native_editor(instrument.id);
+                                    self.create_automation_lane(
+                                        AutomationTarget::TrackPan { track: track.id },
+                                        format!("{} · Pan", track.name),
+                                        -1.0,
+                                        1.0,
+                                        0.0,
+                                        "",
+                                        track.pan,
+                                    );
                                 }
-                                if icon_button(
-                                    ui,
-                                    &self.icons.close,
-                                    10.0,
-                                    theme::TEXT_DIM,
-                                    "Quitar instrumento",
-                                )
-                                .clicked()
-                                {
-                                    let track_id = track.id;
-                                    let _ = self.history.edit("Quitar instrumento", |project| {
-                                        if let Some(track) = project.track_mut(track_id) {
-                                            track.instrument = None;
-                                        }
-                                        Ok(())
-                                    });
-                                    self.restart_audio_preserving_transport();
-                                }
-                            } else if ui.button("Agregar VSTi").clicked() {
-                                self.open_plugin_picker(PluginPickerTarget::Instrument(track.id));
-                            }
-                            if ui
-                                .button("Piano roll")
-                                .on_hover_text("Abre o crea el clip MIDI de esta pista")
-                                .clicked()
-                            {
-                                self.open_piano_roll_for_track(track.id);
-                            }
+                            });
                         });
+                    let track_changed = track.gain_db != original.gain_db
+                        || track.pan != original.pan
+                        || track.muted != original.muted
+                        || track.solo != original.solo;
+                    if track_changed {
+                        let id = track.id;
+                        let gain = track.gain_db;
+                        let pan = track.pan;
+                        let muted = track.muted;
+                        let solo = track.solo;
+                        let _ = self.history.edit("Mezclar", |project| {
+                            if let Some(slot) = project.track_mut(id) {
+                                slot.gain_db = gain;
+                                slot.pan = pan;
+                                slot.muted = muted;
+                                slot.solo = solo;
+                            }
+                            Ok(())
+                        });
+                        self.rebuild_snapshot();
                     }
-
-                    ui.label(RichText::new("Insertos").small().color(theme::TEXT_DIM));
-                    self.show_effect_rows(
-                        ui,
-                        EffectTarget::Track(track.id),
-                        track.effects.clone(),
-                        "+ Añadir efecto",
-                    );
-
-                    self.track_output_selector(ui, track.id, track.output);
-
-                    ui.horizontal(|ui| {
-                        icon_label(ui, &self.icons.gain, 15.0, theme::TEXT_DIM)
-                            .on_hover_text("Ganancia");
-                        ui.add(egui::Slider::new(&mut track.gain_db, -60.0..=12.0).suffix(" dB"));
-                        if ui
-                            .small_button("A")
-                            .on_hover_text("Automatizar ganancia")
-                            .clicked()
-                        {
-                            self.create_automation_lane(
-                                AutomationTarget::TrackGain { track: track.id },
-                                format!("{} · Volumen", track.name),
-                                -60.0,
-                                24.0,
-                                0.0,
-                                "dB",
-                                track.gain_db,
-                            );
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        icon_label(ui, &self.icons.pan_center, 15.0, theme::TEXT_DIM)
-                            .on_hover_text("Pan");
-                        ui.add(egui::Slider::new(&mut track.pan, -1.0..=1.0));
-                        if ui
-                            .small_button("A")
-                            .on_hover_text("Automatizar pan")
-                            .clicked()
-                        {
-                            self.create_automation_lane(
-                                AutomationTarget::TrackPan { track: track.id },
-                                format!("{} · Pan", track.name),
-                                -1.0,
-                                1.0,
-                                0.0,
-                                "",
-                                track.pan,
-                            );
-                        }
-                    });
-                });
-
-                let track_changed = track.gain_db != original.gain_db
-                    || track.pan != original.pan
-                    || track.muted != original.muted
-                    || track.solo != original.solo;
-                if track_changed {
-                    let id = track.id;
-                    let gain = track.gain_db;
-                    let pan = track.pan;
-                    let muted = track.muted;
-                    let solo = track.solo;
-                    let _ = self.history.edit("Mezclar", |project| {
-                        if let Some(slot) = project.track_mut(id) {
-                            slot.gain_db = gain;
-                            slot.pan = pan;
-                            slot.muted = muted;
-                            slot.solo = solo;
-                        }
-                        Ok(())
-                    });
-                    self.rebuild_snapshot();
                 }
-            }
 
-            ui.separator();
-            ui.heading("Master");
-            let master_peaks = self
-                .handle
-                .as_ref()
-                .map(EngineHandle::master_peak)
-                .unwrap_or((0.0, 0.0));
-            Self::paint_master_meter(ui, master_peaks);
-            let mut master_gain = self.history.project().master_gain_db;
-            ui.horizontal(|ui| {
-                icon_label(ui, &self.icons.gain, 15.0, theme::TEXT_DIM)
-                    .on_hover_text("Ganancia master");
-                if ui
-                    .add(egui::Slider::new(&mut master_gain, -60.0..=6.0).suffix(" dB"))
-                    .changed()
-                {
+                ui.add_space(8.0);
+                ui_kit::section_header(ui, "Master");
+                let master_peaks = self
+                    .handle
+                    .as_ref()
+                    .map(EngineHandle::master_peak)
+                    .unwrap_or((0.0, 0.0));
+                Self::paint_master_meter(ui, master_peaks);
+                let mut master_gain = self.history.project().master_gain_db;
+                let master_response = ui
+                    .horizontal(|ui| {
+                        icon_label(ui, &self.icons.gain, 15.0, theme::palette::N7)
+                            .on_hover_text("Ganancia master");
+                        panel_slider(ui, &mut master_gain, -60.0..=6.0, " dB", 1, 0.0)
+                    })
+                    .inner;
+                if master_response.changed() {
                     let _ = self.history.edit("Ganancia master", |project| {
                         project.master_gain_db = master_gain;
                         Ok(())
@@ -4725,14 +5874,16 @@ impl KlyntoneApp {
                         handle.set_master_gain_db(master_gain);
                     }
                 }
+                self.show_effect_rows(
+                    ui,
+                    EffectTarget::Master,
+                    self.history.project().master_effects.clone(),
+                    "+ Añadir efecto al master",
+                );
             });
-            self.show_effect_rows(
-                ui,
-                EffectTarget::Master,
-                self.history.project().master_effects.clone(),
-                "+ Añadir efecto al master",
-            );
-        });
+        if add_audio_track {
+            self.add_track(TrackKind::Audio, false);
+        }
     }
 
     fn track_peak(&self, track_id: klyntone_core::TrackId) -> f32 {
@@ -5154,8 +6305,7 @@ impl KlyntoneApp {
         for slot in &slots {
             ui.horizontal_wrapped(|ui| {
                 let mut bypassed = slot.bypassed;
-                if ui
-                    .checkbox(&mut bypassed, "")
+                if toggle_switch(ui, &mut bypassed)
                     .on_hover_text("Bypass")
                     .changed()
                 {
@@ -5173,17 +6323,33 @@ impl KlyntoneApp {
                 if ui.selectable_label(false, name).clicked() {
                     action = Some(Action::Config(slot.id));
                 }
-                if ui.small_button("↑").on_hover_text("Subir").clicked() {
+                if icon_button(
+                    ui,
+                    &self.icons.chevron_up,
+                    10.0,
+                    theme::palette::N7,
+                    "Subir",
+                )
+                .clicked()
+                {
                     action = Some(Action::Move(slot.id, -1));
                 }
-                if ui.small_button("↓").on_hover_text("Bajar").clicked() {
+                if icon_button(
+                    ui,
+                    &self.icons.chevron_down,
+                    10.0,
+                    theme::palette::N7,
+                    "Bajar",
+                )
+                .clicked()
+                {
                     action = Some(Action::Move(slot.id, 1));
                 }
                 if icon_button(
                     ui,
                     &self.icons.close,
                     10.0,
-                    theme::TEXT_DIM,
+                    theme::palette::N7,
                     "Quitar efecto",
                 )
                 .clicked()
@@ -5193,9 +6359,13 @@ impl KlyntoneApp {
             });
         }
         if slots.is_empty() {
-            ui.label(RichText::new("Sin efectos").small().color(theme::TEXT_DIM));
+            ui.label(
+                RichText::new("Sin efectos")
+                    .font(theme::font_ui(11.0))
+                    .color(theme::palette::N7),
+            );
         }
-        if ui.button(add_label).clicked() {
+        if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, add_label).clicked() {
             action = Some(Action::Add);
         }
         match action {
@@ -5233,7 +6403,7 @@ impl KlyntoneApp {
         let mut external_choice = None;
         let instrument_picker = matches!(picker.target, PluginPickerTarget::Instrument(_));
         let external_plugins = self.plugins.clone();
-        egui::Window::new("Agregar plugin")
+        dialog_window("Agregar plugin")
             .open(&mut open)
             .default_size(egui::vec2(560.0, 520.0))
             .min_size(egui::vec2(420.0, 320.0))
@@ -5260,21 +6430,23 @@ impl KlyntoneApp {
                         .max_height(210.0)
                         .show(ui, |ui| {
                             for effect in effects {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!("{:?}", effect.priority))
-                                            .small()
-                                            .color(theme::ACCENT_WARM),
-                                    );
-                                    if ui.selectable_label(false, effect.name).clicked() {
-                                        builtin_choice = Some(effect.id);
-                                    }
-                                    ui.label(
-                                        RichText::new(effect_category_label(effect.category))
-                                            .small()
-                                            .color(theme::TEXT_DIM),
-                                    );
-                                });
+                                let meta = format!(
+                                    "{:?} · {}",
+                                    effect.priority,
+                                    effect_category_label(effect.category)
+                                );
+                                if plugin_list_row(
+                                    ui,
+                                    &self.icons.puzzle,
+                                    effect.name,
+                                    &meta,
+                                    false,
+                                    false,
+                                )
+                                .clicked()
+                                {
+                                    builtin_choice = Some(effect.id);
+                                }
                             }
                         });
                     ui.separator();
@@ -5300,17 +6472,19 @@ impl KlyntoneApp {
                             };
                             name_ok && kind_ok
                         }) {
-                            if ui
-                                .selectable_label(
-                                    false,
-                                    format!(
-                                        "{}  [{}]{}",
-                                        plugin.name,
-                                        plugin.format_label(),
-                                        if plugin.is_instrument { "  INST" } else { "" }
-                                    ),
-                                )
-                                .clicked()
+                            if plugin_list_row(
+                                ui,
+                                if plugin.is_instrument {
+                                    &self.icons.piano
+                                } else {
+                                    &self.icons.puzzle
+                                },
+                                &plugin.name,
+                                plugin.format_label(),
+                                plugin.is_instrument,
+                                false,
+                            )
+                            .clicked()
                             {
                                 external_choice = Some(plugin.clone());
                             }
@@ -5952,7 +7126,7 @@ impl KlyntoneApp {
     }
 
     fn process_computer_keyboard(&mut self, ctx: &egui::Context) {
-        if !self.computer_keyboard.enabled() {
+        if !self.computer_keyboard.enabled() || self.command_palette.open {
             return;
         }
         let target = self.computer_keyboard_target();
@@ -6265,7 +7439,7 @@ impl KlyntoneApp {
             (self.history.project().duration_samples() as f64 / samples_per_beat).max(4.0);
         let mut open = true;
         let mut action = AutomationEditorAction::None;
-        egui::Window::new(format!("Automatización · {}", lane.name))
+        dialog_window(&format!("Automatización · {}", lane.name))
             .open(&mut open)
             .default_size(egui::vec2(760.0, 380.0))
             .min_size(egui::vec2(480.0, 260.0))
@@ -6378,7 +7552,7 @@ impl KlyntoneApp {
             param,
         };
         let mut open = true;
-        egui::Window::new(format!("{} · configuración", slot.name))
+        dialog_window(&format!("{} · configuración", slot.name))
             .open(&mut open)
             .default_size(egui::vec2(580.0, 420.0))
             .min_size(egui::vec2(360.0, 260.0))
@@ -6388,7 +7562,7 @@ impl KlyntoneApp {
                     if ui.checkbox(&mut bypassed, "Bypass").changed() {
                         self.set_effect_bypassed(editor.target, slot.id, bypassed);
                     }
-                    if ui.button("Quitar").clicked() {
+                    if icon_text_button(ui, &self.icons.trash, "Quitar", true).clicked() {
                         self.remove_effect_slot(editor.target, slot.id);
                     }
                 });
@@ -6413,7 +7587,7 @@ impl KlyntoneApp {
                             .small()
                             .color(theme::ACCENT_WARM),
                         );
-                        if ui.button("Reset").clicked() {
+                        if icon_text_button(ui, &self.icons.rotate_ccw, "Reset", true).clicked() {
                             self.reset_builtin_params(editor.target, &slot);
                         }
                     });
@@ -6625,10 +7799,24 @@ impl KlyntoneApp {
                         .find(|lane| lane.target == target)
                         .map(|lane| lane.id);
                     if let Some(lane_id) = existing {
-                        if ui.button("Abrir automatización").clicked() {
+                        if icon_text_button(
+                            ui,
+                            &self.icons.curve,
+                            "Abrir automatización",
+                            true,
+                        )
+                        .clicked()
+                        {
                             self.automation_editor_lane = Some(lane_id);
                         }
-                    } else if ui.button("Crear automatización").clicked() {
+                    } else if icon_text_button(
+                        ui,
+                        &self.icons.curve,
+                        "Crear automatización",
+                        true,
+                    )
+                    .clicked()
+                    {
                         let name = format!("{} · {}", slot.name, param.name);
                         let min = param.min;
                         let max = param.max;
@@ -6676,7 +7864,9 @@ impl KlyntoneApp {
                             .hint_text("Nombre del preset")
                             .desired_width(180.0),
                     );
-                    if ui.button("Guardar preset").clicked() {
+                    if icon_text_button(ui, &self.icons.preset_save, "Guardar preset", true)
+                        .clicked()
+                    {
                         self.save_preset(editor.target, &slot);
                     }
                 });
@@ -6705,7 +7895,9 @@ impl KlyntoneApp {
                             }
                         });
                     self.preset_choice = Some(chosen.clone());
-                    if ui.button("Cargar preset").clicked() {
+                    if icon_text_button(ui, &self.icons.preset_load, "Cargar preset", true)
+                        .clicked()
+                    {
                         self.load_preset(editor.target, &slot, &chosen);
                     }
                 }
@@ -6737,9 +7929,15 @@ impl KlyntoneApp {
             .unwrap_or_else(|| "Master".to_string());
         let mut chosen = output;
         ui.horizontal(|ui| {
-            ui.label("Salida");
+            field_scope(ui);
+            ui.label(
+                RichText::new("Salida")
+                    .font(theme::font_ui(12.0))
+                    .color(theme::palette::N8),
+            );
             egui::ComboBox::from_id_salt(("track_output", track_id))
                 .selected_text(current_label)
+                .width(ui.available_width())
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut chosen, None, "Master");
                     for (id, name) in &buses {
@@ -6761,22 +7959,22 @@ impl KlyntoneApp {
     fn paint_master_meter(ui: &mut egui::Ui, peaks: (f32, f32)) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(160.0, 18.0), Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(4), theme::BG_DARKEST);
+        painter.rect_filled(rect, CornerRadius::same(4), theme::palette::N0);
         for (index, peak) in [peaks.0, peaks.1].into_iter().enumerate() {
             let y = rect.top() + 4.0 + index as f32 * 6.0;
             let bar =
                 egui::Rect::from_min_size(egui::pos2(rect.left() + 4.0, y), egui::vec2(150.0, 4.0));
-            painter.rect_filled(bar, CornerRadius::same(2), theme::BG_PANEL);
+            painter.rect_filled(bar, CornerRadius::same(2), theme::palette::N2);
             let db = 20.0 * peak.max(1e-6).log10();
             let amount = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
             let filled =
                 egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * amount, bar.height()));
             let color = if db > -6.0 {
-                theme::PLAYHEAD
+                theme::palette::REC
             } else if db > -18.0 {
-                theme::ACCENT_WARM
+                theme::palette::WARNING
             } else {
-                Color32::from_rgb(90, 190, 130)
+                theme::palette::SUCCESS
             };
             painter.rect_filled(filled, CornerRadius::same(2), color);
         }
@@ -6788,8 +7986,8 @@ impl KlyntoneApp {
                 20.0 * peaks.0.max(1e-6).log10(),
                 20.0 * peaks.1.max(1e-6).log10()
             ),
-            FontId::monospace(8.0),
-            theme::TEXT_DIM,
+            theme::font_data(8.0),
+            theme::palette::N7,
         );
     }
 
@@ -6912,128 +8110,175 @@ impl KlyntoneApp {
             .iter()
             .all(|dependency| dependency.status == DepStatus::Installed);
         let prefix = self.setup_wine_prefix();
-        egui::Window::new("Configuración inicial")
+        dialog_window("Configuración inicial")
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size(egui::vec2(640.0, 520.0))
-            .min_size(egui::vec2(520.0, 360.0))
+            .default_size(egui::vec2(700.0, 600.0))
+            .min_size(egui::vec2(560.0, 420.0))
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new(
                         "Klyntone usa herramientas del sistema para plugins de Windows, \
                          fuentes y multimedia. Revisá qué falta y, si querés, instalalo ahora.",
                     )
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    .font(theme::font_ui(11.5))
+                    .color(theme::palette::N7),
                 );
-                ui.separator();
+                ui.add_space(6.0);
                 egui::ScrollArea::vertical()
-                    .max_height(280.0)
+                    .id_salt("setup_dependencies")
+                    .max_height(300.0)
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
                         for dependency in &self.setup_dependencies {
-                            let color = match dependency.status {
-                                DepStatus::Installed => Color32::from_rgb(120, 200, 150),
-                                DepStatus::Missing => Color32::from_rgb(220, 150, 80),
-                                DepStatus::Unknown => theme::TEXT_DIM,
+                            let (chip_label, chip_icon, tone) = match dependency.status {
+                                DepStatus::Installed => {
+                                    ("OK", &self.icons.shield_check, ui_kit::ChipTone::Success)
+                                }
+                                DepStatus::Missing => {
+                                    ("Falta", &self.icons.info, ui_kit::ChipTone::Warning)
+                                }
+                                DepStatus::Unknown => {
+                                    ("Error", &self.icons.close, ui_kit::ChipTone::Danger)
+                                }
                             };
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(dependency.name).strong());
-                                ui.label(
-                                    RichText::new(dependency.status.label())
-                                        .small()
-                                        .color(color),
-                                );
-                            });
-                            ui.label(
-                                RichText::new(dependency.description)
-                                    .small()
-                                    .color(theme::TEXT_DIM),
+                            let detail = if matches!(dependency.status, DepStatus::Unknown) {
+                                dependency.status.label()
+                            } else {
+                                ""
+                            };
+                            dependency_card(
+                                ui,
+                                dependency.name,
+                                dependency.description,
+                                chip_icon,
+                                chip_label,
+                                tone,
+                                detail,
                             );
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
                         }
                     });
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            missing && !self.setup_busy && self.setup_has_pacman,
-                            egui::Button::new("Instalar todo lo que falta"),
-                        )
-                        .clicked()
-                    {
-                        install = true;
-                    }
-                    if ui.button("Más tarde").clicked() {
-                        later = true;
-                    }
-                    if ui.button("No volver a mostrar").clicked() {
-                        never_show = true;
-                    }
-                    if ui
-                        .add_enabled(!self.setup_busy, egui::Button::new("Volver a comprobar"))
-                        .clicked()
-                    {
-                        refresh = true;
-                    }
-                });
                 if all_installed {
-                    ui.label(
-                        RichText::new("Todo listo: no falta nada.")
-                            .small()
-                            .color(Color32::from_rgb(120, 200, 150)),
-                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui_kit::chip(ui, "OK", ui_kit::ChipTone::Success);
+                        ui.label(
+                            RichText::new("Todo listo: no falta nada.")
+                                .font(theme::font_ui(11.5))
+                                .color(theme::palette::SUCCESS),
+                        );
+                    });
                 }
                 if missing && !self.setup_has_pacman {
                     ui.add_space(6.0);
+                    ui_kit::section_header(ui, "Instalación manual");
                     ui.label(
                         RichText::new(
                             "No se encontró pacman. Este asistente instala automáticamente en \
                              Arch, Manjaro y CachyOS; en esta distribución ejecutá estos \
                              comandos en una terminal:",
                         )
-                        .small()
-                        .color(theme::ACCENT_WARM),
+                        .font(theme::font_ui(11.5))
+                        .color(theme::palette::WARNING),
                     );
                     let mut commands =
                         setup_check::manual_commands(&self.setup_dependencies, &prefix);
-                    ui.add(
-                        egui::TextEdit::multiline(&mut commands)
-                            .desired_width(f32::INFINITY)
-                            .font(TextStyle::Monospace)
-                            .interactive(false),
-                    );
+                    ui.scope(|ui| {
+                        field_scope(ui);
+                        ui.add(
+                            egui::TextEdit::multiline(&mut commands)
+                                .desired_width(f32::INFINITY)
+                                .font(TextStyle::Monospace)
+                                .interactive(false),
+                        );
+                    });
                 }
                 if self.setup_busy {
-                    ui.separator();
+                    ui.add_space(6.0);
+                    ui_kit::section_header(ui, "Instalando");
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(self.setup_current_step.as_deref().unwrap_or("Preparando…"));
+                        ui.label(
+                            RichText::new(
+                                self.setup_current_step.as_deref().unwrap_or("Preparando…"),
+                            )
+                            .font(theme::font_ui(11.5))
+                            .color(theme::palette::N8),
+                        );
                     });
                 }
                 if !self.setup_results.is_empty() {
-                    ui.separator();
+                    ui.add_space(6.0);
+                    ui_kit::section_header(ui, "Resultado");
                     for (title, success) in &self.setup_results {
-                        let (label, color) = if *success {
-                            ("OK", Color32::from_rgb(120, 200, 150))
-                        } else {
-                            ("Falló", Color32::from_rgb(220, 120, 100))
-                        };
-                        ui.label(
-                            RichText::new(format!("{label} · {title}"))
-                                .small()
-                                .color(color),
-                        );
+                        ui.horizontal(|ui| {
+                            let (label, tone) = if *success {
+                                ("OK", ui_kit::ChipTone::Success)
+                            } else {
+                                ("Falló", ui_kit::ChipTone::Danger)
+                            };
+                            ui_kit::chip(ui, label, tone);
+                            ui.label(
+                                RichText::new(title)
+                                    .font(theme::font_ui(11.5))
+                                    .color(theme::palette::N8),
+                            );
+                        });
                     }
                 }
                 if !self.setup_output.is_empty() {
-                    ui.separator();
+                    ui.add_space(6.0);
+                    ui_kit::section_header(ui, "Salida");
                     egui::ScrollArea::vertical()
+                        .id_salt("setup_output")
                         .max_height(120.0)
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.monospace(&self.setup_output);
+                            ui.label(
+                                RichText::new(&self.setup_output)
+                                    .monospace()
+                                    .color(theme::palette::N8),
+                            );
                         });
                 }
+                dialog_footer(ui, |ui| {
+                    if ui
+                        .add_enabled_ui(
+                            missing && !self.setup_busy && self.setup_has_pacman,
+                            |ui| {
+                                ui_kit::button(
+                                    ui,
+                                    ui_kit::ButtonKind::Primary,
+                                    "Instalar todo lo que falta",
+                                )
+                            },
+                        )
+                        .inner
+                        .clicked()
+                    {
+                        install = true;
+                    }
+                    if icon_text_button(
+                        ui,
+                        &self.icons.refresh,
+                        "Volver a comprobar",
+                        !self.setup_busy,
+                    )
+                    .clicked()
+                    {
+                        refresh = true;
+                    }
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Ghost, "Más tarde").clicked() {
+                        later = true;
+                    }
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Ghost, "No volver a mostrar")
+                        .clicked()
+                    {
+                        never_show = true;
+                    }
+                });
             });
         self.show_setup_check = open;
         if refresh {
@@ -7434,7 +8679,7 @@ impl KlyntoneApp {
         let mut open = true;
         let mut chosen = None;
         let mut cancel = false;
-        egui::Window::new("Datos de u-he faltantes")
+        dialog_window("Datos de u-he faltantes")
             .open(&mut open)
             .resizable(false)
             .show(ctx, |ui| {
@@ -7455,16 +8700,28 @@ impl KlyntoneApp {
                     .small()
                     .color(theme::TEXT_DIM),
                 );
-                ui.horizontal(|ui| {
-                    if ui.button("Elegir carpeta Zebra2.data…").clicked() {
+                dialog_footer(ui, |ui| {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Primary,
+                        "Elegir carpeta Zebra2.data…",
+                    )
+                    .clicked()
+                    {
                         chosen = rfd::FileDialog::new().pick_folder();
                     }
-                    if ui.button("Abrir página de descarga").clicked() {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Secondary,
+                        "Abrir página de descarga",
+                    )
+                    .clicked()
+                    {
                         let _ = std::process::Command::new("xdg-open")
                             .arg("https://u-he.com/products/zebralette/")
                             .spawn();
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
                         cancel = true;
                     }
                 });
@@ -7535,7 +8792,7 @@ impl KlyntoneApp {
             .collect();
         let missing_content =
             windows_bridge::missing_content_warning(&plugin_names, &bridge_prefix);
-        egui::Window::new("Puente Windows VST (yabridge)")
+        dialog_window("Puente Windows VST (yabridge)")
             .open(&mut open)
             .default_size(egui::vec2(900.0, 760.0))
             .min_size(egui::vec2(600.0, 440.0))
@@ -7560,13 +8817,13 @@ impl KlyntoneApp {
                                     .unwrap_or("instalado")
                             ))
                             .small()
-                            .color(Color32::from_rgb(120, 200, 150)),
+                            .color(theme::palette::SUCCESS),
                         );
                     } else {
                         ui.label(
                             RichText::new("yabridge no instalado")
                                 .small()
-                                .color(Color32::from_rgb(220, 120, 90)),
+                                .color(theme::palette::DANGER),
                         );
                     }
                     if let Some(wine) = &self.windows_bridge_status.wine {
@@ -7608,19 +8865,35 @@ impl KlyntoneApp {
                 ui.horizontal(|ui| {
                     if (self.windows_bridge_status.yabridgectl.is_none()
                         || self.windows_bridge_status.wine.is_none())
-                        && ui.button("Instalar yabridge + Wine").clicked()
+                        && icon_text_button(
+                            ui,
+                            &self.icons.download,
+                            "Instalar yabridge + Wine",
+                            true,
+                        )
+                        .clicked()
                     {
                         self.start_windows_bridge_install();
                     }
-                    if ui.button("Agregar carpeta de plugins…").clicked()
+                    if icon_text_button(
+                        ui,
+                        &self.icons.folder,
+                        "Agregar carpeta de plugins…",
+                        true,
+                    )
+                    .clicked()
                         && let Some(directory) = rfd::FileDialog::new().pick_folder()
                     {
                         self.start_windows_bridge_add(directory);
                     }
-                    if ui.button("Sincronizar puentes").clicked() {
+                    if icon_text_button(ui, &self.icons.refresh, "Sincronizar puentes", true)
+                        .clicked()
+                    {
                         self.start_windows_bridge_sync();
                     }
-                    if ui.button("Escanear plugins").clicked() {
+                    if icon_text_button(ui, &self.icons.refresh, "Escanear plugins", true)
+                        .clicked()
+                    {
                         self.rescan_plugins();
                     }
                 });
@@ -7634,13 +8907,13 @@ impl KlyntoneApp {
                                 self.windows_fonts_count
                             ))
                             .small()
-                            .color(Color32::from_rgb(120, 200, 150)),
+                            .color(theme::palette::SUCCESS),
                         );
                     } else {
                         ui.label(
                             RichText::new("Fuentes de Windows faltantes")
                                 .small()
-                                .color(Color32::from_rgb(220, 120, 90)),
+                                .color(theme::palette::DANGER),
                         );
                     }
                     let can_install_fonts = !self.fonts_busy
@@ -7665,7 +8938,7 @@ impl KlyntoneApp {
                         "Si el texto de un instalador o de una app de Windows se ve incompleto (letras faltantes o cuadros), casi siempre son las fuentes: instalalas acá.",
                     )
                     .small()
-                    .color(Color32::from_rgb(210, 180, 120)),
+                    .color(theme::palette::WARNING),
                 );
                 ui.label(
                     RichText::new(
@@ -7678,14 +8951,14 @@ impl KlyntoneApp {
                     let (text, color) = match result {
                         Ok(output) => (
                             output.lines().next().unwrap_or("Fuentes instaladas"),
-                            Color32::from_rgb(120, 200, 150),
+                            theme::palette::SUCCESS,
                         ),
                         Err(error) => (
                             error
                                 .lines()
                                 .next()
                                 .unwrap_or("No se pudieron instalar las fuentes"),
-                            Color32::from_rgb(220, 120, 90),
+                            theme::palette::DANGER,
                         ),
                     };
                     ui.label(RichText::new(text).small().color(color));
@@ -7704,7 +8977,7 @@ impl KlyntoneApp {
                         "Aviso: la mayoría de estas librerías instalan además un gestor propietario (Spitfire Audio App, Native Access) que descarga el contenido con una cuenta. Klyntone solo ejecuta el instalador y puentea los VST3 resultantes.",
                     )
                     .small()
-                    .color(Color32::from_rgb(210, 180, 120)),
+                    .color(theme::palette::WARNING),
                 );
                 let selected_installer = self.settings.last_windows_installer.clone();
                 ui.horizontal(|ui| {
@@ -7743,7 +9016,7 @@ impl KlyntoneApp {
                     ui.label(
                         RichText::new(hint)
                             .small()
-                            .color(Color32::from_rgb(210, 180, 120)),
+                            .color(theme::palette::WARNING),
                     );
                 }
                 ui.horizontal(|ui| {
@@ -7791,7 +9064,7 @@ impl KlyntoneApp {
                             outcome.exit_code
                         ))
                         .small()
-                        .color(Color32::from_rgb(120, 200, 150)),
+                        .color(theme::palette::SUCCESS),
                     );
                     match &outcome.bridge_sync {
                         windows_bridge::BridgeSync::Failed(error) => {
@@ -7800,7 +9073,7 @@ impl KlyntoneApp {
                                     "El instalador terminó, pero yabridgectl sync falló: {error}"
                                 ))
                                 .small()
-                                .color(Color32::from_rgb(220, 120, 90)),
+                                .color(theme::palette::DANGER),
                             );
                         }
                         windows_bridge::BridgeSync::NotInstalled => {
@@ -7809,7 +9082,7 @@ impl KlyntoneApp {
                                     "El instalador terminó, pero yabridgectl no está instalado: no se crearon puentes.",
                                 )
                                 .small()
-                                .color(Color32::from_rgb(220, 120, 90)),
+                                .color(theme::palette::DANGER),
                             );
                         }
                         windows_bridge::BridgeSync::Synced(_) => {}
@@ -7824,7 +9097,7 @@ impl KlyntoneApp {
                     ui.label(
                         RichText::new(message)
                             .small()
-                            .color(Color32::from_rgb(120, 200, 150)),
+                            .color(theme::palette::SUCCESS),
                     );
                 }
                 ui.separator();
@@ -7848,7 +9121,7 @@ impl KlyntoneApp {
                                 ui.label(
                                     RichText::new("Ejecutando…")
                                         .small()
-                                        .color(Color32::from_rgb(120, 200, 150)),
+                                        .color(theme::palette::SUCCESS),
                                 );
                             } else if launching {
                                 ui.spinner();
@@ -7879,7 +9152,7 @@ impl KlyntoneApp {
                     ui.label(
                         RichText::new(warning)
                             .small()
-                            .color(Color32::from_rgb(210, 180, 120)),
+                            .color(theme::palette::WARNING),
                     );
                 }
                 ui.horizontal(|ui| {
@@ -7909,7 +9182,7 @@ impl KlyntoneApp {
                     ui.label(
                         RichText::new(message)
                             .small()
-                            .color(Color32::from_rgb(120, 200, 150)),
+                            .color(theme::palette::SUCCESS),
                     );
                 }
                 if self.windows_bridge_busy {
@@ -7980,7 +9253,7 @@ impl KlyntoneApp {
             self.catalog_sampler_checked = true;
         }
         let mut open = self.show_catalog_window;
-        egui::Window::new("Catálogo de plugins open source")
+        dialog_window("Catálogo de plugins open source")
             .open(&mut open)
             .default_size(egui::vec2(760.0, 560.0))
             .min_size(egui::vec2(560.0, 360.0))
@@ -7998,11 +9271,13 @@ impl KlyntoneApp {
         if self.catalog_busy {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
-        ui.horizontal(|ui| {
-            if ui.button("Catálogo de plugins recomendados…").clicked() {
+        let mut rescan = false;
+        ui.horizontal_wrapped(|ui| {
+            if icon_text_button(ui, &self.icons.puzzle, "Catálogo de plugins…", true).clicked() {
                 self.show_catalog_window = true;
             }
-            if ui.button("Puente Windows VST…").clicked() {
+            if icon_text_button(ui, &self.icons.plug_bridge, "Puente Windows VST…", true).clicked()
+            {
                 self.show_windows_bridge = true;
                 self.refresh_windows_bridge();
             }
@@ -8010,51 +9285,60 @@ impl KlyntoneApp {
                 ui.spinner();
             }
         });
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui.button("Reescanear").clicked() {
-                self.rescan_plugins();
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if icon_text_button(ui, &self.icons.refresh, "Reescanear", true).clicked() {
+                rescan = true;
             }
-            ui.label(format!("{} plugins", self.plugins.len()));
+            ui.label(
+                RichText::new(format!("{} plugins", self.plugins.len()))
+                    .font(theme::font_data(10.5))
+                    .color(theme::palette::N7),
+            );
             if self.plugin_render_in_flight {
                 ui.spinner();
                 ui.label(
                     RichText::new("procesando…")
-                        .small()
-                        .color(theme::ACCENT_WARM),
+                        .font(theme::font_ui(11.0))
+                        .color(theme::palette::WARNING),
                 );
             }
         });
         if let Some(error) = &self.plugins_error {
-            ui.colored_label(Color32::from_rgb(220, 120, 100), error);
+            ui.colored_label(theme::palette::DANGER, error);
         }
-        ui.separator();
-        ui.heading("Master FX");
+        ui.add_space(8.0);
+        ui_kit::section_header(ui, "Master FX");
         let master_effects = self.history.project().master_effects.clone();
         let mut master_action = None;
         if master_effects.is_empty() {
             ui.label(
                 RichText::new("Sin plugins en el master")
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    .font(theme::font_ui(11.0))
+                    .color(theme::palette::N7),
             );
         }
         for slot in &master_effects {
             ui.horizontal(|ui| {
                 let mut bypassed = slot.bypassed;
-                if ui.checkbox(&mut bypassed, &slot.name).changed() {
+                if toggle_switch(ui, &mut bypassed).changed() {
                     master_action = Some(MasterAction::Toggle(slot.id, bypassed));
                 }
                 ui.label(
+                    RichText::new(&slot.name)
+                        .font(theme::font_ui(12.0))
+                        .color(theme::palette::N8),
+                );
+                ui.label(
                     RichText::new(format!("{:?}", slot.format))
-                        .small()
-                        .color(theme::TEXT_DIM),
+                        .font(theme::font_data(10.0))
+                        .color(theme::palette::N7),
                 );
                 if icon_button(
                     ui,
                     &self.icons.close,
                     11.0,
-                    theme::TEXT_DIM,
+                    theme::palette::N7,
                     "Quitar del master",
                 )
                 .clicked()
@@ -8064,8 +9348,8 @@ impl KlyntoneApp {
             });
             ui.label(
                 RichText::new(slot.path.display().to_string())
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    .font(theme::font_data(10.0))
+                    .color(theme::palette::N7),
             );
         }
         if let Some(index) = self.selected_plugin
@@ -8075,73 +9359,112 @@ impl KlyntoneApp {
                 plugin.format,
                 PluginFormat::Vst2 | PluginFormat::Vst3 | PluginFormat::Lv2
             )
-            && ui.button("Añadir plugin seleccionado al master").clicked()
+            && ui_kit::button(
+                ui,
+                ui_kit::ButtonKind::Secondary,
+                "Añadir plugin seleccionado al master",
+            )
+            .clicked()
         {
             master_action = Some(MasterAction::Add(plugin.clone()));
         }
         if let Some(action) = master_action {
             self.apply_master_action(action);
         }
-        ui.separator();
+        ui.add_space(8.0);
         let plugins = self.plugins.clone();
         let clip_selected = self.timeline.selected_clip.is_some();
         let mut apply_plugin = None;
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (index, plugin) in plugins.iter().enumerate() {
-                let selected = self.selected_plugin == Some(index);
-                let response = ui.selectable_label(
-                    selected,
-                    RichText::new(format!(
-                        "{}   [{}]{}",
-                        plugin.name,
-                        plugin.format_label(),
-                        if plugin.is_instrument { "  INST" } else { "" }
-                    ))
-                    .strong(),
-                );
-                if response.clicked() {
-                    self.selected_plugin = Some(index);
+        let mut empty_action = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if plugins.is_empty()
+                    && empty_state(
+                        ui,
+                        Some(&self.icons.volume),
+                        "Sin plugins",
+                        "Escaneá los plugins instalados o abrí el catálogo recomendado.",
+                        Some("Reescanear"),
+                    )
+                {
+                    empty_action = true;
                 }
-                if selected {
-                    ui.group(|ui| {
-                        ui.label(
-                            RichText::new(plugin.path.display().to_string())
-                                .small()
-                                .color(theme::TEXT_DIM),
-                        );
+                for (index, plugin) in plugins.iter().enumerate() {
+                    let selected = self.selected_plugin == Some(index);
+                    let response = plugin_list_row(
+                        ui,
                         if plugin.is_instrument {
-                            ui.label(
-                                RichText::new(
-                                    "Instrumento virtual: el render MIDI llega en F5.",
-                                )
-                                .small()
-                                .color(theme::ACCENT_WARM),
-                            );
-                        } else if matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3)
-                        {
-                            if ui
-                                .add_enabled(
-                                    clip_selected && !self.plugin_render_in_flight,
-                                    egui::Button::new("Aplicar al clip seleccionado"),
-                                )
-                                .on_hover_text(
-                                    "Renderiza el clip a través del plugin y crea una nueva versión",
-                                )
-                                .clicked()
-                            {
-                                apply_plugin = Some(plugin.clone());
-                            }
+                            &self.icons.piano
                         } else {
-                            ui.label(
-                                RichText::new("Hosting CLAP/LV2 pendiente para F4.")
-                                    .small()
-                                    .color(theme::TEXT_DIM),
-                            );
-                        }
-                    });
+                            &self.icons.puzzle
+                        },
+                        &plugin.name,
+                        plugin.format_label(),
+                        plugin.is_instrument,
+                        selected,
+                    );
+                    if response.clicked() {
+                        self.selected_plugin = Some(index);
+                    }
+                    if selected {
+                        Frame::new()
+                            .fill(theme::palette::N3)
+                            .corner_radius(CornerRadius::same(theme::radius::CONTROL))
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(plugin.path.display().to_string())
+                                        .font(theme::font_data(10.0))
+                                        .color(theme::palette::N7),
+                                );
+                                if plugin.is_instrument {
+                                    ui.label(
+                                        RichText::new(
+                                            "Instrumento virtual: usá Piano roll para programarlo.",
+                                        )
+                                        .font(theme::font_ui(11.0))
+                                        .color(theme::palette::WARNING),
+                                    );
+                                } else if matches!(
+                                    plugin.format,
+                                    PluginFormat::Vst2 | PluginFormat::Vst3
+                                ) {
+                                    let enabled =
+                                        clip_selected && !self.plugin_render_in_flight;
+                                    let clicked = ui
+                                        .add_enabled_ui(enabled, |ui| {
+                                            ui_kit::button(
+                                                ui,
+                                                ui_kit::ButtonKind::Secondary,
+                                                "Aplicar al clip seleccionado",
+                                            )
+                                        })
+                                        .inner
+                                        .on_hover_text(
+                                            "Renderiza el clip a través del plugin y crea una nueva versión",
+                                        )
+                                        .clicked();
+                                    if clicked {
+                                        apply_plugin = Some(plugin.clone());
+                                    }
+                                } else {
+                                    ui.label(
+                                        RichText::new("Hosting CLAP/LV2 pendiente para F4.")
+                                            .font(theme::font_ui(11.0))
+                                            .color(theme::palette::N7),
+                                    );
+                                }
+                            });
+                    }
                 }
-            }
-        });
+            });
+        if empty_action {
+            rescan = true;
+        }
+        if rescan {
+            self.rescan_plugins();
+        }
         if let Some(plugin) = apply_plugin {
             self.apply_plugin_to_selected_clip(plugin);
         }
@@ -9026,49 +10349,150 @@ impl KlyntoneApp {
     }
 
     fn show_status_bar(&mut self, ui: &mut egui::Ui) {
+        let engine_info = self.engine.as_ref().map(|engine| {
+            let status = engine.status();
+            (
+                status.device_name.clone(),
+                status.sample_rate,
+                status.channels,
+            )
+        });
+        let input_peak_db = self.input_handle.as_ref().map(|input| {
+            let peak = input.input_peak();
+            20.0 * peak.0.max(peak.1).max(1e-6).log10()
+        });
+        let dirty = self.history.is_dirty();
+        let status_text = self.current_status().to_owned();
+        let project_path = self
+            .project_path
+            .as_ref()
+            .map(|path| path.display().to_string());
+        let audio_error = self.audio_error.clone();
+        let master_fx_error = self.master_fx_error.clone();
+        let has_recovery = self.recovery_available.is_some();
+        let midi_enabled = self.computer_keyboard.enabled();
+        let midi_octave = self.computer_keyboard.octave();
+        let midi_has_target = self.computer_keyboard_target().is_some();
+        let state_tone = if audio_error.is_some() || master_fx_error.is_some() {
+            theme::palette::WARNING
+        } else if engine_info.is_none() {
+            theme::palette::N7
+        } else if dirty {
+            theme::palette::WARNING
+        } else {
+            theme::palette::SUCCESS
+        };
+
         egui::Panel::bottom("status_bar")
-            .exact_size(22.0)
-            .frame(Frame::NONE.fill(theme::BG_DARKEST))
+            .exact_size(24.0)
+            .frame(Frame::NONE.fill(theme::palette::N1))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                let rect = ui.max_rect();
+                ui.painter().hline(
+                    rect.left()..=rect.right(),
+                    rect.top(),
+                    Stroke::new(1.0, theme::palette::N4),
+                );
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(8.0);
+                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 3.0, state_tone);
                     ui.label(
-                        RichText::new(self.current_status())
-                            .small()
-                            .color(theme::TEXT_DIM),
+                        RichText::new(&status_text)
+                            .font(theme::font_ui(11.0))
+                            .color(theme::palette::N8),
                     );
+
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.computer_keyboard.enabled() {
-                            if ui
-                                .small_button("+")
+                        ui.add_space(8.0);
+                        if let Some(path) = &project_path {
+                            ui.label(
+                                RichText::new(ellipsize_middle(path, 56))
+                                    .font(theme::font_data(10.5))
+                                    .color(theme::palette::N7),
+                            )
+                            .on_hover_text(path);
+                            status_dot(ui);
+                        }
+                        if let Some((_, _, channels)) = &engine_info {
+                            ui.label(
+                                RichText::new(format!("{channels} ch"))
+                                    .font(theme::font_data(10.5))
+                                    .color(theme::palette::N7),
+                            );
+                            status_dot(ui);
+                        }
+                        if let Some((_, rate, _)) = &engine_info {
+                            ui.label(
+                                RichText::new(format!("{rate} Hz"))
+                                    .font(theme::font_data(10.5))
+                                    .color(theme::palette::N7),
+                            );
+                            status_dot(ui);
+                        }
+                        if let Some((device, _, _)) = &engine_info {
+                            ui.label(
+                                RichText::new(device)
+                                    .font(theme::font_ui(11.0))
+                                    .color(theme::palette::N7),
+                            );
+                            status_dot(ui);
+                        }
+                        if let Some(db) = input_peak_db {
+                            ui.label(
+                                RichText::new(format!("IN {db:.0} dB"))
+                                    .font(theme::font_data(10.5))
+                                    .color(if db > -6.0 {
+                                        theme::palette::DANGER
+                                    } else {
+                                        theme::palette::N7
+                                    }),
+                            );
+                            status_dot(ui);
+                        }
+                        if let Some(error) = &master_fx_error {
+                            ui.label(
+                                RichText::new(format!("Master FX: {error}"))
+                                    .font(theme::font_ui(11.0))
+                                    .color(theme::palette::WARNING),
+                            );
+                        }
+                        if let Some(error) = &audio_error {
+                            ui.label(
+                                RichText::new(format!("Audio: {error}"))
+                                    .font(theme::font_ui(11.0))
+                                    .color(theme::palette::DANGER),
+                            );
+                        }
+                        if midi_enabled {
+                            if chrome_text_button(ui, "+")
                                 .on_hover_text("Subir octava (])")
                                 .clicked()
                             {
                                 self.shift_computer_keyboard_octave(1);
                             }
                             ui.label(
-                                RichText::new(format!(
-                                    "Teclado MIDI · octava {}",
-                                    self.computer_keyboard.octave()
-                                ))
-                                .small()
-                                .color(theme::ACCENT_WARM),
+                                RichText::new(format!("Teclado MIDI · octava {midi_octave}"))
+                                    .font(theme::font_ui(11.0))
+                                    .color(theme::palette::WARNING),
                             );
-                            if ui
-                                .small_button("−")
+                            if chrome_text_button(ui, "−")
                                 .on_hover_text("Bajar octava ([)")
                                 .clicked()
                             {
                                 self.shift_computer_keyboard_octave(-1);
                             }
-                            if self.computer_keyboard_target().is_none() {
-                                ui.colored_label(
-                                    theme::ACCENT_WARM,
-                                    RichText::new("sin pista de instrumento").small(),
+                            if !midi_has_target {
+                                ui.label(
+                                    RichText::new("sin pista de instrumento")
+                                        .font(theme::font_ui(11.0))
+                                        .color(theme::palette::WARNING),
                                 );
                             }
-                            ui.separator();
-                        } else if ui
-                            .small_button("Teclado MIDI")
+                            status_dot(ui);
+                        } else if chrome_text_button(ui, "Teclado MIDI")
                             .on_hover_text(
                                 "Activar el teclado MIDI de computadora y mostrar el piano",
                             )
@@ -9076,62 +10500,348 @@ impl KlyntoneApp {
                         {
                             self.set_computer_keyboard_enabled(true);
                         }
-                        if let Some(error) = &self.master_fx_error {
-                            ui.colored_label(
-                                Color32::from_rgb(220, 150, 80),
-                                format!("Master FX: {error}"),
-                            );
-                        }
-                        if let Some(error) = &self.audio_error {
-                            ui.colored_label(
-                                Color32::from_rgb(220, 120, 100),
-                                format!("Audio: {error}"),
-                            );
-                        } else if let Some(engine) = &self.engine {
-                            let status = engine.status();
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} · {} Hz · {} ch",
-                                    status.device_name, status.sample_rate, status.channels
-                                ))
-                                .small()
-                                .color(theme::TEXT_DIM),
-                            );
-                        }
-                        if let Some(input) = &self.input_handle {
-                            let peak = input.input_peak();
-                            let db = 20.0 * peak.0.max(peak.1).max(1e-6).log10();
-                            ui.label(RichText::new(format!("IN {db:.0} dB")).small().color(
-                                if db > -6.0 {
-                                    Color32::from_rgb(220, 90, 80)
-                                } else {
-                                    theme::TEXT_DIM
-                                },
-                            ));
-                        }
-                        if self.history.is_dirty() {
-                            let (dot_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-                            ui.painter()
-                                .circle_filled(dot_rect.center(), 3.2, theme::ACCENT_WARM);
-                        }
-                        if let Some(path) = &self.project_path {
-                            ui.label(
-                                RichText::new(path.display().to_string())
-                                    .small()
-                                    .color(theme::TEXT_DIM),
-                            );
-                        }
-                        if self.recovery_available.is_some() {
+                        if has_recovery {
                             ui.label(
                                 RichText::new("autosave disponible")
-                                    .small()
-                                    .color(theme::ACCENT_WARM),
+                                    .font(theme::font_ui(11.0))
+                                    .color(theme::palette::WARNING),
                             );
+                            status_dot(ui);
                         }
                     });
                 });
             });
+    }
+
+    /// Bottom-right notifications from §7.16, stacked newest at the bottom.
+    fn show_toasts(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        self.toasts
+            .retain(|toast| toast.expires_at.is_none_or(|deadline| deadline > now));
+        if self.toasts.is_empty() {
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(200));
+
+        let icons = &self.icons;
+        let toasts = &self.toasts;
+        let mut dismiss: Vec<u64> = Vec::new();
+        let shadow = egui::Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: theme::palette::SHADOW,
+        };
+        egui::Area::new(egui::Id::unique("klyntone-toasts"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -32.0))
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                for toast in toasts.iter().rev() {
+                    let frame = Frame::new()
+                        .fill(theme::palette::N3)
+                        .stroke(Stroke::new(1.0, theme::palette::N5))
+                        .corner_radius(CornerRadius::same(theme::radius::PANEL))
+                        .shadow(shadow)
+                        .inner_margin(egui::Margin {
+                            left: 14,
+                            right: 8,
+                            top: 9,
+                            bottom: 9,
+                        });
+                    let response = frame
+                        .show(ui, |ui| {
+                            ui.set_width(298.0);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(252.0);
+                                    ui.label(
+                                        RichText::new(toast.kind.title())
+                                            .font(theme::font_ui_semibold(12.5))
+                                            .color(theme::palette::N9),
+                                    );
+                                    ui.label(
+                                        RichText::new(&toast.text)
+                                            .font(theme::font_ui(11.5))
+                                            .color(theme::palette::N7),
+                                    );
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+                                    if icon_button(
+                                        ui,
+                                        &icons.close,
+                                        10.0,
+                                        theme::palette::N7,
+                                        "Cerrar notificación",
+                                    )
+                                    .clicked()
+                                    {
+                                        dismiss.push(toast.id);
+                                    }
+                                });
+                            });
+                        })
+                        .response;
+                    let bar = egui::Rect::from_min_max(
+                        response.rect.left_top(),
+                        egui::pos2(response.rect.left() + 3.0, response.rect.bottom()),
+                    );
+                    ui.painter()
+                        .rect_filled(bar, CornerRadius::same(2), toast.kind.accent());
+                }
+            });
+
+        if !dismiss.is_empty() {
+            self.toasts.retain(|toast| !dismiss.contains(&toast.id));
+        }
+    }
+
+    /// Ctrl+K overlay (§7.3). It reads [`COMMANDS`], the same table the menus
+    /// use, so both stay in sync.
+    fn show_command_palette(&mut self, ctx: &egui::Context) {
+        if !self.command_palette.open {
+            return;
+        }
+        let mut query = self.command_palette.query.clone();
+        let mut close = false;
+        let mut execute: Option<MenuAction> = None;
+        let mut scroll_to_selected = false;
+
+        let empty_query = query.trim().is_empty();
+        if query != self.command_palette.last_query {
+            self.command_palette.last_query = query.clone();
+            self.command_palette.selected = 0;
+        }
+
+        // Results in display order.
+        let mut results: Vec<usize> = Vec::new();
+        if empty_query {
+            for recent in &self.command_recents {
+                if let Some(index) = COMMANDS
+                    .iter()
+                    .position(|command| command.action == *recent)
+                    && !results.contains(&index)
+                {
+                    results.push(index);
+                }
+            }
+            for index in 0..COMMANDS.len() {
+                if results.len() >= 8 {
+                    break;
+                }
+                if !results.contains(&index) {
+                    results.push(index);
+                }
+            }
+        } else {
+            let needle = search_fold(query.trim());
+            for (index, command) in COMMANDS.iter().enumerate() {
+                if search_fold(command.name).contains(&needle) {
+                    results.push(index);
+                }
+            }
+        }
+
+        let mut selected = self
+            .command_palette
+            .selected
+            .min(results.len().saturating_sub(1));
+
+        // Keyboard first, so the same frame that receives the key paints the
+        // new selection.
+        let (up, down, enter, escape) = ctx.input(|input| {
+            (
+                input.key_pressed(egui::Key::ArrowUp),
+                input.key_pressed(egui::Key::ArrowDown),
+                input.key_pressed(egui::Key::Enter),
+                input.key_pressed(egui::Key::Escape),
+            )
+        });
+        if escape {
+            close = true;
+        }
+        if !results.is_empty() {
+            if up {
+                selected = selected.saturating_sub(1);
+                scroll_to_selected = true;
+            }
+            if down {
+                selected = (selected + 1).min(results.len() - 1);
+                scroll_to_selected = true;
+            }
+            if enter
+                && let Some(&index) = results.get(selected)
+                && self.command_unavailable(COMMANDS[index].action).is_none()
+            {
+                execute = Some(COMMANDS[index].action);
+                close = true;
+            }
+        }
+
+        let needle = (!empty_query).then(|| search_fold(query.trim()));
+        let availability: Vec<(bool, Option<&'static str>)> = results
+            .iter()
+            .map(|&index| {
+                let reason = self.command_unavailable(COMMANDS[index].action);
+                (reason.is_none(), reason)
+            })
+            .collect();
+
+        let shadow = egui::Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: theme::palette::SHADOW,
+        };
+        let frame = Frame::new()
+            .fill(theme::palette::N2)
+            .stroke(Stroke::new(1.0, theme::palette::N5))
+            .corner_radius(CornerRadius::same(theme::radius::PANEL))
+            .shadow(shadow);
+        let icons = &self.icons;
+        let mut focus_search = self.command_palette.focus_search;
+        let recent_header = if self.command_recents.is_empty() {
+            "Más usadas"
+        } else {
+            "Recientes"
+        };
+
+        egui::Window::new("Buscar comandos")
+            .id(egui::Id::unique("klyntone-command-palette"))
+            .title_bar(false)
+            .movable(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+                // Search field: 40px row with a magnifier drawn with the
+                // painter because the icon inventory has no `search` glyph.
+                let (header_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(560.0, 40.0), Sense::hover());
+                let search_icon_center =
+                    egui::pos2(header_rect.left() + 20.0, header_rect.center().y);
+                ui.painter().circle_stroke(
+                    search_icon_center,
+                    5.5,
+                    Stroke::new(1.5, theme::palette::N7),
+                );
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(search_icon_center.x + 4.0, search_icon_center.y + 4.0),
+                        egui::pos2(search_icon_center.x + 8.5, search_icon_center.y + 8.5),
+                    ],
+                    Stroke::new(1.5, theme::palette::N7),
+                );
+                let edit_rect = egui::Rect::from_min_max(
+                    egui::pos2(header_rect.left() + 36.0, header_rect.top() + 6.0),
+                    egui::pos2(header_rect.right() - 12.0, header_rect.bottom() - 6.0),
+                );
+                let edit = ui.put(
+                    edit_rect,
+                    egui::TextEdit::singleline(&mut query)
+                        .id(command_search_id())
+                        .frame(Frame::NONE)
+                        .hint_text(
+                            RichText::new("Buscar acciones…")
+                                .font(theme::font_ui(14.0))
+                                .color(theme::palette::N7),
+                        )
+                        .font(theme::font_ui(14.0)),
+                );
+                if focus_search {
+                    edit.request_focus();
+                    focus_search = false;
+                }
+                ui.painter().hline(
+                    header_rect.left()..=header_rect.right(),
+                    header_rect.bottom(),
+                    Stroke::new(1.0, theme::palette::N4),
+                );
+
+                let mut last_category: Option<CommandCategory> = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("command_palette_results")
+                    .max_height(340.0)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_width(560.0);
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        for (position, &index) in results.iter().enumerate() {
+                            let command = &COMMANDS[index];
+                            if empty_query {
+                                if last_category.is_none() {
+                                    command_group_header(ui, recent_header);
+                                    last_category = Some(command.category);
+                                }
+                            } else if last_category != Some(command.category) {
+                                command_group_header(ui, command.category.label());
+                                last_category = Some(command.category);
+                            }
+                            let (available, reason) = availability[position];
+                            let response = command_row(
+                                ui,
+                                icons,
+                                command,
+                                needle.as_deref(),
+                                position == selected,
+                                available,
+                                reason,
+                            );
+                            if scroll_to_selected && position == selected {
+                                response.scroll_to_me(Some(Align::Center));
+                            }
+                            if response.clicked() && available {
+                                execute = Some(command.action);
+                                close = true;
+                            } else if response.hovered() {
+                                selected = position;
+                            }
+                        }
+
+                        if results.is_empty() {
+                            let (rect, _) =
+                                ui.allocate_exact_size(egui::vec2(560.0, 64.0), Sense::hover());
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Sin coincidencias",
+                                theme::font_ui_medium(12.5),
+                                theme::palette::N8,
+                            );
+                        }
+                    });
+
+                // Footer hint row.
+                let (footer_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(560.0, 28.0), Sense::hover());
+                ui.painter().hline(
+                    footer_rect.left()..=footer_rect.right(),
+                    footer_rect.top(),
+                    Stroke::new(1.0, theme::palette::N4),
+                );
+                let hint = "↑↓ navegar  ·  Enter ejecutar  ·  Esc cerrar";
+                ui.painter().text(
+                    egui::pos2(footer_rect.left() + 16.0, footer_rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    hint,
+                    theme::font_data(10.5),
+                    theme::palette::N7,
+                );
+            });
+
+        self.command_palette.query = query;
+        self.command_palette.selected = selected;
+        self.command_palette.focus_search = focus_search;
+        if close {
+            self.close_command_palette(ctx);
+        }
+        if let Some(action) = execute {
+            self.handle_menu_action(ctx, action);
+        }
     }
 
     fn show_settings_window(&mut self, ctx: &egui::Context) {
@@ -9142,181 +10852,435 @@ impl KlyntoneApp {
         let mut settings = self.settings.clone();
         let mut restart = false;
         let mut refresh_midi = false;
+        let mut section = self.settings_section;
         let midi_ports = self.midi_ports.clone();
         let previous_midi_enabled = self.settings.midi_input_enabled;
         let previous_midi_port = self.settings.midi_input_port.clone();
-        egui::Window::new("Ajustes")
+        dialog_window("Ajustes")
             .open(&mut open)
             .resizable(false)
+            .default_size(egui::vec2(760.0, 560.0))
+            .min_size(egui::vec2(620.0, 420.0))
             .show(ctx, |ui| {
-                ui.heading("Audio");
-                let devices = list_output_devices();
-                let selected = settings
-                    .output_device
-                    .clone()
-                    .filter(|name| devices.contains(name))
-                    .or_else(|| devices.first().cloned())
-                    .unwrap_or_else(|| "Sin dispositivo".to_string());
-                egui::ComboBox::from_label("Salida")
-                    .selected_text(selected)
-                    .show_ui(ui, |ui| {
-                        for device in &devices {
-                            if ui
-                                .selectable_label(
-                                    settings.output_device.as_deref() == Some(device.as_str()),
-                                    device,
-                                )
-                                .clicked()
-                            {
-                                settings.output_device = Some(device.clone());
-                            }
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    ui.label("Buffer");
-                    egui::ComboBox::from_id_salt("buffer_size")
-                        .selected_text(format!("{} muestras", settings.buffer_size))
-                        .show_ui(ui, |ui| {
-                            for size in [64u32, 128, 256, 512, 1024] {
-                                ui.selectable_value(
-                                    &mut settings.buffer_size,
-                                    size,
-                                    format!("{size} muestras"),
-                                );
-                            }
-                        });
-                });
-                if ui.button("Reiniciar audio").clicked() {
-                    restart = true;
-                }
-                ui.separator();
-                ui.heading("Entrada");
-                let inputs = list_input_devices();
-                let selected_input = settings
-                    .input_device
-                    .clone()
-                    .filter(|name| inputs.contains(name))
-                    .or_else(|| inputs.first().cloned())
-                    .unwrap_or_else(|| "Sin dispositivo".to_string());
-                egui::ComboBox::from_label("Entrada")
-                    .selected_text(selected_input)
-                    .show_ui(ui, |ui| {
-                        for device in &inputs {
-                            if ui
-                                .selectable_label(
-                                    settings.input_device.as_deref() == Some(device.as_str()),
-                                    device,
-                                )
-                                .clicked()
-                            {
-                                settings.input_device = Some(device.clone());
-                            }
-                        }
-                    });
-                egui::ComboBox::from_label("Canales de entrada")
-                    .selected_text(format!("{} canal(es)", settings.input_channels))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut settings.input_channels, 1, "1 (mono)");
-                        ui.selectable_value(&mut settings.input_channels, 2, "2 (estéreo)");
-                    });
-                ui.checkbox(&mut settings.input_monitoring, "Monitoreo por software");
-                ui.add(
-                    egui::DragValue::new(&mut settings.input_latency_ms)
-                        .speed(0.1)
-                        .range(-200.0..=200.0)
-                        .suffix(" ms")
-                        .prefix("Latencia "),
-                );
-                ui.separator();
-                ui.heading("MIDI");
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut settings.midi_input_enabled, "Entrada MIDI");
-                    if ui.button("Actualizar puertos").clicked() {
-                        refresh_midi = true;
-                    }
-                });
-                if let Some(error) = &self.midi_ports_error {
-                    ui.label(
-                        RichText::new(error)
-                            .small()
-                            .color(Color32::from_rgb(220, 120, 90)),
-                    );
-                }
-                let selected_midi = settings
-                    .midi_input_port
-                    .clone()
-                    .unwrap_or_else(|| "Primer puerto disponible".to_string());
-                egui::ComboBox::from_label("Puerto MIDI")
-                    .selected_text(selected_midi)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(
-                                settings.midi_input_port.is_none(),
-                                "Primer puerto disponible",
-                            )
-                            .clicked()
-                        {
-                            settings.midi_input_port = None;
-                        }
-                        for port in &midi_ports {
-                            if ui
-                                .selectable_label(
-                                    settings.midi_input_port.as_deref()
-                                        == Some(port.address().as_str()),
-                                    port.label(),
-                                )
-                                .clicked()
-                            {
-                                settings.midi_input_port = Some(port.address());
-                            }
-                        }
-                    });
-                ui.add(
-                    egui::DragValue::new(&mut settings.midi_quantize)
-                        .speed(0.01)
-                        .range(0.0625..=4.0)
-                        .suffix(" beats")
-                        .prefix("Cuantización "),
-                );
-                ui.separator();
-                ui.heading("Video");
-                egui::ComboBox::from_label("Posición del monitor")
-                    .selected_text(settings.video_panel.label())
-                    .show_ui(ui, |ui| {
-                        for position in VideoPanelPosition::all() {
-                            ui.selectable_value(
-                                &mut settings.video_panel,
-                                position,
-                                position.label(),
+                ui.set_width(720.0);
+                ui.horizontal_top(|ui| {
+                    // Left navigation column (§7.19): 200px, 32px rows.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(200.0, 430.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.label(
+                                RichText::new("SECCIONES")
+                                    .font(theme::font_ui_semibold(10.5))
+                                    .color(theme::palette::N7),
                             );
-                        }
-                    });
-                ui.add(
-                    egui::Slider::new(&mut settings.video_panel_size, 120.0..=900.0)
-                        .text("Altura del dock / monitor"),
-                );
-                ui.separator();
-                ui.heading("Ventanas");
-                ui.checkbox(
-                    &mut settings.native_plugin_windows_float,
-                    "Fallback Hyprland para flotar editores (los hints X11 se aplican siempre)",
-                );
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Piano roll flotante")
-                            .small()
-                            .color(theme::TEXT_DIM),
+                            ui.add_space(6.0);
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            for option in SettingsSection::ALL {
+                                if settings_nav_item(
+                                    ui,
+                                    option.icon(&self.icons),
+                                    option.label(),
+                                    option == section,
+                                )
+                                .clicked()
+                                {
+                                    section = option;
+                                }
+                            }
+                        },
                     );
-                    if ui.button("Restablecer tamaño").clicked() {
-                        settings.piano_roll_float_size = [980.0, 620.0];
-                        settings.piano_roll_float_pos = None;
-                    }
+                    let (rule, _) =
+                        ui.allocate_exact_size(egui::vec2(1.0, 430.0), Sense::hover());
+                    ui.painter().vline(
+                        rule.center().x,
+                        rule.y_range(),
+                        Stroke::new(1.0, theme::palette::N4),
+                    );
+                    ui.add_space(8.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 430.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("settings_sections")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    ui.spacing_mut().item_spacing.y = 4.0;
+                                    match section {
+                                        SettingsSection::Audio => {
+                                            let devices = list_output_devices();
+                                            let selected = settings
+                                                .output_device
+                                                .clone()
+                                                .filter(|name| devices.contains(name))
+                                                .or_else(|| devices.first().cloned())
+                                                .unwrap_or_else(|| {
+                                                    "Sin dispositivo".to_string()
+                                                });
+                                            ui_kit::section_header(ui, "Salida");
+                                            settings_row(ui, "Dispositivo", |ui| {
+                                                egui::ComboBox::from_id_salt(
+                                                    "settings_output_device",
+                                                )
+                                                .selected_text(selected.as_str())
+                                                .width(ui.available_width())
+                                                .show_ui(ui, |ui| {
+                                                    for device in &devices {
+                                                        if ui
+                                                            .selectable_label(
+                                                                settings
+                                                                    .output_device
+                                                                    .as_deref()
+                                                                    == Some(device.as_str()),
+                                                                device,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            settings.output_device =
+                                                                Some(device.clone());
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                            if devices.is_empty() {
+                                                ui.label(
+                                                    RichText::new(
+                                                        "No se detectaron dispositivos de salida. \
+                                                         Se usará el predeterminado del sistema.",
+                                                    )
+                                                    .font(theme::font_ui(11.5))
+                                                    .color(theme::palette::WARNING),
+                                                );
+                                            }
+                                            settings_row(ui, "Buffer", |ui| {
+                                                egui::ComboBox::from_id_salt("buffer_size")
+                                                    .selected_text(format!(
+                                                        "{} muestras",
+                                                        settings.buffer_size
+                                                    ))
+                                                    .width(ui.available_width())
+                                                    .show_ui(ui, |ui| {
+                                                        for size in [64u32, 128, 256, 512, 1024] {
+                                                            ui.selectable_value(
+                                                                &mut settings.buffer_size,
+                                                                size,
+                                                                format!("{size} muestras"),
+                                                            );
+                                                        }
+                                                    });
+                                            });
+                                            ui.add_space(4.0);
+                                            if ui_kit::button(
+                                                ui,
+                                                ui_kit::ButtonKind::Secondary,
+                                                "Reiniciar audio",
+                                            )
+                                            .clicked()
+                                            {
+                                                restart = true;
+                                            }
+
+                                            ui.add_space(4.0);
+                                            let inputs = list_input_devices();
+                                            let selected_input = settings
+                                                .input_device
+                                                .clone()
+                                                .filter(|name| inputs.contains(name))
+                                                .or_else(|| inputs.first().cloned())
+                                                .unwrap_or_else(|| {
+                                                    "Sin dispositivo".to_string()
+                                                });
+                                            ui_kit::section_header(ui, "Entrada");
+                                            settings_row(ui, "Dispositivo", |ui| {
+                                                egui::ComboBox::from_id_salt(
+                                                    "settings_input_device",
+                                                )
+                                                .selected_text(selected_input.as_str())
+                                                .width(ui.available_width())
+                                                .show_ui(ui, |ui| {
+                                                    for device in &inputs {
+                                                        if ui
+                                                            .selectable_label(
+                                                                settings
+                                                                    .input_device
+                                                                    .as_deref()
+                                                                    == Some(device.as_str()),
+                                                                device,
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            settings.input_device =
+                                                                Some(device.clone());
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                            if inputs.is_empty() {
+                                                ui.label(
+                                                    RichText::new(
+                                                        "No se detectaron dispositivos de entrada.",
+                                                    )
+                                                    .font(theme::font_ui(11.5))
+                                                    .color(theme::palette::WARNING),
+                                                );
+                                            }
+                                            settings_row(ui, "Canales", |ui| {
+                                                egui::ComboBox::from_id_salt(
+                                                    "settings_input_channels",
+                                                )
+                                                .selected_text(format!(
+                                                    "{} canal(es)",
+                                                    settings.input_channels
+                                                ))
+                                                .width(ui.available_width())
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(
+                                                        &mut settings.input_channels,
+                                                        1,
+                                                        "1 (mono)",
+                                                    );
+                                                    ui.selectable_value(
+                                                        &mut settings.input_channels,
+                                                        2,
+                                                        "2 (estéreo)",
+                                                    );
+                                                });
+                                            });
+                                            settings_toggle_row(
+                                                ui,
+                                                "Monitoreo",
+                                                &mut settings.input_monitoring,
+                                            );
+                                            settings_row(ui, "Latencia", |ui| {
+                                                ui.add(
+                                                    egui::DragValue::new(
+                                                        &mut settings.input_latency_ms,
+                                                    )
+                                                    .speed(0.1)
+                                                    .range(-200.0..=200.0)
+                                                    .suffix(" ms"),
+                                                );
+                                            });
+
+                                            ui.add_space(4.0);
+                                            ui_kit::section_header(ui, "MIDI");
+                                            settings_toggle_row(
+                                                ui,
+                                                "Entrada MIDI",
+                                                &mut settings.midi_input_enabled,
+                                            );
+                                            if icon_text_button(
+                                                ui,
+                                                &self.icons.refresh,
+                                                "Actualizar puertos",
+                                                true,
+                                            )
+                                            .clicked()
+                                            {
+                                                refresh_midi = true;
+                                            }
+                                            if let Some(error) = &self.midi_ports_error {
+                                                ui.label(
+                                                    RichText::new(error)
+                                                        .font(theme::font_ui(11.5))
+                                                        .color(theme::palette::DANGER),
+                                                );
+                                            }
+                                            let selected_midi = settings
+                                                .midi_input_port
+                                                .clone()
+                                                .unwrap_or_else(|| {
+                                                    "Primer puerto disponible".to_string()
+                                                });
+                                            settings_row(ui, "Puerto", |ui| {
+                                                egui::ComboBox::from_id_salt(
+                                                    "settings_midi_port",
+                                                )
+                                                .selected_text(selected_midi.as_str())
+                                                .width(ui.available_width())
+                                                .show_ui(ui, |ui| {
+                                                    if ui
+                                                        .selectable_label(
+                                                            settings.midi_input_port.is_none(),
+                                                            "Primer puerto disponible",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        settings.midi_input_port = None;
+                                                    }
+                                                    for port in &midi_ports {
+                                                        if ui
+                                                            .selectable_label(
+                                                                settings
+                                                                    .midi_input_port
+                                                                    .as_deref()
+                                                                    == Some(
+                                                                        port.address().as_str(),
+                                                                    ),
+                                                                port.label(),
+                                                            )
+                                                            .clicked()
+                                                        {
+                                                            settings.midi_input_port =
+                                                                Some(port.address());
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                            if midi_ports.is_empty() {
+                                                ui.label(
+                                                    RichText::new(
+                                                        "No hay puertos MIDI disponibles.",
+                                                    )
+                                                    .font(theme::font_ui(11.5))
+                                                    .color(theme::palette::N7),
+                                                );
+                                            }
+                                            settings_row(ui, "Cuantización", |ui| {
+                                                ui.add(
+                                                    egui::DragValue::new(
+                                                        &mut settings.midi_quantize,
+                                                    )
+                                                    .speed(0.01)
+                                                    .range(0.0625..=4.0)
+                                                    .suffix(" beats"),
+                                                );
+                                            });
+
+                                            ui.add_space(4.0);
+                                            ui_kit::section_header(ui, "Prueba");
+                                            settings_toggle_row(
+                                                ui,
+                                                "Tono de prueba 440 Hz",
+                                                &mut settings.test_tone,
+                                            );
+                                        }
+                                        SettingsSection::Video => {
+                                            ui_kit::section_header(ui, "Monitor de video");
+                                            settings_row(ui, "Posición", |ui| {
+                                                egui::ComboBox::from_id_salt(
+                                                    "settings_video_position",
+                                                )
+                                                .selected_text(settings.video_panel.label())
+                                                .width(ui.available_width())
+                                                .show_ui(ui, |ui| {
+                                                    for position in VideoPanelPosition::all() {
+                                                        ui.selectable_value(
+                                                            &mut settings.video_panel,
+                                                            position,
+                                                            position.label(),
+                                                        );
+                                                    }
+                                                });
+                                            });
+                                            settings_row(ui, "Tamaño", |ui| {
+                                                panel_slider(
+                                                    ui,
+                                                    &mut settings.video_panel_size,
+                                                    120.0..=900.0,
+                                                    " px",
+                                                    0,
+                                                    320.0,
+                                                );
+                                            });
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(
+                                                    "El tamaño también se puede ajustar arrastrando \
+                                                     el borde del monitor en la ventana principal.",
+                                                )
+                                                .font(theme::font_ui(11.5))
+                                                .color(theme::palette::N7),
+                                            );
+                                        }
+                                        SettingsSection::Plugins => {
+                                            ui_kit::section_header(ui, "Ventanas de plugins");
+                                            settings_toggle_row(
+                                                ui,
+                                                "Flotar editores",
+                                                &mut settings.native_plugin_windows_float,
+                                            );
+                                            ui.label(
+                                                RichText::new(
+                                                    "Fallback Hyprland para flotar los editores de \
+                                                     plugins; los hints X11 se aplican siempre.",
+                                                )
+                                                .font(theme::font_ui(11.5))
+                                                .color(theme::palette::N7),
+                                            );
+                                        }
+                                        SettingsSection::Appearance => {
+                                            ui_kit::section_header(ui, "Piano roll");
+                                            settings_row(ui, "Ventana flotante", |ui| {
+                                                ui.label(ui_kit::data_label(
+                                                    format!(
+                                                        "{:.0} × {:.0}",
+                                                        settings.piano_roll_float_size[0],
+                                                        settings.piano_roll_float_size[1]
+                                                    ),
+                                                    theme::palette::N8,
+                                                ));
+                                            });
+                                            ui.add_space(4.0);
+                                            if ui_kit::button(
+                                                ui,
+                                                ui_kit::ButtonKind::Secondary,
+                                                "Restablecer tamaño",
+                                            )
+                                            .clicked()
+                                            {
+                                                settings.piano_roll_float_size = [980.0, 620.0];
+                                                settings.piano_roll_float_pos = None;
+                                            }
+                                            ui.add_space(8.0);
+                                            ui.label(
+                                                RichText::new(
+                                                    "El tamaño se recuerda la próxima vez que \
+                                                     abras el piano roll flotante.",
+                                                )
+                                                .font(theme::font_ui(11.5))
+                                                .color(theme::palette::N7),
+                                            );
+                                        }
+                                        SettingsSection::Shortcuts => {
+                                            ui_kit::section_header(ui, "Atajos de teclado");
+                                            ui.label(
+                                                RichText::new(
+                                                    "Ctrl+K abre la búsqueda de comandos. Estos \
+                                                     atajos funcionan en cualquier momento.",
+                                                )
+                                                .font(theme::font_ui(11.5))
+                                                .color(theme::palette::N7),
+                                            );
+                                            ui.add_space(4.0);
+                                            settings_shortcut_row(
+                                                ui,
+                                                "Buscar comandos",
+                                                "Ctrl+K",
+                                            );
+                                            for command in
+                                                COMMANDS.iter().filter(|command| {
+                                                    command.shortcut.is_some()
+                                                })
+                                            {
+                                                if let Some(shortcut) = command.shortcut {
+                                                    settings_shortcut_row(
+                                                        ui,
+                                                        command.name,
+                                                        shortcut,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                });
+                        },
+                    );
                 });
-                ui.separator();
-                ui.checkbox(&mut settings.test_tone, "Tono de prueba 440 Hz");
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button("Guardar").clicked() {
+                dialog_footer(ui, |ui| {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Primary, "Guardar").clicked() {
                         self.settings = settings.clone();
                         self.settings.save();
                         self.monitor.position = settings.video_panel;
@@ -9331,6 +11295,7 @@ impl KlyntoneApp {
                     }
                 });
             });
+        self.settings_section = section;
         if restart {
             self.settings = settings;
             self.start_audio();
@@ -9355,7 +11320,7 @@ impl KlyntoneApp {
         let mut accept = false;
         let mut cancel = false;
 
-        egui::Window::new("Exportar audio")
+        dialog_window("Exportar audio")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -9484,23 +11449,26 @@ impl KlyntoneApp {
                     .color(theme::TEXT_DIM),
                 );
 
-                ui.separator();
-                ui.horizontal(|ui| {
+                dialog_footer(ui, |ui| {
                     let format_available = draft.format.is_available(support);
                     let can_export = has_audio && format_available;
-                    let export = ui.add_enabled(can_export, egui::Button::new("Exportar"));
-                    if export.clicked() {
+                    let export = ui.add_enabled_ui(can_export, |ui| {
+                        ui_kit::button(ui, ui_kit::ButtonKind::Primary, "Exportar")
+                    });
+                    if export.inner.clicked() {
                         accept = true;
                     }
                     if !format_available {
-                        let _ = export.on_disabled_hover_text(format!(
+                        let _ = export.response.on_disabled_hover_text(format!(
                             "El codificador para {} no está disponible en el ffmpeg del sistema",
                             draft.format.filter_name()
                         ));
                     } else if !has_audio {
-                        let _ = export.on_disabled_hover_text("No hay audio en el proyecto");
+                        let _ = export
+                            .response
+                            .on_disabled_hover_text("No hay audio en el proyecto");
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
                         cancel = true;
                     }
                 });
@@ -9524,40 +11492,42 @@ impl KlyntoneApp {
         let progress = job.progress.clamp(0.0, 1.0);
         let stage = job.stage.label();
         let mut cancel = false;
-        let _ = egui::Modal::new(egui::Id::unique("klyntone-export-progress")).show(ctx, |ui| {
-            ui.set_width(400.0);
-            ui.heading("Exportando audio");
-            ui.add_space(4.0);
-            ui.label(format!("«{}»", job.name));
-            ui.label(RichText::new(stage).small().color(theme::TEXT_DIM));
-            ui.add_space(8.0);
-            ui.add(
-                egui::ProgressBar::new(progress)
-                    .show_percentage()
-                    .animate(true),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(format!(
-                    "{:.0} % · {:.1} s",
-                    progress * 100.0,
-                    job.elapsed().as_secs_f32()
-                ))
-                .small()
-                .color(theme::TEXT_DIM),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cancelar").clicked() {
-                    cancel = true;
-                }
-                ui.label(
-                    RichText::new("La UI sigue disponible mientras se exporta.")
-                        .small()
-                        .color(theme::TEXT_DIM),
+        let _ = egui::Modal::new(egui::Id::unique("klyntone-export-progress"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.heading("Exportando audio");
+                ui.add_space(4.0);
+                ui.label(format!("«{}»", job.name));
+                ui.label(RichText::new(stage).small().color(theme::TEXT_DIM));
+                ui.add_space(8.0);
+                ui.add(
+                    egui::ProgressBar::new(progress)
+                        .show_percentage()
+                        .animate(true),
                 );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{:.0} % · {:.1} s",
+                        progress * 100.0,
+                        job.elapsed().as_secs_f32()
+                    ))
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                    ui.label(
+                        RichText::new("La UI sigue disponible mientras se exporta.")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                });
             });
-        });
         if cancel {
             job.cancel();
             self.set_status("Cancelando exportación…");
@@ -9569,7 +11539,7 @@ impl KlyntoneApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Acerca de Klyntone")
+        dialog_window("Acerca de Klyntone")
             .open(&mut open)
             .resizable(false)
             .show(ctx, |ui| {
@@ -9589,39 +11559,41 @@ impl KlyntoneApp {
         };
         let progress = job.progress.clamp(0.0, 1.0);
         let mut cancel = false;
-        let _ = egui::Modal::new(egui::Id::unique("klyntone-import-progress")).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.heading(job.kind.heading());
-            ui.add_space(4.0);
-            ui.label(format!("«{}»", job.name));
-            ui.add_space(8.0);
-            ui.add(
-                egui::ProgressBar::new(progress)
-                    .show_percentage()
-                    .animate(true),
-            );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(format!(
-                    "{:.0} % · {:.1} s",
-                    progress * 100.0,
-                    job.elapsed().as_secs_f32()
-                ))
-                .small()
-                .color(theme::TEXT_DIM),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cancelar").clicked() {
-                    cancel = true;
-                }
-                ui.label(
-                    RichText::new("La UI sigue disponible mientras se decodifica.")
-                        .small()
-                        .color(theme::TEXT_DIM),
+        let _ = egui::Modal::new(egui::Id::unique("klyntone-import-progress"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.heading(job.kind.heading());
+                ui.add_space(4.0);
+                ui.label(format!("«{}»", job.name));
+                ui.add_space(8.0);
+                ui.add(
+                    egui::ProgressBar::new(progress)
+                        .show_percentage()
+                        .animate(true),
                 );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{:.0} % · {:.1} s",
+                        progress * 100.0,
+                        job.elapsed().as_secs_f32()
+                    ))
+                    .small()
+                    .color(theme::TEXT_DIM),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                    ui.label(
+                        RichText::new("La UI sigue disponible mientras se decodifica.")
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                });
             });
-        });
         if cancel {
             job.cancel();
             self.set_status("Cancelando importación…");
@@ -9635,8 +11607,9 @@ impl KlyntoneApp {
         let progress = job.progress.clamp(0.0, 1.0);
         let stage = job.stage.label();
         let mut cancel = false;
-        let _ =
-            egui::Modal::new(egui::Id::unique("klyntone-project-load-progress")).show(ctx, |ui| {
+        let _ = egui::Modal::new(egui::Id::unique("klyntone-project-load-progress"))
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.heading(format!("Abriendo «{}»…", job.name));
                 ui.add_space(4.0);
@@ -9682,18 +11655,20 @@ impl KlyntoneApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("Cambios sin guardar")
+        dialog_window("Cambios sin guardar")
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {
                 ui.label("El proyecto tiene cambios sin guardar.");
-                ui.horizontal(|ui| {
-                    if ui.button("Descartar y crear nuevo").clicked() {
+                dialog_footer(ui, |ui| {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Danger, "Descartar y crear nuevo")
+                        .clicked()
+                    {
                         self.confirm_new = false;
                         self.new_project();
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
                         self.confirm_new = false;
                     }
                 });
@@ -9709,7 +11684,7 @@ impl KlyntoneApp {
         let mut open = true;
         let mut accept = false;
         let mut cancel = false;
-        egui::Window::new("Renombrar pista")
+        dialog_window("Renombrar pista")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -9722,11 +11697,11 @@ impl KlyntoneApp {
                 if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
                     accept = true;
                 }
-                ui.horizontal(|ui| {
-                    if ui.button("Aceptar").clicked() {
+                dialog_footer(ui, |ui| {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Primary, "Aceptar").clicked() {
                         accept = true;
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
                         cancel = true;
                     }
                 });
@@ -9774,7 +11749,7 @@ impl KlyntoneApp {
         let mut open = true;
         let mut confirm = false;
         let mut cancel = false;
-        egui::Window::new("Eliminar pista")
+        dialog_window("Eliminar pista")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -9783,11 +11758,11 @@ impl KlyntoneApp {
                     "La pista «{name}» tiene {clips} clip(s). ¿Eliminarla junto con sus clips?"
                 ));
                 ui.label("Podés deshacerlo con Ctrl+Z.");
-                ui.horizontal(|ui| {
-                    if ui.button("Eliminar").clicked() {
+                dialog_footer(ui, |ui| {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Danger, "Eliminar").clicked() {
                         confirm = true;
                     }
-                    if ui.button("Cancelar").clicked() {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
                         cancel = true;
                     }
                 });
@@ -9803,7 +11778,9 @@ impl KlyntoneApp {
 impl eframe::App for KlyntoneApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::E))
+        self.handle_command_palette_shortcut(&ctx);
+        if !self.command_palette.open
+            && ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::E))
             && let Some(track_id) = self.timeline.selected_track
             && let Some(slot) = self
                 .history
@@ -9984,6 +11961,8 @@ impl eframe::App for KlyntoneApp {
         }
         self.piano_roll.poll_pointer_release(&ctx);
         self.drain_piano_roll_preview();
+        self.show_command_palette(&ctx);
+        self.show_toasts(&ctx);
 
         if let Some(handle) = &self.handle {
             handle.set_test_tone(self.settings.test_tone);
@@ -10046,27 +12025,1133 @@ fn persist_plugin_state(
     tracing::debug!(plugin = %slot_name, "plugin editor state kept in memory");
 }
 
+fn command_search_id() -> egui::Id {
+    egui::Id::unique("klyntone-command-search")
+}
+
+/// Case- and accent-insensitive folding for the palette search.
+fn search_fold(text: &str) -> String {
+    text.chars()
+        .map(|character| match character {
+            'á' | 'à' | 'ä' | 'â' | 'ã' | 'Á' | 'À' | 'Ä' | 'Â' | 'Ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' | 'É' | 'È' | 'Ë' | 'Ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' | 'Í' | 'Ì' | 'Ï' | 'Î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'Ó' | 'Ò' | 'Ö' | 'Ô' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' | 'Ú' | 'Ù' | 'Ü' | 'Û' => 'u',
+            'ñ' | 'Ñ' => 'n',
+            'ç' | 'Ç' => 'c',
+            other => other.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+fn toast_kind_for(message: &str) -> ToastKind {
+    let message = search_fold(message);
+    let is_error = [
+        "no se pudo",
+        "error",
+        "falló",
+        "fallo",
+        "terminó inesperadamente",
+        "no está",
+        "no se encontró",
+        "deshabilitado",
+        "inválid",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle));
+    if is_error {
+        ToastKind::Error
+    } else if ["falta", "no hay", "sin pista", "advertencia"]
+        .iter()
+        .any(|needle| message.contains(needle))
+    {
+        ToastKind::Warning
+    } else {
+        ToastKind::Info
+    }
+}
+
+/// 28px uppercase group header used inside the palette (§7.15).
+fn command_group_header(ui: &mut egui::Ui, label: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(560.0, 28.0), Sense::hover());
+    let galley = ui.painter().layout_no_wrap(
+        label.to_uppercase(),
+        theme::font_ui_semibold(10.5),
+        theme::palette::N7,
+    );
+    let position = egui::pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0);
+    ui.painter().galley(position, galley, theme::palette::N7);
+}
+
+/// One 36px palette row: icon, highlighted name, category and shortcut chip.
+#[allow(clippy::too_many_arguments)]
+fn command_row(
+    ui: &mut egui::Ui,
+    icons: &IconSet,
+    command: &CommandSpec,
+    needle: Option<&str>,
+    selected: bool,
+    available: bool,
+    reason: Option<&str>,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(560.0, 36.0), Sense::click());
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            theme::palette::A700,
+        );
+    } else if hovered {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            theme::palette::N4,
+        );
+    }
+
+    let icon_color = if !available {
+        theme::palette::N7.gamma_multiply(0.45)
+    } else if selected {
+        theme::palette::A300
+    } else {
+        theme::palette::N7
+    };
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 22.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    paint_icon(painter, command.icon.texture(icons), icon_rect, icon_color);
+
+    // Right side: shortcut chip, then category (or the unavailable reason).
+    let mut right = rect.right() - 12.0;
+    if let Some(shortcut) = command.shortcut {
+        let text_color = if available {
+            theme::palette::N8
+        } else {
+            theme::palette::N7.gamma_multiply(0.5)
+        };
+        let galley =
+            painter.layout_no_wrap(shortcut.to_owned(), theme::font_data(11.0), text_color);
+        let chip_width = galley.size().x + 12.0;
+        let chip_rect = egui::Rect::from_min_size(
+            egui::pos2(right - chip_width, rect.center().y - 9.0),
+            egui::vec2(chip_width, 18.0),
+        );
+        painter.rect_filled(
+            chip_rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            theme::palette::N3,
+        );
+        painter.galley(
+            egui::pos2(
+                chip_rect.center().x - galley.size().x / 2.0,
+                chip_rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            text_color,
+        );
+        right = chip_rect.left() - 12.0;
+    }
+    let (category, category_color) = match reason {
+        Some(reason) => (reason.to_owned(), theme::palette::N7.gamma_multiply(0.7)),
+        None => (command.category.label().to_owned(), theme::palette::N7),
+    };
+    let category_galley = painter.layout_no_wrap(category, theme::font_ui(11.0), category_color);
+    let category_x = right - category_galley.size().x;
+    painter.galley(
+        egui::pos2(category_x, rect.center().y - category_galley.size().y / 2.0),
+        category_galley,
+        category_color,
+    );
+
+    let name_color = if !available {
+        theme::palette::N7.gamma_multiply(0.5)
+    } else if selected {
+        theme::palette::A200
+    } else {
+        theme::palette::N9
+    };
+    let match_color = if available {
+        theme::palette::A300
+    } else {
+        theme::palette::N7.gamma_multiply(0.5)
+    };
+    paint_command_name(
+        painter,
+        egui::pos2(rect.left() + 38.0, rect.center().y),
+        command.name,
+        needle,
+        name_color,
+        match_color,
+        (category_x - 12.0) - (rect.left() + 38.0),
+    );
+
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.on_hover_text(reason.unwrap_or(command.name))
+}
+
+/// Paints a command name, coloring the matched substring in `a300` (§7.3).
+#[allow(clippy::too_many_arguments)]
+fn paint_command_name(
+    painter: &egui::Painter,
+    center_left: egui::Pos2,
+    name: &str,
+    needle: Option<&str>,
+    base_color: Color32,
+    match_color: Color32,
+    max_width: f32,
+) {
+    let characters: Vec<char> = name.chars().collect();
+    let folded = search_fold(name);
+    let range = needle
+        .filter(|needle| !needle.is_empty())
+        .and_then(|needle| {
+            folded.find(needle).map(|byte_start| {
+                let start = folded[..byte_start].chars().count();
+                let end = start + needle.chars().count();
+                (start, end)
+            })
+        });
+
+    let mut segments: Vec<(usize, usize, Color32)> = Vec::new();
+    match range {
+        Some((start, end)) => {
+            segments.push((0, start.min(characters.len()), base_color));
+            segments.push((
+                start.min(characters.len()),
+                end.min(characters.len()),
+                match_color,
+            ));
+            segments.push((end.min(characters.len()), characters.len(), base_color));
+        }
+        None => segments.push((0, characters.len(), base_color)),
+    }
+
+    let font = theme::font_ui_medium(13.0);
+    let mut x = center_left.x;
+    for (start, end, color) in segments {
+        if start >= end {
+            continue;
+        }
+        let text: String = characters[start..end].iter().collect();
+        let galley = painter.layout_no_wrap(text, font.clone(), color);
+        if x > center_left.x + max_width {
+            break;
+        }
+        painter.galley(
+            egui::pos2(x, center_left.y - galley.size().y / 2.0),
+            galley.clone(),
+            color,
+        );
+        x += galley.size().x;
+    }
+}
+
+/// Dialog surface from §7.14: `n2` fill, `n5` border, 8px radius and 16px body
+/// padding. The shadow is the one from §5 for popups and windows.
+fn dialog_frame() -> Frame {
+    Frame::new()
+        .fill(theme::palette::N2)
+        .stroke(Stroke::new(1.0, theme::palette::N5))
+        .corner_radius(CornerRadius::same(theme::radius::PANEL))
+        .inner_margin(egui::Margin::same(16))
+        .shadow(egui::Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: theme::palette::SHADOW,
+        })
+}
+
+/// 36px header: 20px title atom plus 8px of vertical padding per side.
+fn dialog_title_frame() -> Frame {
+    Frame::new().inner_margin(egui::Margin {
+        left: 16,
+        right: 12,
+        top: 8,
+        bottom: 8,
+    })
+}
+
+/// Title rendered at 14px/600 (§7.14) instead of egui's global 18px heading.
+fn dialog_title_atom(title: &str) -> egui::Atom<'static> {
+    let title = title.to_owned();
+    egui::Atom::paint(egui::vec2(240.0, 20.0), move |ui, args| {
+        ui.painter().text(
+            args.rect.left_center(),
+            egui::Align2::LEFT_CENTER,
+            &title,
+            theme::font_ui_semibold(14.0),
+            theme::palette::N9,
+        );
+    })
+}
+
+/// A styled dialog window. Callers keep their own `open` handling; the frame,
+/// title size and radius come from §7.14.
+fn dialog_window(title: &str) -> egui::Window<'static> {
+    egui::Window::new(dialog_title_atom(title))
+        .id(egui::Id::unique(("klyntone-dialog", title)))
+        .collapsible(false)
+        .frame(dialog_frame())
+        .title_frame(dialog_title_frame())
+}
+
+/// 48px dialog footer: 1px `n4` rule and right-aligned buttons. The first
+/// button added is the rightmost one, so callers add the primary action first.
+fn dialog_footer<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(8.0);
+    let (rule, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(
+        rule.x_range(),
+        rule.center().y,
+        Stroke::new(1.0, theme::palette::N4),
+    );
+    ui.add_space(4.0);
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 48.0),
+        Layout::right_to_left(Align::Center),
+        add,
+    )
+    .inner
+}
+
+/// Toolbar/catalog button with an icon and its text. Dialogs still keep the
+/// text as the primary label (§11.1).
+fn icon_text_button(
+    ui: &mut egui::Ui,
+    icon: &egui::TextureHandle,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    let image = egui::Image::new(icon).fit_to_exact_size(Vec2::splat(14.0));
+    let button = egui::Button::image_and_text(image, label)
+        .image_tint_follows_text_color(true)
+        .min_size(egui::vec2(0.0, 26.0));
+    ui.add_enabled(enabled, button)
+}
+
+/// 32px catalog/list row (§7.15): icon, 13px name, metadata on the right and
+/// an optional `INST` pill. Hover is `n4`; selection is `a700`/`a200`.
+fn plugin_list_row(
+    ui: &mut egui::Ui,
+    icon: &egui::TextureHandle,
+    name: &str,
+    format: &str,
+    instrument: bool,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().max(120.0), 32.0),
+        Sense::click(),
+    );
+    let painter = ui.painter();
+    if selected {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            theme::palette::A700,
+        );
+    } else if response.hovered() {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            theme::palette::N4,
+        );
+    }
+    let fg = if selected {
+        theme::palette::A200
+    } else {
+        theme::palette::N8
+    };
+    paint_icon(
+        painter,
+        icon,
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0, rect.center().y),
+            Vec2::splat(16.0),
+        ),
+        if selected {
+            theme::palette::A300
+        } else {
+            theme::palette::N7
+        },
+    );
+    let name_galley = painter.layout_no_wrap(name.to_owned(), theme::font_ui_medium(13.0), fg);
+    painter.galley(
+        egui::pos2(
+            rect.left() + 30.0,
+            rect.center().y - name_galley.size().y / 2.0,
+        ),
+        name_galley,
+        fg,
+    );
+
+    let mut right = rect.right() - 8.0;
+    if instrument {
+        let galley = painter.layout_no_wrap(
+            "INST".to_owned(),
+            theme::font_ui_semibold(9.5),
+            theme::palette::A200,
+        );
+        let chip_width = galley.size().x + 10.0;
+        let chip = egui::Rect::from_min_size(
+            egui::pos2(right - chip_width, rect.center().y - 8.0),
+            egui::vec2(chip_width, 16.0),
+        );
+        painter.rect_filled(
+            chip,
+            CornerRadius::same(theme::radius::PILL),
+            theme::palette::A800,
+        );
+        painter.galley(
+            egui::pos2(
+                chip.center().x - galley.size().x / 2.0,
+                chip.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            theme::palette::A200,
+        );
+        right = chip.left() - 8.0;
+    }
+    let format_galley = painter.layout_no_wrap(
+        format.to_owned(),
+        theme::font_data(10.5),
+        theme::palette::N7,
+    );
+    painter.galley(
+        egui::pos2(
+            right - format_galley.size().x,
+            rect.center().y - format_galley.size().y / 2.0,
+        ),
+        format_galley,
+        theme::palette::N7,
+    );
+
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response
+}
+
+/// One dependency card from §7.19: `n3` surface, `n5` border and 8px radius.
+/// The status chip always carries an icon and text, so the state never depends
+/// on color alone (§7.15).
+fn dependency_card(
+    ui: &mut egui::Ui,
+    name: &str,
+    description: &str,
+    chip_icon: &egui::TextureHandle,
+    chip_label: &str,
+    tone: ui_kit::ChipTone,
+    detail: &str,
+) -> egui::Response {
+    let chip_width = status_chip_width(ui, chip_label);
+    Frame::new()
+        .fill(theme::palette::N3)
+        .stroke(Stroke::new(1.0, theme::palette::N5))
+        .corner_radius(CornerRadius::same(theme::radius::PANEL))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            let left_width = (ui.available_width() - chip_width - 12.0).max(120.0);
+            let painter = ui.painter();
+            let name_galley = painter.layout_no_wrap(
+                name.to_owned(),
+                theme::font_ui_semibold(13.0),
+                theme::palette::N9,
+            );
+            let description_galley = painter.layout(
+                description.to_owned(),
+                theme::font_ui(11.5),
+                theme::palette::N7,
+                left_width,
+            );
+            let mut content_height = name_galley.size().y + 2.0 + description_galley.size().y;
+            if !detail.is_empty() {
+                content_height += 2.0
+                    + painter
+                        .layout(
+                            detail.to_owned(),
+                            theme::font_ui(11.5),
+                            theme::palette::N7,
+                            left_width,
+                        )
+                        .size()
+                        .y;
+            }
+            let row_height = content_height.max(20.0);
+            ui.horizontal(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_width, row_height),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.label(
+                            RichText::new(name)
+                                .font(theme::font_ui_semibold(13.0))
+                                .color(theme::palette::N9),
+                        );
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(description)
+                                .font(theme::font_ui(11.5))
+                                .color(theme::palette::N7),
+                        );
+                        if !detail.is_empty() {
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(detail)
+                                    .font(theme::font_ui(11.5))
+                                    .color(theme::palette::N7),
+                            );
+                        }
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    status_chip_with_icon(ui, chip_icon, chip_label, tone);
+                });
+            });
+        })
+        .response
+}
+
+fn status_chip_width(ui: &egui::Ui, label: &str) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            label.to_owned(),
+            theme::font_ui_medium(11.0),
+            theme::palette::N8,
+        )
+        .size()
+        .x
+        + 34.0
+}
+
+/// Pill chip with a 12px status icon and its label (§7.15).
+fn status_chip_with_icon(
+    ui: &mut egui::Ui,
+    icon: &egui::TextureHandle,
+    label: &str,
+    tone: ui_kit::ChipTone,
+) -> egui::Response {
+    let colors = tone.colors();
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), theme::font_ui_medium(11.0), colors.fg);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(galley.size().x + 34.0, 20.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(theme::radius::PILL), colors.bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(theme::radius::PILL),
+        Stroke::new(1.0, colors.border),
+        egui::StrokeKind::Inside,
+    );
+    paint_icon(
+        painter,
+        icon,
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 14.0, rect.center().y),
+            Vec2::splat(12.0),
+        ),
+        colors.fg,
+    );
+    painter.galley(
+        egui::pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        colors.fg,
+    );
+    response
+}
+
+/// 32px navigation row for the settings column (§7.19): selected is `a700`
+/// with `a200` text and an `a300` icon, hover is `n4` (§6).
+fn settings_nav_item(
+    ui: &mut egui::Ui,
+    icon: &egui::TextureHandle,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+    if selected {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            theme::palette::A700,
+        );
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            Stroke::new(1.0, theme::palette::A500),
+            egui::StrokeKind::Inside,
+        );
+    } else if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            theme::palette::N4,
+        );
+    }
+    let fg = if selected {
+        theme::palette::A200
+    } else {
+        theme::palette::N8
+    };
+    paint_icon(
+        ui.painter(),
+        icon,
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 18.0, rect.center().y),
+            Vec2::splat(16.0),
+        ),
+        if selected {
+            theme::palette::A300
+        } else {
+            theme::palette::N7
+        },
+    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::font_ui_medium(13.0), fg);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 34.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        fg,
+    );
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response
+}
+
+/// 28px read-only row for the shortcuts section: name on the left, the
+/// shortcut in a mono keycap chip on the right (§7.3, §7.8).
+fn settings_shortcut_row(ui: &mut egui::Ui, label: &str, shortcut: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), Sense::hover());
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(label.to_owned(), theme::font_ui(12.0), theme::palette::N8);
+    painter.galley(
+        egui::pos2(rect.left() + 4.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme::palette::N8,
+    );
+    let chip_galley = painter.layout_no_wrap(
+        shortcut.to_owned(),
+        theme::font_data(11.0),
+        theme::palette::N8,
+    );
+    let chip_width = chip_galley.size().x + 12.0;
+    let chip = egui::Rect::from_min_size(
+        egui::pos2(rect.right() - 4.0 - chip_width, rect.center().y - 9.0),
+        egui::vec2(chip_width, 18.0),
+    );
+    painter.rect_filled(
+        chip,
+        CornerRadius::same(theme::radius::CONTROL),
+        theme::palette::N3,
+    );
+    painter.rect_stroke(
+        chip,
+        CornerRadius::same(theme::radius::CONTROL),
+        Stroke::new(1.0, theme::palette::N5),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(
+        egui::pos2(
+            chip.center().x - chip_galley.size().x / 2.0,
+            chip.center().y - chip_galley.size().y / 2.0,
+        ),
+        chip_galley,
+        theme::palette::N8,
+    );
+}
+
+/// 28px settings form row from §7.8: fixed 112px label column and a control
+/// with the `n0` well and `n5` border. Numeric values use the mono font.
+fn settings_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.set_height(28.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(112.0, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(label)
+                        .font(theme::font_ui(12.0))
+                        .color(theme::palette::N8),
+                );
+            },
+        );
+        ui.scope(|ui| {
+            field_scope(ui);
+            ui.style_mut()
+                .text_styles
+                .insert(TextStyle::Button, theme::font_data(12.0));
+            add(ui)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn settings_toggle_row(ui: &mut egui::Ui, label: &str, value: &mut bool) -> egui::Response {
+    settings_row(ui, label, |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            toggle_switch(ui, value)
+        })
+        .inner
+    })
+}
+
+fn chrome_widget_visuals(bg: Color32, fg: Color32, border: Color32) -> egui::style::WidgetVisuals {
+    egui::style::WidgetVisuals {
+        bg_fill: bg,
+        weak_bg_fill: bg,
+        bg_stroke: Stroke::new(1.0, border),
+        corner_radius: CornerRadius::same(theme::radius::CONTROL),
+        fg_stroke: Stroke::new(1.0, fg),
+        expansion: 0.0,
+    }
+}
+
+/// Shared setup for a dropdown menu: fixed content width, no gaps between rows
+/// and the `n4` separator color from §7.1.
+fn menu_begin(ui: &mut egui::Ui, width: f32) {
+    ui.set_min_width(width);
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    ui.style_mut().visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, theme::palette::N4);
+}
+
+/// Menu bar item: 22px ghost button that follows §7.1 (`n4` hover, `a800`/`a200`
+/// while its menu is open) and hosts the dropdown menu.
+fn chrome_menu_button<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        theme::font_ui_medium(12.5),
+        theme::palette::N8,
+    );
+    let size = egui::vec2(galley.size().x + 20.0, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let popup_id = egui::Popup::default_response_id(&response);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (bg, fg) = if open {
+        (theme::palette::A800, theme::palette::A200)
+    } else if pressed {
+        (theme::palette::A700, theme::palette::A200)
+    } else if hovered {
+        (theme::palette::N4, theme::palette::N9)
+    } else {
+        (Color32::TRANSPARENT, theme::palette::N8)
+    };
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if bg.a() > 0 {
+            painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), bg);
+        }
+        let galley = painter.layout_no_wrap(label.to_owned(), theme::font_ui_medium(12.5), fg);
+        painter.galley(
+            egui::pos2(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            fg,
+        );
+    }
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, label));
+
+    let _ = egui::Popup::menu(&response).show(content);
+    response
+}
+
+/// A 28px menu row with a fixed 20px icon column, an optional right-aligned
+/// monospace shortcut and an optional selection dot (check items and radios).
+/// Items without an icon keep the column empty so all labels stay aligned
+/// (§7.1, §11.1).
+fn menu_entry(
+    ui: &mut egui::Ui,
+    width: f32,
+    label: &str,
+    icon: Option<&egui::TextureHandle>,
+    shortcut: Option<&str>,
+    enabled: bool,
+    marker: Option<bool>,
+) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), sense);
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let (bg, fg) = if !enabled {
+        (
+            Color32::TRANSPARENT,
+            theme::palette::N7.gamma_multiply(0.55),
+        )
+    } else if pressed {
+        (theme::palette::A700, theme::palette::A200)
+    } else if hovered {
+        (theme::palette::N4, theme::palette::N9)
+    } else {
+        (Color32::TRANSPARENT, theme::palette::N8)
+    };
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if bg.a() > 0 {
+            painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), bg);
+        }
+        if marker == Some(true) {
+            painter.circle_filled(
+                egui::pos2(rect.left() + 11.0, rect.center().y),
+                2.5,
+                if enabled {
+                    theme::palette::A500
+                } else {
+                    theme::palette::N7.gamma_multiply(0.55)
+                },
+            );
+        }
+        if let Some(icon) = icon {
+            let icon_tint = if !enabled {
+                theme::palette::N7.gamma_multiply(0.45)
+            } else if pressed {
+                theme::palette::A300
+            } else {
+                fg
+            };
+            paint_icon(
+                painter,
+                icon,
+                egui::Rect::from_center_size(
+                    egui::pos2(rect.left() + 26.0, rect.center().y),
+                    Vec2::splat(16.0),
+                ),
+                icon_tint,
+            );
+        }
+        let galley = painter.layout_no_wrap(label.to_owned(), theme::font_ui(12.5), fg);
+        painter.galley(
+            egui::pos2(rect.left() + 42.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            fg,
+        );
+        if let Some(shortcut) = shortcut {
+            let shortcut_color = if enabled {
+                theme::palette::N7
+            } else {
+                theme::palette::N7.gamma_multiply(0.5)
+            };
+            let galley =
+                painter.layout_no_wrap(shortcut.to_owned(), theme::font_data(11.0), shortcut_color);
+            painter.galley(
+                egui::pos2(
+                    rect.right() - 10.0 - galley.size().x,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                shortcut_color,
+            );
+        }
+    }
+
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, enabled, label));
+    response
+}
+
+fn menu_separator(ui: &mut egui::Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 9.0), Sense::hover());
+    ui.painter().hline(
+        rect.left() + 8.0..=rect.right() - 8.0,
+        rect.center().y,
+        Stroke::new(1.0, theme::palette::N4),
+    );
+}
+
+fn menu_heading(ui: &mut egui::Ui, width: f32, label: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::hover());
+    let galley = ui.painter().layout_no_wrap(
+        label.to_uppercase(),
+        theme::font_ui_semibold(9.5),
+        theme::palette::N7,
+    );
+    ui.painter().galley(
+        egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme::palette::N7,
+    );
+}
+
+/// §7.2 time box: 20px tabular timecode over its format hint, inside an `n0`
+/// well with an `n5` border.
+fn time_well(ui: &mut egui::Ui, timecode: &str, hint: &str) {
+    let timecode_galley = ui.painter().layout_no_wrap(
+        timecode.to_owned(),
+        theme::font_timecode(20.0),
+        theme::palette::N9,
+    );
+    let hint_galley =
+        ui.painter()
+            .layout_no_wrap(hint.to_owned(), theme::font_data(9.0), theme::palette::N7);
+    let width = timecode_galley.size().x.max(hint_galley.size().x) + 20.0;
+    // The timecode and hint must both fit inside the 42px command bar. Sized
+    // from the real galleys so the 20px row's leading cannot push the hint
+    // past the well and over the ruler.
+    let content_height = timecode_galley.size().y + hint_galley.size().y;
+    let height = (content_height + 4.0).clamp(34.0, 40.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    let well = Color32::from_rgba_unmultiplied(
+        theme::palette::N0.r(),
+        theme::palette::N0.g(),
+        theme::palette::N0.b(),
+        217,
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), well);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(theme::radius::CONTROL),
+        Stroke::new(1.0, theme::palette::N5),
+        egui::StrokeKind::Inside,
+    );
+    let timecode_size = timecode_galley.size();
+    painter.galley(
+        egui::pos2(rect.center().x - timecode_size.x / 2.0, rect.top() + 1.0),
+        timecode_galley,
+        theme::palette::N9,
+    );
+    let hint_size = hint_galley.size();
+    // Anchor the hint to the bottom edge: its leading overlaps the timecode
+    // row's descent (never the digits) while keeping a 1px margin inside the
+    // well, so it is not clipped by the border or painted over the ruler.
+    painter.galley(
+        egui::pos2(
+            rect.center().x - hint_size.x / 2.0,
+            (rect.bottom() - hint_size.y - 1.0).max(rect.top() + 1.0),
+        ),
+        hint_galley,
+        theme::palette::N7,
+    );
+}
+
+/// Snap-style toggle: `a700`/`a500`/`a300` when on (§6 selected state).
+fn chrome_toggle(
+    ui: &mut egui::Ui,
+    icon: &egui::TextureHandle,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (bg, border, fg) = if active || pressed {
+        (
+            theme::palette::A700,
+            theme::palette::A500,
+            theme::palette::A300,
+        )
+    } else if hovered {
+        (theme::palette::N4, theme::palette::N6, theme::palette::N9)
+    } else {
+        (
+            Color32::TRANSPARENT,
+            Color32::TRANSPARENT,
+            theme::palette::N7,
+        )
+    };
+    let painter = ui.painter();
+    if bg.a() > 0 {
+        painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), bg);
+    }
+    if border.a() > 0 {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    paint_icon(
+        painter,
+        icon,
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        fg,
+    );
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.on_hover_text(tooltip)
+}
+
+/// Transport button of 30px: primary `a500` fill when playing, `rec` when
+/// recording, ghost otherwise (§7.2).
+fn chrome_transport_button(
+    ui: &mut egui::Ui,
+    icon: &egui::TextureHandle,
+    active: bool,
+    active_fill: Color32,
+    active_icon: Color32,
+    tooltip: &str,
+    pulse: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (bg, border, fg) = if active {
+        (active_fill, active_fill, active_icon)
+    } else if pressed {
+        (
+            theme::palette::A700,
+            theme::palette::A500,
+            theme::palette::A200,
+        )
+    } else if hovered {
+        (theme::palette::N4, theme::palette::N6, theme::palette::N9)
+    } else {
+        (
+            Color32::TRANSPARENT,
+            Color32::TRANSPARENT,
+            theme::palette::N8,
+        )
+    };
+    let painter = ui.painter();
+    if bg.a() > 0 {
+        painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), bg);
+    }
+    if border.a() > 0 {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+    }
+    paint_icon(
+        painter,
+        icon,
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        fg,
+    );
+    if pulse {
+        // 1 Hz recording dot (§7.2).
+        let phase = (ui.input(|input| input.time) * std::f64::consts::TAU).sin() as f32;
+        let alpha = (120.0 + 120.0 * (phase * 0.5 + 0.5)) as u8;
+        let dot = Color32::from_rgba_unmultiplied(
+            theme::palette::N9.r(),
+            theme::palette::N9.g(),
+            theme::palette::N9.b(),
+            alpha,
+        );
+        painter.circle_filled(egui::pos2(rect.right() - 7.0, rect.top() + 7.0), 2.5, dot);
+    }
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.on_hover_text(tooltip)
+}
+
+/// Compact ghost text button for the status bar.
+fn chrome_text_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        theme::font_ui_medium(11.0),
+        theme::palette::N8,
+    );
+    let size = egui::vec2(galley.size().x + 12.0, 18.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (bg, fg) = if pressed {
+        (theme::palette::A700, theme::palette::A200)
+    } else if hovered {
+        (theme::palette::N4, theme::palette::N9)
+    } else {
+        (Color32::TRANSPARENT, theme::palette::N8)
+    };
+    let painter = ui.painter();
+    if bg.a() > 0 {
+        painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), bg);
+    }
+    let galley = painter.layout_no_wrap(label.to_owned(), theme::font_ui_medium(11.0), fg);
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        fg,
+    );
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, label));
+    response
+}
+
+fn status_dot(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+    ui.painter()
+        .circle_filled(rect.center(), 2.0, theme::palette::N5);
+}
+
+/// Truncates a path in the middle with an ellipsis (§7.12).
+fn ellipsize_middle(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return text.to_owned();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(chars[chars.len() - tail..].iter());
+    out
+}
+
 fn paint_control_bar_background(painter: &egui::Painter, rect: egui::Rect) {
     paint_horizontal_gradient(
         painter,
         rect,
         &[
-            (0.0, Color32::from_rgb(30, 42, 53)),
-            (0.26, Color32::from_rgb(23, 31, 40)),
-            (0.58, Color32::from_rgb(28, 43, 55)),
-            (0.82, Color32::from_rgb(34, 54, 67)),
-            (1.0, Color32::from_rgb(19, 24, 30)),
+            (0.0, theme::palette::COMMAND_BAR_GRADIENT[0]),
+            (0.26, theme::palette::COMMAND_BAR_GRADIENT[1]),
+            (0.58, theme::palette::COMMAND_BAR_GRADIENT[2]),
+            (0.82, theme::palette::COMMAND_BAR_GRADIENT[3]),
+            (1.0, theme::palette::COMMAND_BAR_GRADIENT[4]),
         ],
     );
     paint_vertical_gradient(
         painter,
         rect,
-        Color32::from_white_alpha(4),
-        Color32::from_black_alpha(26),
+        theme::palette::COMMAND_BAR_SHEEN,
+        theme::palette::COMMAND_BAR_SHADE,
     );
     painter.line_segment(
         [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0, Color32::from_rgb(45, 61, 73)),
+        Stroke::new(1.0, theme::palette::COMMAND_BAR_BORDER),
     );
 }
 
@@ -10079,7 +13164,7 @@ fn paint_analysis(ui: &mut egui::Ui, frame: &AnalysisFrame) {
             let y = rect.top() + rect.height() * division as f32 / 4.0;
             painter.line_segment(
                 [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                Stroke::new(1.0, Color32::from_rgb(40, 48, 58)),
+                Stroke::new(1.0, theme::GRID_FAINT),
             );
         }
         let bins = frame.bins as usize;
@@ -10114,24 +13199,352 @@ fn paint_analysis(ui: &mut egui::Ui, frame: &AnalysisFrame) {
     });
 }
 
-fn paint_track_meter(ui: &mut egui::Ui, peak: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(2), theme::BG_DARKEST);
-    let db = 20.0 * peak.max(1e-6).log10();
-    let amount = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-    if amount > 0.0 {
-        let filled =
-            egui::Rect::from_min_size(rect.min, egui::vec2(rect.width() * amount, rect.height()));
-        let color = if db > -6.0 {
-            theme::PLAYHEAD
-        } else if db > -18.0 {
-            theme::ACCENT_WARM
-        } else {
-            Color32::from_rgb(90, 190, 130)
-        };
-        painter.rect_filled(filled, CornerRadius::same(2), color);
+/// Segmented pill tabs from §7.7: `n1` container, 3px padding, active `n4` with
+/// `n9` text and a 2px `a500` indicator at the bottom.
+///
+/// Returns the index of the tab clicked in this frame. When `width` is `None`
+/// the bar fills the available width; otherwise every tab gets `width / n`.
+fn segmented_tabs(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    labels: &[&str],
+    active: usize,
+    width: Option<f32>,
+) -> Option<usize> {
+    if labels.is_empty() {
+        return None;
     }
+    let total_width = width.unwrap_or_else(|| ui.available_width());
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(total_width, 30.0), Sense::hover());
+    let inner = rect.shrink(3.0);
+    let tab_width = inner.width() / labels.len() as f32;
+    let mut clicked = None;
+
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(theme::radius::PILL),
+        theme::palette::N1,
+    );
+
+    for (index, label) in labels.iter().enumerate() {
+        let tab_rect = egui::Rect::from_min_size(
+            egui::pos2(inner.left() + tab_width * index as f32, inner.top()),
+            egui::vec2(tab_width, inner.height()),
+        );
+        let response = ui.interact(
+            tab_rect,
+            ui.make_persistent_id((id_salt, index)),
+            Sense::click(),
+        );
+        let selected = index == active;
+        let hovered = response.hovered();
+        let (bg, fg) = if selected {
+            (theme::palette::N4, theme::palette::N9)
+        } else if hovered {
+            (theme::palette::N3, theme::palette::N8)
+        } else {
+            (Color32::TRANSPARENT, theme::palette::N7)
+        };
+
+        let painter = ui.painter();
+        if bg.a() > 0 {
+            painter.rect_filled(tab_rect, CornerRadius::same(theme::radius::PILL), bg);
+        }
+        let galley = painter.layout_no_wrap(label.to_string(), theme::font_ui_medium(10.5), fg);
+        let text_pos = egui::pos2(
+            tab_rect.center().x - galley.size().x / 2.0,
+            tab_rect.center().y - galley.size().y / 2.0 - if selected { 1.0 } else { 0.0 },
+        );
+        painter
+            .with_clip_rect(tab_rect.shrink(2.0))
+            .galley(text_pos, galley, fg);
+        if selected {
+            let indicator_width = (tab_rect.width() - 20.0).clamp(12.0, 44.0);
+            painter.rect_filled(
+                egui::Rect::from_center_size(
+                    egui::pos2(tab_rect.center().x, tab_rect.bottom() - 3.0),
+                    egui::vec2(indicator_width, 2.0),
+                ),
+                CornerRadius::same(1),
+                theme::palette::A500,
+            );
+        }
+        if response.has_focus() {
+            ui_kit::focus_ring_for(ui, &response, theme::radius::PILL);
+        }
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Tab, true, label));
+        if response.clicked() {
+            clicked = Some(index);
+        }
+    }
+
+    clicked
+}
+
+/// 28px inspector row from §7.8: fixed label column on the left, control on the
+/// right.
+fn inspector_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.set_height(28.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(76.0, 28.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(label)
+                        .font(theme::font_ui(12.0))
+                        .color(theme::palette::N8),
+                );
+            },
+        );
+        add(ui)
+    })
+    .inner
+}
+
+/// Field chrome from §7.8: `n0` well with the `n5` control border.
+fn field_scope(ui: &mut egui::Ui) {
+    ui.style_mut().visuals.extreme_bg_color = theme::palette::N0;
+    let widgets = &mut ui.style_mut().visuals.widgets;
+    widgets.inactive.bg_fill = theme::palette::N0;
+    widgets.inactive.bg_stroke = Stroke::new(1.0, theme::palette::N5);
+    widgets.hovered.bg_fill = theme::palette::N3;
+    widgets.hovered.bg_stroke = Stroke::new(1.0, theme::palette::N6);
+    widgets.active.bg_fill = theme::palette::A700;
+    widgets.active.bg_stroke = Stroke::new(1.0, theme::palette::A500);
+}
+
+/// Monospace data field: `n0` well with the `n5` control border (§7.8).
+fn mono_scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.scope(|ui| {
+        field_scope(ui);
+        ui.style_mut()
+            .text_styles
+            .insert(TextStyle::Button, theme::font_data(12.0));
+        ui.style_mut()
+            .text_styles
+            .insert(TextStyle::Body, theme::font_data(12.0));
+        add(ui)
+    })
+    .inner
+}
+
+/// Horizontal inspector slider from §7.8: `n4` rail, `a500` fill, 12px `n9`
+/// handle with an `n0` border and the value in monospace on the right.
+fn panel_slider(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+    decimals: usize,
+    default: f32,
+) -> egui::Response {
+    let min = *range.start();
+    let max = *range.end();
+    let width = ui.available_width().max(40.0);
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click_and_drag());
+    let value_width = 44.0_f32.min(width * 0.45);
+    let track_width = (width - value_width - 10.0).max(24.0);
+    let track = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + track_width * 0.5, rect.center().y),
+        egui::vec2(track_width, 4.0),
+    );
+
+    if (response.dragged() || response.clicked())
+        && let Some(pointer) = response.interact_pointer_pos()
+        && pointer.x <= track.right() + 4.0
+    {
+        let t = ((pointer.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
+        *value = (min + (max - min) * t).clamp(min, max);
+        response.mark_changed();
+    }
+    if response.double_clicked() {
+        *value = default.clamp(min, max);
+        response.mark_changed();
+    }
+
+    let t = ((*value - min) / (max - min).max(f32::EPSILON)).clamp(0.0, 1.0);
+    let handle_x = track.left() + track.width() * t;
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    painter.rect_filled(track, CornerRadius::same(2), theme::palette::N4);
+    painter.rect_filled(
+        egui::Rect::from_min_max(track.min, egui::pos2(handle_x, track.bottom())),
+        CornerRadius::same(2),
+        theme::palette::A500,
+    );
+    let handle_radius = if hovered { 6.5 } else { 6.0 };
+    let handle = egui::pos2(handle_x, track.center().y);
+    painter.circle_filled(handle, handle_radius, theme::palette::N9);
+    painter.circle_stroke(handle, handle_radius, Stroke::new(1.0, theme::palette::N0));
+    painter.text(
+        egui::pos2(rect.right(), rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        format!("{:.*}{}", decimals, *value, suffix),
+        theme::font_data(10.5),
+        theme::palette::N8,
+    );
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.on_hover_text(format!(
+        "{:.*}{} · doble clic = {:.*}",
+        decimals, *value, suffix, decimals, default
+    ))
+}
+
+/// Vertical mixer fader from §7.10: `n4` rail, `a500` fill and an `n9` handle.
+fn vertical_fader(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    height: f32,
+) -> egui::Response {
+    let min = *range.start();
+    let max = *range.end();
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(24.0, height), Sense::click_and_drag());
+    let rail = egui::Rect::from_center_size(rect.center(), egui::vec2(4.0, rect.height()));
+
+    if (response.dragged() || response.clicked())
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let t = ((rail.bottom() - pointer.y) / rail.height().max(1.0)).clamp(0.0, 1.0);
+        *value = (min + (max - min) * t).clamp(min, max);
+        response.mark_changed();
+    }
+    if response.double_clicked() {
+        *value = 0.0_f32.clamp(min, max);
+        response.mark_changed();
+    }
+
+    let t = ((*value - min) / (max - min).max(f32::EPSILON)).clamp(0.0, 1.0);
+    let top = rail.bottom() - rail.height() * t;
+    let painter = ui.painter();
+    painter.rect_filled(rail, CornerRadius::same(2), theme::palette::N4);
+    painter.rect_filled(
+        egui::Rect::from_min_max(egui::pos2(rail.left(), top), rail.max),
+        CornerRadius::same(2),
+        theme::palette::A500,
+    );
+    let handle =
+        egui::Rect::from_center_size(egui::pos2(rect.center().x, top), egui::vec2(18.0, 10.0));
+    painter.rect_filled(handle, CornerRadius::same(3), theme::palette::N9);
+    painter.rect_stroke(
+        handle,
+        CornerRadius::same(3),
+        Stroke::new(1.0, theme::palette::N0),
+        egui::StrokeKind::Inside,
+    );
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.on_hover_text(format!("{:.1} dB · doble clic = 0 dB", *value))
+}
+
+/// 6px vertical channel meter from §7.10: green → amber → red bands.
+fn vertical_meter(ui: &mut egui::Ui, peak: f32, height: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(6.0, height), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(2), theme::palette::N0);
+    if ui.is_rect_visible(rect) {
+        let db = 20.0 * peak.max(1e-6).log10();
+        let level = |bound: f32| ((bound + 60.0) / 60.0).clamp(0.0, 1.0);
+        let y_for = |bound: f32| rect.bottom() - rect.height() * level(bound);
+        let filled_top = y_for(db).max(rect.top());
+        let fill = egui::Rect::from_min_max(egui::pos2(rect.left(), filled_top), rect.max);
+        let clipped = painter.with_clip_rect(fill);
+        for (color, top, bottom) in [
+            (theme::palette::SUCCESS, y_for(-18.0), rect.bottom()),
+            (theme::palette::WARNING, y_for(-6.0), y_for(-18.0)),
+            (theme::palette::DANGER, rect.top(), y_for(-6.0)),
+        ] {
+            if bottom > top {
+                clipped.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(rect.left(), top),
+                        egui::pos2(rect.right(), bottom),
+                    ),
+                    CornerRadius::ZERO,
+                    color,
+                );
+            }
+        }
+    }
+    response
+}
+
+/// 32×18 toggle from §7.8: `a500` when on, `n4` when off, `n9` knob and a
+/// 120 ms transition.
+fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(32.0, 18.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("toggle"), *on, 0.12);
+    let painter = ui.painter();
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(theme::radius::PILL),
+        theme::palette::N4.lerp_to_gamma(theme::palette::A500, t),
+    );
+    let knob_x = rect.left() + 9.0 + (rect.width() - 18.0) * t;
+    painter.circle_filled(egui::pos2(knob_x, rect.center().y), 6.0, theme::palette::N9);
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::PILL);
+    }
+    response
+}
+
+/// Empty state from §7.17: 40px `n6` icon, short title, one line of help and an
+/// optional secondary action. Returns `true` when the action was clicked.
+fn empty_state(
+    ui: &mut egui::Ui,
+    icon: Option<&egui::TextureHandle>,
+    title: &str,
+    help: &str,
+    action: Option<&str>,
+) -> bool {
+    let mut clicked = false;
+    ui.add_space(12.0);
+    ui.vertical_centered(|ui| {
+        if let Some(icon) = icon {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+            paint_icon(ui.painter(), icon, rect, theme::palette::N6);
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(title)
+                .font(theme::font_ui_semibold(13.0))
+                .color(theme::palette::N9),
+        );
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(help)
+                .font(theme::font_ui(11.5))
+                .color(theme::palette::N7),
+        );
+        if let Some(action) = action {
+            ui.add_space(8.0);
+            if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, action).clicked() {
+                clicked = true;
+            }
+        }
+    });
+    clicked
+}
+
+/// Compact uppercase caption for the mixer strips.
+fn field_caption(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        RichText::new(text.to_uppercase())
+            .font(theme::font_ui_semibold(9.5))
+            .color(theme::palette::N7),
+    );
 }
 
 fn effect_category_label(category: klyntone_dsp::builtin::EffectCategory) -> &'static str {
@@ -10403,6 +13816,20 @@ mod tests {
 
     fn track_clip(track: &klyntone_core::Track) -> Option<ClipId> {
         track.clips.first().map(|clip| clip.id)
+    }
+
+    #[test]
+    fn bottom_dock_leaves_room_for_one_full_timeline_track() {
+        // The demo window used for the visual review: the dock must shrink so
+        // the central panel keeps the timeline minimum.
+        let min_timeline = klyntone_ui::timeline::MIN_TIMELINE_ONE_TRACK_HEIGHT;
+        let max = bottom_dock_max_height(482.0);
+        assert!((max - (482.0 - min_timeline)).abs() < 0.01);
+        assert!(482.0 - max >= min_timeline);
+        // A very short window still honours the dock's own minimum.
+        assert_eq!(bottom_dock_max_height(200.0), MIN_BOTTOM_DOCK_HEIGHT);
+        // Never grows past the previous hard cap.
+        assert_eq!(bottom_dock_max_height(1200.0), 900.0);
     }
 
     #[test]
