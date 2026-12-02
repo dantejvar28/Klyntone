@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Instala Klyntone en el perfil del usuario para que aparezca en los lanzadores.
+# Instala Klyntone en el perfil del usuario para que aparezca en los lanzadores
+# y deja el plugin Klyntone Orchestra disponible en ~/.vst3.
 # No requiere sudo. Uso: ./scripts/install-user.sh
 set -euo pipefail
 
@@ -7,6 +8,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bin_dir="$HOME/.local/bin"
 apps_dir="$HOME/.local/share/applications"
 icon_root="$HOME/.local/share/icons/hicolor"
+vst3_dir="$HOME/.vst3"
 
 cd "$root"
 cargo build --release --locked
@@ -20,6 +22,40 @@ for size in 16 22 24 32 48 64 96 128 256 512; do
     install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/klyntone.png" \
         "$icon_root/${size}x${size}/apps/klyntone.png"
 done
+
+# --- Plugin VST3: Klyntone Orchestra ---------------------------------------
+plugin_dir="$root/plugins/klyntone-orchestra"
+appdir_bundle="$root/packaging/Klyntone.AppDir/usr/lib/klyntone/plugins/Klyntone Orchestra.vst3"
+
+if [ -f "$plugin_dir/Cargo.toml" ]; then
+    "$plugin_dir/scripts/bundle-linux.sh"
+    bundle="$plugin_dir/target/bundles/Klyntone Orchestra.vst3"
+elif [ -d "$appdir_bundle" ]; then
+    bundle="$appdir_bundle"
+else
+    bundle=""
+fi
+
+if [ -n "$bundle" ] && [ -d "$bundle" ]; then
+    mkdir -p "$vst3_dir"
+    rm -rf "$vst3_dir/Klyntone Orchestra.vst3"
+    cp -a "$bundle" "$vst3_dir/"
+    echo "Plugin VST3: $vst3_dir/Klyntone Orchestra.vst3"
+else
+    echo "Aviso: no se encontró el bundle de Klyntone Orchestra; se omite el VST3." >&2
+fi
+
+# --- Librería de samples: Sonatina ------------------------------------------
+sonatina="${XDG_DATA_HOME:-$HOME/.local/share}/klyntone/orchestra/sonatina"
+if [ -n "${KLYNTONE_ORCHESTRA_ROOT:-}" ]; then
+    echo "Sonatina: usando KLYNTONE_ORCHESTRA_ROOT=$KLYNTONE_ORCHESTRA_ROOT"
+elif [ -d "$sonatina" ] && [ -n "$(find "$sonatina" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1)" ]; then
+    echo "Sonatina: instalada en $sonatina"
+else
+    echo "Sonatina no instalada. El plugin arrancará en silencio."
+    echo "  Instalala desde el catálogo de Klyntone (Ajustes → Catálogo) o con:"
+    echo "  $root/scripts/install_orchestra.sh sonatina"
+fi
 
 command -v update-desktop-database >/dev/null && update-desktop-database "$apps_dir" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$icon_root" >/dev/null 2>&1 || true

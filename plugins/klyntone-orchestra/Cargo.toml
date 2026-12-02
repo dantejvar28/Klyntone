@@ -1,0 +1,33 @@
+[package]
+name = "klyntone-orchestra"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Klyntone Orchestra - orchestral sample player shell"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+# Standalone GUI target used for visual QA without a DAW. Enables nice-plug's
+# system audio/MIDI backends and the `nice_export_standalone()` entry point.
+standalone = ["nice-plug/standalone"]
+
+[[bin]]
+name = "standalone"
+path = "src/bin/standalone.rs"
+required-features = ["standalone"]
+
+[dependencies]
+nice-plug = "0.4.2"
+nice-plug-egui = "0.6.0"
+egui = "0.37"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sfizz-sys = { path = "../sfizz-sys" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

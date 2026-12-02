@@ -5120,6 +5120,10 @@ impl KlyntoneApp {
                     .inner_margin(egui::Margin::same(8)),
             )
             .show(ui, |ui| {
+                // egui derives a resizable panel's persisted width from its
+                // content rect. Pin the content to the available width so the
+                // tab that is open can never push the panel wider (§7.7).
+                inspector_content(ui);
                 let labels = [
                     InspectorTab::Inspector,
                     InspectorTab::Mixer,
@@ -5170,7 +5174,9 @@ impl KlyntoneApp {
                     inspector_row(ui, "Pan", |ui| {
                         panel_slider(ui, &mut track.pan, -1.0..=1.0, "", 2, 0.0);
                     });
-                    inspector_row(ui, "Estado", |ui| {
+                    field_caption(ui, "Estado");
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
                         if icon_button_framed(
                             ui,
                             &self.icons.mute,
@@ -5213,9 +5219,16 @@ impl KlyntoneApp {
                     });
                     inspector_row(ui, "Entrada", |ui| {
                         field_scope(ui);
+                        let width = ui.available_width();
+                        let selected = elide_text(
+                            ui,
+                            &input_label(&track.input),
+                            theme::font_ui_medium(14.0),
+                            (width - 34.0).max(8.0),
+                        );
                         egui::ComboBox::from_id_salt("input_source")
-                            .selected_text(input_label(&track.input))
-                            .width(ui.available_width())
+                            .selected_text(selected)
+                            .width(width)
                             .show_ui(ui, |ui| {
                                 for option in [
                                     InputSource::None,
@@ -5236,19 +5249,15 @@ impl KlyntoneApp {
                         ui.add_space(8.0);
                         ui_kit::section_header(ui, "Instrumento");
                         if let Some(instrument) = &track.instrument {
-                            ui.horizontal(|ui| {
-                                if ui_kit::button(
-                                    ui,
-                                    ui_kit::ButtonKind::Secondary,
-                                    instrument.name.as_str(),
-                                )
+                            if panel_button(ui, ui_kit::ButtonKind::Secondary, &instrument.name)
                                 .clicked()
-                                {
-                                    self.effect_editor = Some(EffectEditorState {
-                                        target: EffectTarget::Instrument(track.id),
-                                        slot_id: instrument.id,
-                                    });
-                                }
+                            {
+                                self.effect_editor = Some(EffectEditorState {
+                                    target: EffectTarget::Instrument(track.id),
+                                    slot_id: instrument.id,
+                                });
+                            }
+                            ui.horizontal_wrapped(|ui| {
                                 if icon_text_button(ui, &self.icons.waveform_edit, "Editor", true)
                                     .on_hover_text("Abrir el editor nativo del VSTi")
                                     .clicked()
@@ -5274,12 +5283,12 @@ impl KlyntoneApp {
                                     self.restart_audio_preserving_transport();
                                 }
                             });
-                        } else if icon_text_button(ui, &self.icons.plus, "Agregar VSTi", true)
+                        } else if panel_icon_text_button(ui, &self.icons.plus, "Agregar VSTi", true)
                             .clicked()
                         {
                             self.open_plugin_picker(PluginPickerTarget::Instrument(track.id));
                         }
-                        if icon_text_button(ui, &self.icons.piano, "Abrir piano roll", true)
+                        if panel_icon_text_button(ui, &self.icons.piano, "Abrir piano roll", true)
                             .on_hover_text(
                                 "Abre el clip MIDI de esta pista; si no hay clip, crea uno",
                             )
@@ -5346,8 +5355,16 @@ impl KlyntoneApp {
                     let mut open_lane = None;
                     let mut delete_lane = None;
                     for lane in &lanes {
-                        ui.horizontal(|ui| {
-                            if ui_kit::button(ui, ui_kit::ButtonKind::Ghost, lane.name.as_str())
+                        ui.horizontal_wrapped(|ui| {
+                            let reserved = 27.0 + ui.spacing().item_spacing.x * 2.0;
+                            let name = elide_text(
+                                ui,
+                                &lane.name,
+                                theme::font_ui_medium(14.0),
+                                (ui.available_width() - reserved).max(24.0),
+                            );
+                            if ui_kit::button(ui, ui_kit::ButtonKind::Ghost, name)
+                                .on_hover_text(&lane.name)
                                 .clicked()
                             {
                                 open_lane = Some(lane.id);
@@ -5419,7 +5436,8 @@ impl KlyntoneApp {
                         mono_scope(ui, |ui| {
                             let mut fade_in = samples_to_seconds(clip.fade_in, sample_rate);
                             if ui
-                                .add(
+                                .add_sized(
+                                    [ui.available_width(), 22.0],
                                     egui::DragValue::new(&mut fade_in)
                                         .speed(0.01)
                                         .range(0.0..=60.0)
@@ -5436,7 +5454,8 @@ impl KlyntoneApp {
                         mono_scope(ui, |ui| {
                             let mut fade_out = samples_to_seconds(clip.fade_out, sample_rate);
                             if ui
-                                .add(
+                                .add_sized(
+                                    [ui.available_width(), 22.0],
                                     egui::DragValue::new(&mut fade_out)
                                         .speed(0.01)
                                         .range(0.0..=60.0)
@@ -5452,13 +5471,18 @@ impl KlyntoneApp {
                     inspector_row(ui, "Ganancia", |ui| {
                         panel_slider(ui, &mut clip.gain_db, -60.0..=24.0, " dB", 1, 0.0);
                     });
-                    ui.horizontal(|ui| {
-                        if icon_text_button(ui, &self.icons.scissors, "Dividir en playhead", true)
-                            .clicked()
+                    ui.horizontal_wrapped(|ui| {
+                        if panel_icon_text_button(
+                            ui,
+                            &self.icons.scissors,
+                            "Dividir en playhead",
+                            true,
+                        )
+                        .clicked()
                         {
                             self.split_selected_at_playhead();
                         }
-                        if ui_kit::button(ui, ui_kit::ButtonKind::Danger, "Eliminar").clicked() {
+                        if panel_button(ui, ui_kit::ButtonKind::Danger, "Eliminar").clicked() {
                             self.delete_selected_clip();
                         }
                     });
@@ -5482,11 +5506,14 @@ impl KlyntoneApp {
                     ui.add_space(12.0);
                     ui_kit::section_header(ui, "Clip MIDI");
                     inspector_row(ui, "Nombre", |ui| {
+                        let name =
+                            elide_text(ui, &clip.name, theme::font_ui(12.0), ui.available_width());
                         ui.label(
-                            RichText::new(&clip.name)
+                            RichText::new(name)
                                 .font(theme::font_ui(12.0))
                                 .color(theme::palette::N8),
-                        );
+                        )
+                        .on_hover_text(&clip.name);
                     });
                     inspector_row(ui, "Inicio", |ui| {
                         ui.label(
@@ -5509,22 +5536,25 @@ impl KlyntoneApp {
                                 .color(theme::palette::N8),
                         );
                     });
-                    ui.horizontal(|ui| {
-                        if icon_text_button(ui, &self.icons.piano, "Abrir piano roll", true)
+                    ui.horizontal_wrapped(|ui| {
+                        if panel_icon_text_button(ui, &self.icons.piano, "Abrir piano roll", true)
                             .clicked()
                         {
                             open_piano = true;
                         }
-                        if ui_kit::button(ui, ui_kit::ButtonKind::Danger, "Eliminar clip MIDI")
+                        if panel_button(ui, ui_kit::ButtonKind::Danger, "Eliminar clip MIDI")
                             .clicked()
                         {
                             delete_midi = true;
                         }
                     });
-                    inspector_row(ui, "Programa", |ui| {
+                    inspector_row(ui, "Program change", |ui| {
                         let _ = toggle_switch(ui, &mut self.vsti_send_program);
+                    });
+                    inspector_row(ui, "Programa", |ui| {
                         mono_scope(ui, |ui| {
-                            ui.add(
+                            ui.add_sized(
+                                [ui.available_width(), 22.0],
                                 egui::DragValue::new(&mut self.vsti_program)
                                     .speed(1.0)
                                     .range(0..=127)
@@ -5536,7 +5566,7 @@ impl KlyntoneApp {
                     let enabled = plugin.is_some() && !self.vsti_render_in_flight;
                     let clicked = ui
                         .add_enabled_ui(enabled, |ui| {
-                            ui_kit::button(
+                            panel_button(
                                 ui,
                                 ui_kit::ButtonKind::Secondary,
                                 "Renderizar VSTi a audio",
@@ -5619,13 +5649,21 @@ impl KlyntoneApp {
                         .inner_margin(egui::Margin::same(8))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
+                                let name_max = (ui.available_width() - 70.0).max(24.0);
+                                let name = elide_text(
+                                    ui,
+                                    &track.name,
+                                    theme::font_ui_semibold(12.0),
+                                    name_max,
+                                );
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
                                     ui.label(
-                                        RichText::new(&track.name)
+                                        RichText::new(name)
                                             .font(theme::font_ui_semibold(12.0))
                                             .color(theme::palette::N9),
-                                    );
+                                    )
+                                    .on_hover_text(&track.name);
                                     ui.label(
                                         RichText::new(track.kind.label())
                                             .font(theme::font_ui(10.0))
@@ -5728,20 +5766,20 @@ impl KlyntoneApp {
 
                             if track.kind == TrackKind::Instrument {
                                 field_caption(ui, "Instrumento");
-                                ui.horizontal_wrapped(|ui| {
-                                    if let Some(instrument) = &track.instrument {
-                                        if ui_kit::button(
-                                            ui,
-                                            ui_kit::ButtonKind::Secondary,
-                                            instrument.name.as_str(),
-                                        )
-                                        .clicked()
-                                        {
-                                            self.effect_editor = Some(EffectEditorState {
-                                                target: EffectTarget::Instrument(track.id),
-                                                slot_id: instrument.id,
-                                            });
-                                        }
+                                if let Some(instrument) = &track.instrument {
+                                    if panel_button(
+                                        ui,
+                                        ui_kit::ButtonKind::Secondary,
+                                        &instrument.name,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.effect_editor = Some(EffectEditorState {
+                                            target: EffectTarget::Instrument(track.id),
+                                            slot_id: instrument.id,
+                                        });
+                                    }
+                                    ui.horizontal_wrapped(|ui| {
                                         if icon_text_button(
                                             ui,
                                             &self.icons.waveform_edit,
@@ -5775,25 +5813,25 @@ impl KlyntoneApp {
                                             );
                                             self.restart_audio_preserving_transport();
                                         }
-                                    } else if icon_text_button(
-                                        ui,
-                                        &self.icons.plus,
-                                        "Agregar VSTi",
-                                        true,
-                                    )
+                                    });
+                                } else if panel_icon_text_button(
+                                    ui,
+                                    &self.icons.plus,
+                                    "Agregar VSTi",
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    self.open_plugin_picker(PluginPickerTarget::Instrument(
+                                        track.id,
+                                    ));
+                                }
+                                if panel_icon_text_button(ui, &self.icons.piano, "Piano roll", true)
+                                    .on_hover_text("Abre o crea el clip MIDI de esta pista")
                                     .clicked()
-                                    {
-                                        self.open_plugin_picker(PluginPickerTarget::Instrument(
-                                            track.id,
-                                        ));
-                                    }
-                                    if icon_text_button(ui, &self.icons.piano, "Piano roll", true)
-                                        .on_hover_text("Abre o crea el clip MIDI de esta pista")
-                                        .clicked()
-                                    {
-                                        self.open_piano_roll_for_track(track.id);
-                                    }
-                                });
+                                {
+                                    self.open_piano_roll_for_track(track.id);
+                                }
                             }
 
                             field_caption(ui, "Insertos");
@@ -5809,7 +5847,19 @@ impl KlyntoneApp {
                             ui.horizontal(|ui| {
                                 icon_label(ui, &self.icons.pan_center, 15.0, theme::palette::N7)
                                     .on_hover_text("Pan");
-                                panel_slider(ui, &mut track.pan, -1.0..=1.0, "", 2, 0.0);
+                                // Leave room for the automation button so the
+                                // slider never pushes the panel wider.
+                                let reserved = ui.spacing().item_spacing.x * 2.0 + 24.0;
+                                let width = (ui.available_width() - reserved).max(24.0);
+                                panel_slider_sized(
+                                    ui,
+                                    &mut track.pan,
+                                    -1.0..=1.0,
+                                    "",
+                                    2,
+                                    0.0,
+                                    width,
+                                );
                                 if chrome_text_button(ui, "A")
                                     .on_hover_text("Automatizar pan")
                                     .clicked()
@@ -6320,7 +6370,19 @@ impl KlyntoneApp {
                         .map(|info| format!("{:?}", info.priority))
                         .unwrap_or_else(|| format!("{:?}", slot.format))
                 );
-                if ui.selectable_label(false, name).clicked() {
+                // Reserve the bypass toggle plus the selectable label padding so
+                // the row never asks for more width than the panel has.
+                let name = elide_text(
+                    ui,
+                    &name,
+                    theme::font_ui_medium(14.0),
+                    (ui.available_width() - 48.0).max(24.0),
+                );
+                if ui
+                    .selectable_label(false, name)
+                    .on_hover_text(&slot.name)
+                    .clicked()
+                {
                     action = Some(Action::Config(slot.id));
                 }
                 if icon_button(
@@ -6365,7 +6427,7 @@ impl KlyntoneApp {
                     .color(theme::palette::N7),
             );
         }
-        if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, add_label).clicked() {
+        if panel_button(ui, ui_kit::ButtonKind::Secondary, add_label).clicked() {
             action = Some(Action::Add);
         }
         match action {
@@ -7935,9 +7997,16 @@ impl KlyntoneApp {
                     .font(theme::font_ui(12.0))
                     .color(theme::palette::N8),
             );
+            let width = ui.available_width();
+            let selected = elide_text(
+                ui,
+                &current_label,
+                theme::font_ui_medium(14.0),
+                (width - 34.0).max(8.0),
+            );
             egui::ComboBox::from_id_salt(("track_output", track_id))
-                .selected_text(current_label)
-                .width(ui.available_width())
+                .selected_text(selected)
+                .width(width)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut chosen, None, "Master");
                     for (id, name) in &buses {
@@ -7957,13 +8026,16 @@ impl KlyntoneApp {
     }
 
     fn paint_master_meter(ui: &mut egui::Ui, peaks: (f32, f32)) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(160.0, 18.0), Sense::hover());
+        let width = ui.available_width().clamp(48.0, 160.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 18.0), Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::same(4), theme::palette::N0);
         for (index, peak) in [peaks.0, peaks.1].into_iter().enumerate() {
             let y = rect.top() + 4.0 + index as f32 * 6.0;
-            let bar =
-                egui::Rect::from_min_size(egui::pos2(rect.left() + 4.0, y), egui::vec2(150.0, 4.0));
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 4.0, y),
+                egui::vec2((rect.width() - 10.0).max(8.0), 4.0),
+            );
             painter.rect_filled(bar, CornerRadius::same(2), theme::palette::N2);
             let db = 20.0 * peak.max(1e-6).log10();
             let amount = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
@@ -9273,10 +9345,13 @@ impl KlyntoneApp {
         }
         let mut rescan = false;
         ui.horizontal_wrapped(|ui| {
-            if icon_text_button(ui, &self.icons.puzzle, "Catálogo de plugins…", true).clicked() {
+            if panel_icon_text_button(ui, &self.icons.puzzle, "Catálogo de plugins…", true)
+                .clicked()
+            {
                 self.show_catalog_window = true;
             }
-            if icon_text_button(ui, &self.icons.plug_bridge, "Puente Windows VST…", true).clicked()
+            if panel_icon_text_button(ui, &self.icons.plug_bridge, "Puente Windows VST…", true)
+                .clicked()
             {
                 self.show_windows_bridge = true;
                 self.refresh_windows_bridge();
@@ -9287,7 +9362,7 @@ impl KlyntoneApp {
         });
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            if icon_text_button(ui, &self.icons.refresh, "Reescanear", true).clicked() {
+            if panel_icon_text_button(ui, &self.icons.refresh, "Reescanear", true).clicked() {
                 rescan = true;
             }
             ui.label(
@@ -9324,13 +9399,22 @@ impl KlyntoneApp {
                 if toggle_switch(ui, &mut bypassed).changed() {
                     master_action = Some(MasterAction::Toggle(slot.id, bypassed));
                 }
+                let format = format!("{:?}", slot.format);
+                let format_width = ui
+                    .painter()
+                    .layout_no_wrap(format.clone(), theme::font_data(10.0), theme::palette::N7)
+                    .size()
+                    .x;
+                let name_max = (ui.available_width() - format_width - 27.0 - 24.0).max(24.0);
+                let name = elide_text(ui, &slot.name, theme::font_ui(12.0), name_max);
                 ui.label(
-                    RichText::new(&slot.name)
+                    RichText::new(name)
                         .font(theme::font_ui(12.0))
                         .color(theme::palette::N8),
-                );
+                )
+                .on_hover_text(&slot.name);
                 ui.label(
-                    RichText::new(format!("{:?}", slot.format))
+                    RichText::new(format)
                         .font(theme::font_data(10.0))
                         .color(theme::palette::N7),
                 );
@@ -9346,11 +9430,14 @@ impl KlyntoneApp {
                     master_action = Some(MasterAction::Remove(slot.id));
                 }
             });
+            let path = slot.path.display().to_string();
+            let path = elide_text(ui, &path, theme::font_data(10.0), ui.available_width());
             ui.label(
-                RichText::new(slot.path.display().to_string())
+                RichText::new(path)
                     .font(theme::font_data(10.0))
                     .color(theme::palette::N7),
-            );
+            )
+            .on_hover_text(slot.path.display().to_string());
         }
         if let Some(index) = self.selected_plugin
             && let Some(plugin) = self.plugins.get(index)
@@ -9359,7 +9446,7 @@ impl KlyntoneApp {
                 plugin.format,
                 PluginFormat::Vst2 | PluginFormat::Vst3 | PluginFormat::Lv2
             )
-            && ui_kit::button(
+            && panel_button(
                 ui,
                 ui_kit::ButtonKind::Secondary,
                 "Añadir plugin seleccionado al master",
@@ -9413,11 +9500,19 @@ impl KlyntoneApp {
                             .corner_radius(CornerRadius::same(theme::radius::CONTROL))
                             .inner_margin(egui::Margin::same(8))
                             .show(ui, |ui| {
+                                let path = plugin.path.display().to_string();
+                                let path = elide_text(
+                                    ui,
+                                    &path,
+                                    theme::font_data(10.0),
+                                    ui.available_width(),
+                                );
                                 ui.label(
-                                    RichText::new(plugin.path.display().to_string())
+                                    RichText::new(path)
                                         .font(theme::font_data(10.0))
                                         .color(theme::palette::N7),
-                                );
+                                )
+                                .on_hover_text(plugin.path.display().to_string());
                                 if plugin.is_instrument {
                                     ui.label(
                                         RichText::new(
@@ -9434,7 +9529,7 @@ impl KlyntoneApp {
                                         clip_selected && !self.plugin_render_in_flight;
                                     let clicked = ui
                                         .add_enabled_ui(enabled, |ui| {
-                                            ui_kit::button(
+                                            panel_button(
                                                 ui,
                                                 ui_kit::ButtonKind::Secondary,
                                                 "Aplicar al clip seleccionado",
@@ -12346,10 +12441,8 @@ fn plugin_list_row(
     instrument: bool,
     selected: bool,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().max(120.0), 32.0),
-        Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
     let painter = ui.painter();
     if selected {
         painter.rect_filled(
@@ -12382,7 +12475,9 @@ fn plugin_list_row(
             theme::palette::N7
         },
     );
-    let name_galley = painter.layout_no_wrap(name.to_owned(), theme::font_ui_medium(13.0), fg);
+    let name_max = (rect.width() - 126.0).max(16.0);
+    let name = elide_text(ui, name, theme::font_ui_medium(13.0), name_max);
+    let name_galley = painter.layout_no_wrap(name, theme::font_ui_medium(13.0), fg);
     painter.galley(
         egui::pos2(
             rect.left() + 30.0,
@@ -13250,7 +13345,14 @@ fn segmented_tabs(
         if bg.a() > 0 {
             painter.rect_filled(tab_rect, CornerRadius::same(theme::radius::PILL), bg);
         }
-        let galley = painter.layout_no_wrap(label.to_string(), theme::font_ui_medium(10.5), fg);
+        let text = elide_text(
+            ui,
+            label,
+            theme::font_ui_medium(10.5),
+            (tab_width - 10.0).max(8.0),
+        );
+        let elided = text != *label;
+        let galley = painter.layout_no_wrap(text, theme::font_ui_medium(10.5), fg);
         let text_pos = egui::pos2(
             tab_rect.center().x - galley.size().x / 2.0,
             tab_rect.center().y - galley.size().y / 2.0 - if selected { 1.0 } else { 0.0 },
@@ -13269,6 +13371,11 @@ fn segmented_tabs(
                 theme::palette::A500,
             );
         }
+        let response = if elided {
+            response.on_hover_text(*label)
+        } else {
+            response
+        };
         if response.has_focus() {
             ui_kit::focus_ring_for(ui, &response, theme::radius::PILL);
         }
@@ -13329,6 +13436,88 @@ fn mono_scope<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     .inner
 }
 
+/// Pins the panel content to the width egui gave the panel.
+///
+/// A resizable `Panel::right` stores its width from the content rect, so any
+/// child that asks for more width than available would grow the panel and
+/// persist that width. Both limits keep the content inside the current panel.
+fn inspector_content(ui: &mut egui::Ui) {
+    let width = ui.available_width();
+    ui.set_min_width(width);
+    ui.set_max_width(width);
+}
+
+/// Shortens `text` with an ellipsis so it never measures wider than `max_width`.
+fn elide_text(ui: &egui::Ui, text: &str, font: egui::FontId, max_width: f32) -> String {
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    let painter = ui.painter();
+    let measure = |value: &str| {
+        painter
+            .layout_no_wrap(value.to_owned(), font.clone(), theme::palette::N9)
+            .size()
+            .x
+    };
+    if measure(text) <= max_width {
+        return text.to_owned();
+    }
+    if measure("…") > max_width {
+        return String::new();
+    }
+    // Binary search the longest prefix that still fits with the ellipsis. Long
+    // paths are capped so even pathological names stay cheap to measure.
+    let chars: Vec<char> = text.chars().take(96).collect();
+    let mut low = 0;
+    let mut high = chars.len();
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
+        if measure(&candidate) <= max_width {
+            low = mid;
+        } else {
+            high = mid - 1;
+        }
+    }
+    let mut result: String = chars[..low].iter().collect();
+    result.push('…');
+    result
+}
+
+/// `ui_kit::button` that elides its label to the available width instead of
+/// pushing the panel wider. The full text stays in the hover tooltip.
+fn panel_button(ui: &mut egui::Ui, kind: ui_kit::ButtonKind, label: &str) -> egui::Response {
+    let max_text = (ui.available_width() - ui_kit::BUTTON_PADDING.x * 2.0).max(8.0);
+    let text = elide_text(ui, label, theme::font_ui_medium(14.0), max_text);
+    let elided = text != label;
+    let response = ui_kit::button(ui, kind, text);
+    if elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
+}
+
+/// `icon_text_button` with an elided label so it never pushes the panel wider.
+fn panel_icon_text_button(
+    ui: &mut egui::Ui,
+    icon: &egui::TextureHandle,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    // 14px icon + icon/text gap + button padding (see `icon_text_button`).
+    let max_text = (ui.available_width() - 48.0).max(8.0);
+    let text = elide_text(ui, label, theme::font_ui_medium(14.0), max_text);
+    let elided = text != label;
+    let response = icon_text_button(ui, icon, &text, enabled);
+    if elided {
+        response.on_hover_text(label)
+    } else {
+        response
+    }
+}
+
 /// Horizontal inspector slider from §7.8: `n4` rail, `a500` fill, 12px `n9`
 /// handle with an `n0` border and the value in monospace on the right.
 fn panel_slider(
@@ -13339,13 +13528,31 @@ fn panel_slider(
     decimals: usize,
     default: f32,
 ) -> egui::Response {
+    let width = ui.available_width();
+    panel_slider_sized(ui, value, range, suffix, decimals, default, width)
+}
+
+/// [`panel_slider`] with an explicit width, for rows that keep room for another
+/// control (e.g. the mixer pan automation button).
+fn panel_slider_sized(
+    ui: &mut egui::Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+    decimals: usize,
+    default: f32,
+    width: f32,
+) -> egui::Response {
     let min = *range.start();
     let max = *range.end();
-    let width = ui.available_width().max(40.0);
+    let width = width.max(1.0);
     let (rect, mut response) =
         ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click_and_drag());
-    let value_width = 44.0_f32.min(width * 0.45);
-    let track_width = (width - value_width - 10.0).max(24.0);
+    // At narrow widths the suffix would overlap the rail, so it moves to the
+    // tooltip and the value uses a smaller font.
+    let compact = width < 110.0;
+    let value_width = (width * 0.45).clamp(24.0, 52.0);
+    let track_width = (width - value_width - 8.0).max(8.0);
     let track = egui::Rect::from_center_size(
         egui::pos2(rect.left() + track_width * 0.5, rect.center().y),
         egui::vec2(track_width, 4.0),
@@ -13378,11 +13585,16 @@ fn panel_slider(
     let handle = egui::pos2(handle_x, track.center().y);
     painter.circle_filled(handle, handle_radius, theme::palette::N9);
     painter.circle_stroke(handle, handle_radius, Stroke::new(1.0, theme::palette::N0));
+    let value_text = if compact {
+        format!("{:.*}", decimals, *value)
+    } else {
+        format!("{:.*}{}", decimals, *value, suffix)
+    };
     painter.text(
         egui::pos2(rect.right(), rect.center().y),
         egui::Align2::RIGHT_CENTER,
-        format!("{:.*}{}", decimals, *value, suffix),
-        theme::font_data(10.5),
+        value_text,
+        theme::font_data(if compact { 9.5 } else { 10.5 }),
         theme::palette::N8,
     );
     if response.has_focus() {
@@ -15058,5 +15270,258 @@ mod tests {
             curvature_index + 1,
             (curvature_index + 1) % 512 == 0
         );
+    }
+    /// Synthetic mixer content that mirrors the real layout (long names
+    /// included) without needing an audio engine or textures.
+    fn mixer_layout_probe(ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        for name in [
+            "Audio WAV",
+            "Guitarra eléctrica con un nombre de pista bastante largo",
+        ] {
+            Frame::new()
+                .fill(theme::palette::N2)
+                .stroke(Stroke::new(1.0, theme::palette::N5))
+                .corner_radius(CornerRadius::same(theme::radius::PANEL))
+                .inner_margin(egui::Margin::same(8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let name_max = (ui.available_width() - 70.0).max(24.0);
+                        let name = elide_text(ui, name, theme::font_ui_semibold(12.0), name_max);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(
+                                RichText::new(name)
+                                    .font(theme::font_ui_semibold(12.0))
+                                    .color(theme::palette::N9),
+                            );
+                            ui.label(
+                                RichText::new("Audio")
+                                    .font(theme::font_ui(10.0))
+                                    .color(theme::palette::N7),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let _ = ui.button("S");
+                            let _ = ui.button("M");
+                        });
+                    });
+
+                    let mut gain = -6.0;
+                    ui.add_space(4.0);
+                    ui.vertical_centered(|ui| {
+                        Frame::new()
+                            .fill(theme::palette::N1)
+                            .corner_radius(CornerRadius::same(theme::radius::CONTROL))
+                            .inner_margin(egui::Margin::symmetric(6, 6))
+                            .show(ui, |ui| {
+                                ui.set_min_width(72.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{gain:+.1} dB"))
+                                                .font(theme::font_data(11.0)),
+                                        );
+                                        let _ = chrome_text_button(ui, "A");
+                                    });
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 2.0;
+                                        vertical_meter(ui, 0.5, 84.0);
+                                        vertical_fader(ui, &mut gain, -60.0..=12.0, 84.0);
+                                    });
+                                });
+                            });
+                    });
+
+                    field_caption(ui, "Instrumento");
+                    let _ = panel_button(
+                        ui,
+                        ui_kit::ButtonKind::Secondary,
+                        "ZynAddSubFX con un nombre bastante largo",
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        let _ = ui.button("Editor");
+                        let _ = ui.button("Quitar");
+                    });
+
+                    field_caption(ui, "Insertos");
+                    ui.horizontal_wrapped(|ui| {
+                        let mut bypassed = false;
+                        let _ = toggle_switch(ui, &mut bypassed);
+                        let name = elide_text(
+                            ui,
+                            "Reverb  [P0] con un nombre largo",
+                            theme::font_ui_medium(14.0),
+                            (ui.available_width() - 48.0).max(24.0),
+                        );
+                        let _ = ui.selectable_label(false, name);
+                        let _ = ui.button("↑");
+                        let _ = ui.button("↓");
+                        let _ = ui.button("x");
+                    });
+                    let _ = panel_button(ui, ui_kit::ButtonKind::Secondary, "+ Añadir efecto");
+
+                    ui.horizontal(|ui| {
+                        ui.label("Salida");
+                        let _ = ui.button("Master");
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Pan");
+                        let reserved = ui.spacing().item_spacing.x * 2.0 + 24.0;
+                        let width = (ui.available_width() - reserved).max(24.0);
+                        let _ = panel_slider_sized(ui, &mut gain, -1.0..=1.0, "", 2, 0.0, width);
+                        let _ = chrome_text_button(ui, "A");
+                    });
+                });
+        }
+
+        let _ = ui_kit::section_header(ui, "Master");
+        KlyntoneApp::paint_master_meter(ui, (0.5, 0.5));
+        let mut master = -6.0;
+        ui.horizontal(|ui| {
+            ui.label("Gain");
+            let _ = panel_slider(ui, &mut master, -60.0..=6.0, " dB", 1, 0.0);
+        });
+    }
+
+    /// Reports the panel width after several frames, which is also the width
+    /// egui persists for the next frame.
+    fn mixer_panel_width(id: &'static str, default_width: f32) -> f32 {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut width = 0.0;
+        for _ in 0..4 {
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let response = egui::Panel::right(id)
+                    .resizable(true)
+                    .default_size(default_width)
+                    .min_size(160.0)
+                    .frame(
+                        Frame::NONE
+                            .fill(theme::palette::N2)
+                            .inner_margin(egui::Margin::same(8)),
+                    )
+                    .show(ui, |ui| {
+                        inspector_content(ui);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, mixer_layout_probe);
+                    });
+                width = response.response.rect.width();
+            });
+            output.textures_delta.clear();
+        }
+        width
+    }
+
+    #[test]
+    fn mixer_content_never_grows_the_inspector_panel() {
+        // Opening the mixer at the default width must keep it there.
+        assert!(
+            (mixer_panel_width("mixer_width_default", 200.0) - 200.0).abs() <= 1.0,
+            "the mixer grew the default 200px panel"
+        );
+        // Dragging down to the minimum must stay at the minimum.
+        assert!(
+            (mixer_panel_width("mixer_width_min", 160.0) - 160.0).abs() <= 1.0,
+            "the mixer grew the 160px panel"
+        );
+    }
+
+    #[test]
+    fn panel_helpers_fit_the_available_width() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let icon = ctx.load_texture(
+            "probe_icon",
+            egui::ColorImage::new([1, 1], vec![Color32::WHITE]),
+            egui::TextureOptions::LINEAR,
+        );
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let inner = ui.allocate_ui_with_layout(
+                egui::vec2(150.0, 320.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    let mut value = -6.0;
+                    let slider =
+                        panel_slider_sized(ui, &mut value, -60.0..=12.0, " dB", 1, 0.0, 60.0);
+                    assert!(
+                        slider.rect.width() <= 60.5,
+                        "slider asked for {}px in a 60px slot",
+                        slider.rect.width()
+                    );
+                    let button = panel_button(
+                        ui,
+                        ui_kit::ButtonKind::Secondary,
+                        "Un texto de botón bastante largo que no debería crecer el panel",
+                    );
+                    assert!(
+                        button.rect.width() <= 150.5,
+                        "button asked for {}px",
+                        button.rect.width()
+                    );
+                    let combo_width = 60.0_f32;
+                    let selected = elide_text(
+                        ui,
+                        "Estéreo 1/2",
+                        theme::font_ui_medium(14.0),
+                        (combo_width - 34.0).max(8.0),
+                    );
+                    let combo = egui::ComboBox::from_id_salt("probe_combo")
+                        .selected_text(selected)
+                        .width(combo_width)
+                        .show_ui(ui, |_| {})
+                        .response;
+                    assert!(
+                        combo.rect.width() <= combo_width + 0.5,
+                        "combo asked for {}px in a {combo_width}px slot",
+                        combo.rect.width()
+                    );
+                    let icon_button = panel_icon_text_button(
+                        ui,
+                        &icon,
+                        "Un botón con icono y un texto bastante largo para el panel",
+                        true,
+                    );
+                    assert!(
+                        icon_button.rect.width() <= 150.5,
+                        "icon button asked for {}px",
+                        icon_button.rect.width()
+                    );
+                    let mut enabled = false;
+                    let _ = toggle_switch(ui, &mut enabled);
+                    let _ = vertical_fader(ui, &mut value, -60.0..=12.0, 84.0);
+                    let _ = vertical_meter(ui, 0.5, 84.0);
+                    ui.min_rect().width()
+                },
+            );
+            assert!(
+                inner.inner <= 150.5,
+                "helpers overflowed the 150px content: {}px",
+                inner.inner
+            );
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn elide_text_never_exceeds_its_budget() {
+        let ctx = egui::Context::default();
+        apply_theme(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let font = theme::font_ui_medium(14.0);
+            let short = "Corto";
+            assert_eq!(elide_text(ui, short, font.clone(), 200.0), short);
+            let text = elide_text(ui, "Un nombre de pista bastante largo", font.clone(), 60.0);
+            assert!(text.ends_with('…'), "expected an ellipsis, got {text:?}");
+            let width = ui
+                .painter()
+                .layout_no_wrap(text, font, theme::palette::N9)
+                .size()
+                .x;
+            assert!(width <= 60.0 + 0.5, "elided text is {width}px wide");
+        });
+        output.textures_delta.clear();
     }
 }

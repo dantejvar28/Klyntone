@@ -68,7 +68,8 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
 
 ```bash
 sudo pacman -S --needed base-devel rust ffmpeg pkgconf clang \
-  alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader rubberband
+  alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader rubberband \
+  sfizz-lib pugixml
 ```
 
 ## Compilar y ejecutar
@@ -155,6 +156,14 @@ makepkg -si
 ```
 
 El `PKGBUILD` está en la raíz y compila con `cargo build --release --locked`.
+También compila el plugin **Klyntone Orchestra** y lo instala en
+`/usr/lib/vst3/Klyntone Orchestra.vst3` (requiere `sfizz-lib` y `pugixml`).
+
+Instalación sin sudo (app + plugin en `~/.local/bin` y `~/.vst3`):
+
+```bash
+./scripts/install-user.sh
+```
 
 AppImage/AppDir:
 
@@ -163,7 +172,10 @@ AppImage/AppDir:
 ```
 
 Crea `packaging/Klyntone.AppDir`; si `appimagetool` está instalado, genera el
-`.AppImage`. El AppDir todavía no bundlea todas las bibliotecas del sistema.
+`.AppImage`. El AppDir incluye el bundle VST3 en
+`usr/lib/klyntone/plugins/Klyntone Orchestra.vst3` y el helper
+`usr/lib/klyntone/plugins/install-vst3.sh`, que lo copia a `~/.vst3`. El AppDir
+todavía no bundlea todas las bibliotecas del sistema.
 
 Los iconos de la app (Linux, Windows, macOS y favicon) se generan desde
 [`assets/branding/klyntone-icon.svg`](assets/branding/klyntone-icon.svg) con:

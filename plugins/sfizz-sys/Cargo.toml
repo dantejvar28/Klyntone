@@ -1,0 +1,15 @@
+# Independent workspace on purpose: the SFIZZ spike must not join the main
+# Klyntone workspace or influence its dependency graph / lockfile.
+[workspace]
+
+[package]
+name = "sfizz-sys"
+version = "0.1.0"
+edition = "2021"
+license = "BSD-2-Clause"
+description = "Minimal, dependency-free FFI bindings and safe wrapper for libsfizz"
+
+# No cargo dependencies: the bindings are hand-written `extern "C"` declarations.
+[dependencies]
+
+[build-dependencies]

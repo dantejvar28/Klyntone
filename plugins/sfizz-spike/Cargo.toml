@@ -1,0 +1,12 @@
+# Independent workspace: the spike is not part of the main Klyntone workspace.
+[workspace]
+
+[package]
+name = "sfizz-spike"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Loads an SFZ with libsfizz, renders a note and validates non-silent output"
+
+[dependencies]
+sfizz-sys = { path = "../sfizz-sys" }

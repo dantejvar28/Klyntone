@@ -1,0 +1,13 @@
+<control>
+default_path=samples/
+
+<global>
+ampeg_attack=0.003
+ampeg_release=0.250
+volume=0
+
+<region>
+sample=note_c4.wav
+lokey=0
+hikey=127
+pitch_keycenter=60

@@ -15,6 +15,9 @@ depends=(
   'vulkan-icd-loader'
   'rubberband'
   'lilv'
+  # Klyntone Orchestra (VST3) enlaza libsfizz y, a través de ella, pugixml.
+  'sfizz-lib'
+  'pugixml'
 )
 makedepends=('rust' 'cargo' 'pkgconf' 'clang' 'base-devel')
 optdepends=(
@@ -48,6 +51,8 @@ sha256sums=()
 build() {
   cd "$startdir"
   cargo build --release --locked
+  # Klyntone Orchestra es un workspace Cargo independiente.
+  ( cd plugins/klyntone-orchestra && cargo build --release --locked )
 }
 
 package() {
@@ -64,6 +69,15 @@ package() {
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 THIRD_PARTY_LICENSES.md \
     "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES.md"
+  install -Dm644 plugins/klyntone-orchestra/THIRD_PARTY_LICENSES.md \
+    "$pkgdir/usr/share/licenses/$pkgname/Klyntone-Orchestra-THIRD_PARTY_LICENSES.md"
+
+  # Bundle VST3 (solo necesita Contents/x86_64-linux/<name>.so).
+  local bundle="$pkgdir/usr/lib/vst3/Klyntone Orchestra.vst3"
+  install -d "$bundle/Contents/x86_64-linux"
+  install -Dm755 plugins/klyntone-orchestra/target/release/libklyntone_orchestra.so \
+    "$bundle/Contents/x86_64-linux/Klyntone Orchestra.so"
+
   install -Dm755 scripts/install_orchestra.sh \
     "$pkgdir/usr/share/klyntone/scripts/install_orchestra.sh"
 }
