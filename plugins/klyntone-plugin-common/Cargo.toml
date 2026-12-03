@@ -1,0 +1,26 @@
+# Independent workspace on purpose: the plugin can be built, versioned and
+# packaged without pulling the Klyntone DAW workspace (see the NOCTYRA plan §5).
+[workspace]
+members = ["."]
+resolver = "3"
+
+[package]
+name = "klyntone-plugin-common"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Shared Klyntone synthwave UI language and widgets for plugin editors"
+repository = "https://github.com/klyntone/klyntone"
+
+[dependencies]
+egui = "0.37"
+
+[features]
+default = ["bundled-fonts"]
+# Embeds the static Inter / JetBrains Mono instances used by Klyntone. Disable
+# it if the host already registers its own families and vendors only this crate.
+bundled-fonts = []
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

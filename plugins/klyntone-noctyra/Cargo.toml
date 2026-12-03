@@ -1,0 +1,37 @@
+[package]
+name = "klyntone-noctyra"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Klyntone NOCTYRA - 8-voice CS-80-inspired polyphonic synthesizer"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+# Standalone GUI target used for visual/audio QA without a DAW.
+standalone = ["nice-plug/standalone"]
+
+[[bin]]
+name = "standalone"
+path = "src/bin/standalone.rs"
+required-features = ["standalone"]
+
+[dependencies]
+nice-plug = "0.4.2"
+nice-plug-egui = "0.6.0"
+egui = "0.37"
+klyntone-plugin-common = { path = "../klyntone-plugin-common" }
+serde_json = "1"
+
+[dev-dependencies]
+# Headless snapshot harness: renders the editor to design/editor-real.png
+# without opening a window. Only used by the ignored `render_design_snapshot`
+# test, so the plugin binary never links it.
+png = "0.18"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

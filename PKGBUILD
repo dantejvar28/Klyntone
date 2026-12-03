@@ -51,8 +51,9 @@ sha256sums=()
 build() {
   cd "$startdir"
   cargo build --release --locked
-  # Klyntone Orchestra es un workspace Cargo independiente.
+  # Klyntone Orchestra y Klyntone NOCTYRA son workspaces Cargo independientes.
   ( cd plugins/klyntone-orchestra && cargo build --release --locked )
+  ( cd plugins/klyntone-noctyra && cargo build --release --locked )
 }
 
 package() {
@@ -71,12 +72,19 @@ package() {
     "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_LICENSES.md"
   install -Dm644 plugins/klyntone-orchestra/THIRD_PARTY_LICENSES.md \
     "$pkgdir/usr/share/licenses/$pkgname/Klyntone-Orchestra-THIRD_PARTY_LICENSES.md"
+  install -Dm644 plugins/klyntone-noctyra/THIRD_PARTY_LICENSES.md \
+    "$pkgdir/usr/share/licenses/$pkgname/Klyntone-Noctyra-THIRD_PARTY_LICENSES.md"
 
-  # Bundle VST3 (solo necesita Contents/x86_64-linux/<name>.so).
-  local bundle="$pkgdir/usr/lib/vst3/Klyntone Orchestra.vst3"
-  install -d "$bundle/Contents/x86_64-linux"
+  # Bundles VST3 (solo necesitan Contents/x86_64-linux/<name>.so).
+  local orchestra_bundle="$pkgdir/usr/lib/vst3/Klyntone Orchestra.vst3"
+  install -d "$orchestra_bundle/Contents/x86_64-linux"
   install -Dm755 plugins/klyntone-orchestra/target/release/libklyntone_orchestra.so \
-    "$bundle/Contents/x86_64-linux/Klyntone Orchestra.so"
+    "$orchestra_bundle/Contents/x86_64-linux/Klyntone Orchestra.so"
+
+  local noctyra_bundle="$pkgdir/usr/lib/vst3/Klyntone Noctyra.vst3"
+  install -d "$noctyra_bundle/Contents/x86_64-linux"
+  install -Dm755 plugins/klyntone-noctyra/target/release/libklyntone_noctyra.so \
+    "$noctyra_bundle/Contents/x86_64-linux/Klyntone Noctyra.so"
 
   install -Dm755 scripts/install_orchestra.sh \
     "$pkgdir/usr/share/klyntone/scripts/install_orchestra.sh"

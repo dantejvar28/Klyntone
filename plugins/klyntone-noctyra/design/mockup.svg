@@ -1,0 +1,995 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1100" height="700" viewBox="0 0 1100 700" font-family="Inter, sans-serif">
+  <title>Klyntone NOCTYRA — UI mockup</title>
+  <desc>Original high-fidelity mockup for a polyphonic analog-style synthesizer inspired by the Yamaha CS-80. No third-party logos or artwork.</desc>
+
+  <defs>
+    <linearGradient id="headerGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#18222B"/>
+      <stop offset="1" stop-color="#141C24"/>
+    </linearGradient>
+
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2E4052" stop-opacity="0.6"/>
+      <stop offset="0.13" stop-color="#2E4052" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="centerBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0A1015"/>
+      <stop offset="0.55" stop-color="#0D151C"/>
+      <stop offset="1" stop-color="#0A1015"/>
+    </linearGradient>
+
+    <radialGradient id="horizonGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#4CAACA" stop-opacity="0.30"/>
+      <stop offset="0.45" stop-color="#2E677A" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#2E677A" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="scopeGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0B1116"/>
+      <stop offset="1" stop-color="#0F161D"/>
+    </linearGradient>
+
+    <linearGradient id="ribbonTrail" gradientUnits="userSpaceOnUse" x1="140" y1="0" x2="720" y2="0">
+      <stop offset="0" stop-color="#4CAACA" stop-opacity="0"/>
+      <stop offset="0.45" stop-color="#398FAC" stop-opacity="0.16"/>
+      <stop offset="0.82" stop-color="#69B9D3" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#F3F8FB" stop-opacity="0.95"/>
+    </linearGradient>
+
+    <linearGradient id="atBar" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#DC9E4C" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#DC9E4C"/>
+    </linearGradient>
+
+    <linearGradient id="meterFill" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#2E677A"/>
+      <stop offset="0.62" stop-color="#4CAACA"/>
+      <stop offset="0.9" stop-color="#90CBDF"/>
+      <stop offset="1" stop-color="#DC9E4C"/>
+    </linearGradient>
+
+    <linearGradient id="curveFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4CAACA" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#4CAACA" stop-opacity="0"/>
+    </linearGradient>
+
+    <linearGradient id="keyWhite" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F4EFE3"/>
+      <stop offset="0.82" stop-color="#E6E0D1"/>
+      <stop offset="1" stop-color="#D8D2C2"/>
+    </linearGradient>
+
+    <linearGradient id="keyBlack" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#28323D"/>
+      <stop offset="1" stop-color="#0E141A"/>
+    </linearGradient>
+
+    <filter id="glow6" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <filter id="glow12" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+    <filter id="glow2" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="2"/>
+    </filter>
+
+    <clipPath id="centerClip">
+      <rect x="336" y="72" width="484" height="476"/>
+    </clipPath>
+    <clipPath id="kbClip">
+      <rect x="148" y="612" width="952" height="88"/>
+    </clipPath>
+
+    <!-- shared knob arcs: 270 degrees, centred on the origin -->
+    <path id="k17" d="M -12.021 12.021 A 17 17 0 1 1 12.021 12.021"/>
+    <path id="k20" d="M -14.142 14.142 A 20 20 0 1 1 14.142 14.142"/>
+    <path id="k34" d="M -24.042 24.042 A 34 34 0 1 1 24.042 24.042"/>
+  </defs>
+
+  <!-- ============================ BASE ============================ -->
+  <rect x="0" y="0" width="1100" height="700" fill="#10161C"/>
+
+  <!-- ============================ HEADER ========================== -->
+  <g id="header">
+    <rect x="0" y="0" width="1100" height="72" fill="url(#headerGrad)"/>
+    <line x1="0" y1="72.5" x2="1100" y2="72.5" stroke="#2D3D49" stroke-opacity="0.9"/>
+
+    <!-- original mark: arch + night star -->
+    <g transform="translate(20,18)">
+      <circle cx="13" cy="5.5" r="1.8" fill="#DC9E4C"/>
+      <path d="M0 26 Q13 0 26 26" fill="none" stroke="#4CAACA" stroke-width="1.6" stroke-linecap="round"/>
+      <path d="M4 26 Q13 7 22 26" fill="none" stroke="#90CBDF" stroke-width="1" stroke-opacity="0.5"/>
+      <line x1="-2" y1="28" x2="28" y2="28" stroke="#46627C" stroke-width="1" stroke-linecap="round"/>
+    </g>
+
+    <text x="54" y="34" font-size="8" font-weight="600" letter-spacing="4" fill="#7A9AB8">KLYNTONE</text>
+    <text x="54" y="57" font-family="Cinzel, serif" font-size="20" letter-spacing="3.6" fill="#EEF2F6">NOCTYRA</text>
+
+    <!-- preset browser -->
+    <g>
+      <rect x="296" y="14" width="394" height="44" rx="5" fill="#10161C" fill-opacity="0.7" stroke="#374D62" stroke-opacity="0.9"/>
+      <path d="M316 30 L310 36 L316 42" fill="none" stroke="#7A9AB8" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M666 30 L672 36 L666 42" fill="none" stroke="#7A9AB8" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="330" y="29" font-size="7" font-weight="600" letter-spacing="2.2" fill="#7A9AB8">PRESET 03 / 32</text>
+      <text x="330" y="49" font-size="14" font-weight="500" fill="#EEF2F6">Blade Pad</text>
+      <rect x="586" y="27" width="58" height="19" rx="9.5" fill="#254956" stroke="#2E677A"/>
+      <text x="615" y="39.5" font-size="7" font-weight="600" letter-spacing="1.6" fill="#90CBDF" text-anchor="middle">PAD</text>
+    </g>
+
+    <line x1="704" y1="20" x2="704" y2="52" stroke="#374D62" stroke-opacity="0.55"/>
+
+    <!-- voices -->
+    <text x="718" y="29" font-size="7" font-weight="600" letter-spacing="1.8" fill="#7A9AB8">VOICES</text>
+    <g>
+      <circle cx="722" cy="46" r="3.2" fill="#4CAACA"/>
+      <circle cx="736" cy="46" r="3.2" fill="#4CAACA"/>
+      <circle cx="750" cy="46" r="3.2" fill="#DC9E4C"/>
+      <circle cx="764" cy="46" r="3.2" fill="#374D62"/>
+      <circle cx="778" cy="46" r="3.2" fill="#4CAACA"/>
+      <circle cx="792" cy="46" r="3.2" fill="#374D62"/>
+      <circle cx="806" cy="46" r="3.2" fill="#4CAACA"/>
+      <circle cx="820" cy="46" r="3.2" fill="#374D62"/>
+    </g>
+    <circle cx="750" cy="46" r="6" fill="#DC9E4C" fill-opacity="0.18"/>
+
+    <line x1="838" y1="20" x2="838" y2="52" stroke="#374D62" stroke-opacity="0.55"/>
+
+    <!-- cpu -->
+    <text x="852" y="29" font-size="7" font-weight="600" letter-spacing="1.8" fill="#7A9AB8">CPU</text>
+    <text x="852" y="50" font-family="'JetBrains Mono', monospace" font-size="12" fill="#EEF2F6">9%</text>
+    <g fill="#4CAACA">
+      <rect x="876" y="46" width="3" height="4" rx="1"/>
+      <rect x="881" y="44" width="3" height="6" rx="1"/>
+    </g>
+    <g fill="#374D62">
+      <rect x="886" y="42" width="3" height="8" rx="1"/>
+      <rect x="891" y="40" width="3" height="10" rx="1"/>
+    </g>
+
+    <!-- aftertouch / MPE -->
+    <rect x="904" y="25" width="82" height="22" rx="11" fill="#1B3037" stroke="#2E677A"/>
+    <circle cx="916" cy="36" r="2.6" fill="#DC9E4C"/>
+    <text x="925" y="39" font-size="7" font-weight="600" letter-spacing="1.4" fill="#BADDE8">AT · MPE</text>
+
+    <!-- layer I / II -->
+    <text x="1042" y="24" font-size="6.5" font-weight="600" letter-spacing="1.5" fill="#7A9AB8" text-anchor="middle">LAYER</text>
+    <g>
+      <rect x="1002" y="30" width="80" height="24" rx="4" fill="#0F161C" stroke="#374D62" stroke-opacity="0.8"/>
+      <rect x="1004" y="32" width="38" height="20" rx="3" fill="#1B3037" stroke="#4CAACA"/>
+      <text x="1023" y="46" font-family="'JetBrains Mono', monospace" font-size="10" fill="#90CBDF" text-anchor="middle">I</text>
+      <text x="1061" y="46" font-family="'JetBrains Mono', monospace" font-size="10" fill="#7A9AB8" text-anchor="middle">II</text>
+    </g>
+  </g>
+
+  <!-- ============================ LEFT PANEL ====================== -->
+  <g id="left-panel">
+    <rect x="0" y="72" width="336" height="476" fill="#161F27"/>
+    <line x1="336.5" y1="72" x2="336.5" y2="548" stroke="#374D62" stroke-opacity="0.45"/>
+
+    <!-- ========================= VCO A ========================== -->
+    <g id="vco-a">
+      <rect x="16" y="84" width="304" height="160" rx="6" fill="#1D2934"/>
+      <rect x="16" y="84" width="304" height="160" rx="6" fill="url(#sheen)"/>
+      <rect x="16.5" y="84.5" width="303" height="159" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.55"/>
+
+      <text x="32" y="106" font-size="10" font-weight="600" letter-spacing="1.8" fill="#F0EBE1">VCO A</text>
+      <circle cx="284" cy="102" r="2.4" fill="#4CAACA"/>
+      <text x="292" y="105" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8">ON</text>
+
+      <!-- mini scope -->
+      <rect x="204" y="90" width="70" height="22" rx="3" fill="url(#scopeGrad)" stroke="#374D62" stroke-opacity="0.5"/>
+      <path d="M210 107 L219.33 95 L219.33 107 L228.67 95 L228.67 107 L238 95 L238 107 L247.33 95 L247.33 107 L256.67 95 L256.67 107 L266 95"
+            fill="none" stroke="#90CBDF" stroke-width="1.2" stroke-linejoin="round" stroke-opacity="0.9"/>
+      <path d="M210 107 L219.33 95 L219.33 107 L228.67 95 L228.67 107 L238 95 L238 107 L247.33 95 L247.33 107 L256.67 95 L256.67 107 L266 95"
+            fill="none" stroke="#4CAACA" stroke-width="2.4" stroke-opacity="0.25" filter="url(#glow2)"/>
+
+      <!-- waveforms -->
+      <g>
+        <rect x="32" y="124" width="62" height="24" rx="3" fill="#1B3037" stroke="#4CAACA"/>
+        <path d="M44 142 L48.5 133 L48.5 142 L53 133 L53 142 L57.5 133 L57.5 142 L62 133" fill="none" stroke="#90CBDF" stroke-width="1.2" stroke-linejoin="round"/>
+        <text x="67" y="140" font-size="7" font-weight="600" letter-spacing="0.8" fill="#BADDE8">SAW</text>
+      </g>
+      <g>
+        <rect x="102" y="124" width="62" height="24" rx="3" fill="#253341" stroke="#374D62"/>
+        <path d="M114 142 L114 133 L118.5 133 L118.5 142 L123 142 L123 133 L127.5 133 L127.5 142 L132 142" fill="none" stroke="#7A9AB8" stroke-width="1.2" stroke-linejoin="round"/>
+        <text x="137" y="140" font-size="7" font-weight="600" letter-spacing="0.8" fill="#D1DCE6">SQR</text>
+      </g>
+      <g>
+        <rect x="172" y="124" width="62" height="24" rx="3" fill="#253341" stroke="#374D62"/>
+        <path d="M184 142 L184 133 L186 133 L186 142 L190 142 L190 133 L192 133 L192 142 L196 142 L196 133 L198 133 L198 142 L202 142" fill="none" stroke="#7A9AB8" stroke-width="1.2" stroke-linejoin="round"/>
+        <text x="207" y="140" font-size="7" font-weight="600" letter-spacing="0.8" fill="#D1DCE6">PLS</text>
+      </g>
+      <g>
+        <rect x="242" y="124" width="62" height="24" rx="3" fill="#253341" stroke="#374D62"/>
+        <path d="M254 142 L258.5 133 L263 142 L267.5 133 L272 142" fill="none" stroke="#7A9AB8" stroke-width="1.2" stroke-linejoin="round"/>
+        <text x="277" y="140" font-size="7" font-weight="600" letter-spacing="0.8" fill="#D1DCE6">TRI</text>
+      </g>
+
+      <text x="88" y="170" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">TUNE</text>
+      <text x="168" y="170" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">FINE</text>
+      <text x="248" y="170" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">PWM</text>
+
+      <g transform="translate(88,198)">
+        <circle r="16" fill="#0B1116" stroke="#253341"/>
+        <use href="#k20" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k20" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="49.5 98.96"/>
+        <line x1="0" y1="-10" x2="0" y2="-18" stroke="#EEF2F6" stroke-width="2" stroke-linecap="round" transform="rotate(0)"/>
+        <line x1="0" y1="-20.5" x2="0" y2="-22.5" stroke="#7A9AB8" stroke-width="1" stroke-linecap="round"/>
+      </g>
+      <text x="88" y="234" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">0 st</text>
+
+      <g transform="translate(168,198)">
+        <circle r="16" fill="#0B1116" stroke="#253341"/>
+        <use href="#k20" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k20" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="53.5 98.96"/>
+        <line x1="0" y1="-10" x2="0" y2="-18" stroke="#EEF2F6" stroke-width="2" stroke-linecap="round" transform="rotate(10.8)"/>
+        <line x1="0" y1="-20.5" x2="0" y2="-22.5" stroke="#7A9AB8" stroke-width="1" stroke-linecap="round"/>
+      </g>
+      <text x="168" y="234" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">+4 ct</text>
+
+      <g transform="translate(248,198)">
+        <circle r="16" fill="#0B1116" stroke="#253341"/>
+        <use href="#k20" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k20" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="41.6 98.96"/>
+        <line x1="0" y1="-10" x2="0" y2="-18" stroke="#EEF2F6" stroke-width="2" stroke-linecap="round" transform="rotate(-21.6)"/>
+        <line x1="0" y1="-20.5" x2="0" y2="-22.5" stroke="#7A9AB8" stroke-width="1" stroke-linecap="round"/>
+      </g>
+      <text x="248" y="234" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">42 %</text>
+    </g>
+
+    <!-- ========================= VCO B ========================== -->
+    <g id="vco-b">
+      <rect x="16" y="252" width="304" height="160" rx="6" fill="#1D2934"/>
+      <rect x="16" y="252" width="304" height="160" rx="6" fill="url(#sheen)"/>
+      <rect x="16.5" y="252.5" width="303" height="159" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.55"/>
+
+      <text x="32" y="274" font-size="10" font-weight="600" letter-spacing="1.8" fill="#F0EBE1">VCO B</text>
+      <circle cx="284" cy="270" r="2.4" fill="#4CAACA"/>
+      <text x="292" y="273" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8">ON</text>
+
+      <rect x="204" y="258" width="70" height="22" rx="3" fill="url(#scopeGrad)" stroke="#374D62" stroke-opacity="0.5"/>
+      <path d="M210 275 L210 263 L216 263 L216 275 L224 275 L224 263 L230 263 L230 275 L238 275 L238 263 L244 263 L244 275 L252 275 L252 263 L258 263 L258 275 L266 275"
+            fill="none" stroke="#90CBDF" stroke-width="1.2" stroke-linejoin="round" stroke-opacity="0.9"/>
+
+      <g>
+        <rect x="32" y="292" width="62" height="24" rx="3" fill="#253341" stroke="#374D62"/>
+        <path d="M44 310 L48.5 301 L48.5 310 L53 301 L53 310 L57.5 301 L57.5 310 L62 301" fill="none" stroke="#7A9AB8" stroke-width="1.2" stroke-linejoin="round"/>
+        <text x="67" y="308" font-size="7" font-weight="600" letter-spacing="0.8" fill="#D1DCE6">SAW</text>
+      </g>
+      <g>
+        <rect x="102" y="292" width="62" height="24" rx="3" fill="#253341" stroke="#374D62"/>
+        <path d="M114 310 L114 301 L118.5 301 L118.5 310 L123 310 L123 301 L127.5 301 L127.5 310 L132 310" fill="none" stroke="#7A9AB8" stroke-width="1.2" stroke-linejoin="round"/>
+        <text x="137" y="308" font-size="7" font-weight="600" letter-spacing="0.8" fill="#D1DCE6">SQR</text>
+      </g>
+      <g>
+        <rect x="172" y="292" width="62" height="24" rx="3" fill="#1B3037" stroke="#4CAACA"/>
+        <path d="M184 310 L184 301 L186 301 L186 310 L190 310 L190 301 L192 301 L192 310 L196 310 L196 301 L198 301 L198 310 L202 310" fill="none" stroke="#90CBDF" stroke-width="1.2" stroke-linejoin="round"/>
+        <text x="207" y="308" font-size="7" font-weight="600" letter-spacing="0.8" fill="#BADDE8">PLS</text>
+      </g>
+      <g>
+        <rect x="242" y="292" width="62" height="24" rx="3" fill="#253341" stroke="#374D62"/>
+        <path d="M254 310 L258.5 301 L263 310 L267.5 301 L272 310" fill="none" stroke="#7A9AB8" stroke-width="1.2" stroke-linejoin="round"/>
+        <text x="277" y="308" font-size="7" font-weight="600" letter-spacing="0.8" fill="#D1DCE6">TRI</text>
+      </g>
+
+      <text x="88" y="338" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">TUNE</text>
+      <text x="168" y="338" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">FINE</text>
+      <text x="248" y="338" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">PWM</text>
+
+      <g transform="translate(88,366)">
+        <circle r="16" fill="#0B1116" stroke="#253341"/>
+        <use href="#k20" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k20" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="20.6 98.96"/>
+        <line x1="0" y1="-10" x2="0" y2="-18" stroke="#EEF2F6" stroke-width="2" stroke-linecap="round" transform="rotate(-78.8)"/>
+        <line x1="0" y1="-20.5" x2="0" y2="-22.5" stroke="#7A9AB8" stroke-width="1" stroke-linecap="round"/>
+      </g>
+      <text x="88" y="402" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">-7 st</text>
+
+      <g transform="translate(168,366)">
+        <circle r="16" fill="#0B1116" stroke="#253341"/>
+        <use href="#k20" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k20" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="43.5 98.96"/>
+        <line x1="0" y1="-10" x2="0" y2="-18" stroke="#EEF2F6" stroke-width="2" stroke-linecap="round" transform="rotate(-16.2)"/>
+        <line x1="0" y1="-20.5" x2="0" y2="-22.5" stroke="#7A9AB8" stroke-width="1" stroke-linecap="round"/>
+      </g>
+      <text x="168" y="402" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">-6 ct</text>
+
+      <g transform="translate(248,366)">
+        <circle r="16" fill="#0B1116" stroke="#253341"/>
+        <use href="#k20" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k20" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="57.4 98.96"/>
+        <line x1="0" y1="-10" x2="0" y2="-18" stroke="#EEF2F6" stroke-width="2" stroke-linecap="round" transform="rotate(21.6)"/>
+        <line x1="0" y1="-20.5" x2="0" y2="-22.5" stroke="#7A9AB8" stroke-width="1" stroke-linecap="round"/>
+      </g>
+      <text x="248" y="402" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">58 %</text>
+    </g>
+
+    <!-- ========================= MIXER ========================== -->
+    <g id="mixer">
+      <rect x="16" y="420" width="304" height="120" rx="6" fill="#1D2934"/>
+      <rect x="16" y="420" width="304" height="120" rx="6" fill="url(#sheen)"/>
+      <rect x="16.5" y="420.5" width="303" height="119" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.55"/>
+
+      <text x="32" y="441" font-size="9.5" font-weight="600" letter-spacing="1.6" fill="#F0EBE1">MIXER</text>
+      <text x="304" y="441" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="end">RING A×B</text>
+
+      <!-- rows -->
+      <g font-size="7.5" font-weight="600" letter-spacing="0.9" fill="#7A9AB8">
+        <text x="32" y="461">VCO A</text>
+        <text x="32" y="479">VCO B</text>
+        <text x="32" y="497">SUB -1</text>
+        <text x="32" y="515">NOISE</text>
+      </g>
+      <g font-size="7.5" font-weight="600" letter-spacing="0.9" fill="#46627C">
+        <text x="32" y="533">RING</text>
+      </g>
+
+      <g>
+        <rect x="92" y="456" width="146" height="4" rx="2" fill="#253341"/>
+        <rect x="92" y="456" width="134" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="226" cy="458" r="4.5" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="92" y="474" width="146" height="4" rx="2" fill="#253341"/>
+        <rect x="92" y="474" width="114" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="206" cy="476" r="4.5" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="92" y="492" width="146" height="4" rx="2" fill="#253341"/>
+        <rect x="92" y="492" width="50" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="142" cy="494" r="4.5" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="92" y="510" width="146" height="4" rx="2" fill="#253341"/>
+        <rect x="92" y="510" width="18" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="110" cy="512" r="4.5" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="92" y="528" width="146" height="4" rx="2" fill="#253341"/>
+        <circle cx="92" cy="530" r="4.5" fill="#7A9AB8" stroke="#10161C" stroke-width="1"/>
+      </g>
+
+      <g font-family="'JetBrains Mono', monospace" font-size="8" text-anchor="end">
+        <text x="304" y="461" fill="#D1DCE6">92</text>
+        <text x="304" y="479" fill="#D1DCE6">78</text>
+        <text x="304" y="497" fill="#D1DCE6">34</text>
+        <text x="304" y="515" fill="#D1DCE6">12</text>
+        <text x="304" y="533" fill="#46627C">0</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- ============================ CENTER SCENE ==================== -->
+  <g id="center">
+    <rect x="336" y="72" width="484" height="476" fill="url(#centerBg)"/>
+
+    <g clip-path="url(#centerClip)">
+      <!-- night horizon -->
+      <ellipse cx="578" cy="306" rx="262" ry="46" fill="url(#horizonGlow)" filter="url(#glow12)"/>
+      <ellipse cx="712" cy="308" rx="120" ry="26" fill="#DC9E4C" fill-opacity="0.14" filter="url(#glow12)"/>
+      <rect x="336" y="272" width="484" height="32" fill="#4CAACA" fill-opacity="0.05"/>
+
+      <!-- abstract skyline -->
+      <g fill="#05090C" stroke="#90CBDF" stroke-opacity="0.22" stroke-width="0.6">
+        <rect x="338" y="282" width="18" height="22"/>
+        <rect x="358" y="292" width="12" height="12"/>
+        <rect x="372" y="274" width="26" height="30"/>
+        <rect x="400" y="286" width="14" height="18"/>
+        <rect x="416" y="264" width="30" height="40"/>
+        <rect x="448" y="290" width="10" height="14"/>
+        <rect x="460" y="278" width="22" height="26"/>
+        <rect x="484" y="284" width="16" height="20"/>
+        <rect x="502" y="270" width="34" height="34"/>
+        <rect x="538" y="288" width="12" height="16"/>
+        <rect x="552" y="278" width="24" height="26"/>
+        <rect x="578" y="260" width="20" height="44"/>
+        <rect x="600" y="284" width="14" height="20"/>
+        <rect x="616" y="274" width="30" height="30"/>
+        <rect x="648" y="292" width="10" height="12"/>
+        <rect x="660" y="268" width="26" height="36"/>
+        <rect x="688" y="286" width="16" height="18"/>
+        <rect x="706" y="276" width="30" height="28"/>
+        <rect x="738" y="288" width="12" height="16"/>
+        <rect x="752" y="280" width="22" height="24"/>
+        <rect x="776" y="272" width="18" height="32"/>
+        <rect x="796" y="284" width="24" height="20"/>
+      </g>
+
+      <!-- aircraft warning lights -->
+      <g fill="#DC9E4C">
+        <circle cx="431" cy="262" r="1.4"/>
+        <circle cx="588" cy="258" r="1.4"/>
+        <circle cx="673" cy="266" r="1.4"/>
+        <circle cx="785" cy="270" r="1.4"/>
+      </g>
+      <g stroke="#DC9E4C" stroke-opacity="0.5" stroke-width="0.8">
+        <line x1="431" y1="262" x2="431" y2="252"/>
+        <line x1="588" y1="258" x2="588" y2="248"/>
+        <line x1="673" y1="266" x2="673" y2="256"/>
+        <line x1="785" y1="270" x2="785" y2="260"/>
+      </g>
+
+      <!-- lit windows -->
+      <g fill="#DC9E4C" opacity="0.7">
+        <rect x="378" y="280" width="2" height="2"/>
+        <rect x="384" y="288" width="2" height="2"/>
+        <rect x="422" y="272" width="2" height="2"/>
+        <rect x="428" y="282" width="2" height="2"/>
+        <rect x="508" y="278" width="2" height="2"/>
+        <rect x="514" y="290" width="2" height="2"/>
+        <rect x="666" y="276" width="2" height="2"/>
+        <rect x="672" y="288" width="2" height="2"/>
+        <rect x="712" y="284" width="2" height="2"/>
+        <rect x="782" y="280" width="2" height="2"/>
+      </g>
+      <g fill="#90CBDF" opacity="0.55">
+        <rect x="366" y="296" width="2" height="2"/>
+        <rect x="440" y="280" width="2" height="2"/>
+        <rect x="470" y="286" width="2" height="2"/>
+        <rect x="584" y="268" width="2" height="2"/>
+        <rect x="592" y="280" width="2" height="2"/>
+        <rect x="626" y="282" width="2" height="2"/>
+        <rect x="766" y="288" width="2" height="2"/>
+        <rect x="806" y="290" width="2" height="2"/>
+      </g>
+
+      <!-- neon horizon line -->
+      <line x1="336" y1="304" x2="820" y2="304" stroke="#4CAACA" stroke-opacity="0.55" stroke-width="5" filter="url(#glow6)"/>
+      <line x1="336" y1="304" x2="820" y2="304" stroke="#90CBDF" stroke-opacity="0.85" stroke-width="1"/>
+      <rect x="336" y="306" width="484" height="10" fill="#4CAACA" fill-opacity="0.10" filter="url(#glow6)"/>
+
+      <!-- rain -->
+      <g stroke="#90CBDF" stroke-linecap="round">
+        <line x1="350" y1="262" x2="346" y2="276" stroke-opacity="0.10"/>
+        <line x1="372" y1="252" x2="368" y2="268" stroke-opacity="0.07"/>
+        <line x1="394" y1="268" x2="390" y2="282" stroke-opacity="0.12"/>
+        <line x1="412" y1="256" x2="408" y2="270" stroke-opacity="0.06"/>
+        <line x1="436" y1="264" x2="432" y2="280" stroke-opacity="0.10"/>
+        <line x1="458" y1="250" x2="454" y2="266" stroke-opacity="0.05"/>
+        <line x1="478" y1="270" x2="474" y2="284" stroke-opacity="0.12"/>
+        <line x1="500" y1="258" x2="496" y2="274" stroke-opacity="0.07"/>
+        <line x1="524" y1="266" x2="520" y2="280" stroke-opacity="0.09"/>
+        <line x1="546" y1="252" x2="542" y2="270" stroke-opacity="0.06"/>
+        <line x1="566" y1="272" x2="562" y2="286" stroke-opacity="0.11"/>
+        <line x1="590" y1="256" x2="586" y2="272" stroke-opacity="0.08"/>
+        <line x1="612" y1="266" x2="608" y2="282" stroke-opacity="0.10"/>
+        <line x1="634" y1="250" x2="630" y2="266" stroke-opacity="0.05"/>
+        <line x1="656" y1="270" x2="652" y2="286" stroke-opacity="0.12"/>
+        <line x1="678" y1="258" x2="674" y2="274" stroke-opacity="0.07"/>
+        <line x1="700" y1="264" x2="696" y2="280" stroke-opacity="0.09"/>
+        <line x1="722" y1="252" x2="718" y2="268" stroke-opacity="0.06"/>
+        <line x1="744" y1="270" x2="740" y2="284" stroke-opacity="0.11"/>
+        <line x1="766" y1="256" x2="762" y2="272" stroke-opacity="0.08"/>
+        <line x1="788" y1="266" x2="784" y2="282" stroke-opacity="0.10"/>
+        <line x1="808" y1="254" x2="804" y2="268" stroke-opacity="0.06"/>
+      </g>
+
+      <!-- top vignette -->
+      <rect x="336" y="72" width="484" height="90" fill="#000000" opacity="0.28"/>
+    </g>
+
+    <!-- ========================= HPF ============================ -->
+    <g id="hpf">
+      <rect x="344" y="80" width="224" height="178" rx="6" fill="#1D2934" fill-opacity="0.93"/>
+      <rect x="344" y="80" width="224" height="178" rx="6" fill="url(#sheen)"/>
+      <rect x="344.5" y="80.5" width="223" height="177" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.6"/>
+
+      <text x="360" y="102" font-size="9.5" font-weight="600" letter-spacing="1.6" fill="#F0EBE1">HPF</text>
+      <text x="552" y="102" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="end">12 dB / OCT</text>
+
+      <rect x="360" y="110" width="192" height="66" rx="3" fill="#0B1116" stroke="#374D62" stroke-opacity="0.4"/>
+      <g stroke="#2E4052" stroke-opacity="0.5" stroke-width="0.6">
+        <line x1="360" y1="132" x2="552" y2="132"/>
+        <line x1="360" y1="154" x2="552" y2="154"/>
+        <line x1="408" y1="110" x2="408" y2="176"/>
+        <line x1="456" y1="110" x2="456" y2="176"/>
+        <line x1="504" y1="110" x2="504" y2="176"/>
+      </g>
+      <path d="M360 174 C404 174 428 174 442 160 C450 152 452 134 464 126 C476 119 496 118 552 118 L552 176 L360 176 Z" fill="url(#curveFill)"/>
+      <path d="M360 174 C404 174 428 174 442 160 C450 152 452 134 464 126 C476 119 496 118 552 118" fill="none" stroke="#4CAACA" stroke-width="2.6" stroke-opacity="0.35" filter="url(#glow2)"/>
+      <path d="M360 174 C404 174 428 174 442 160 C450 152 452 134 464 126 C476 119 496 118 552 118" fill="none" stroke="#90CBDF" stroke-width="1.4"/>
+
+      <text x="412" y="192" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">CUTOFF</text>
+      <text x="500" y="192" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">RES</text>
+
+      <g transform="translate(412,216)">
+        <circle r="13" fill="#0B1116" stroke="#253341"/>
+        <use href="#k17" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k17" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="24 80.11"/>
+        <line x1="0" y1="-8.5" x2="0" y2="-15.5" stroke="#EEF2F6" stroke-width="1.8" stroke-linecap="round" transform="rotate(-54)"/>
+      </g>
+      <text x="412" y="248" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">48 Hz</text>
+
+      <g transform="translate(500,216)">
+        <circle r="13" fill="#0B1116" stroke="#253341"/>
+        <use href="#k17" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k17" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="9.6 80.11"/>
+        <line x1="0" y1="-8.5" x2="0" y2="-15.5" stroke="#EEF2F6" stroke-width="1.8" stroke-linecap="round" transform="rotate(-102.6)"/>
+      </g>
+      <text x="500" y="248" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">12 %</text>
+    </g>
+
+    <!-- ========================= LPF ============================ -->
+    <g id="lpf">
+      <rect x="588" y="80" width="224" height="178" rx="6" fill="#1D2934" fill-opacity="0.93"/>
+      <rect x="588" y="80" width="224" height="178" rx="6" fill="url(#sheen)"/>
+      <rect x="588.5" y="80.5" width="223" height="177" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.6"/>
+
+      <text x="604" y="102" font-size="9.5" font-weight="600" letter-spacing="1.6" fill="#F0EBE1">LPF</text>
+      <text x="796" y="102" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="end">12 dB / OCT</text>
+
+      <rect x="604" y="110" width="192" height="66" rx="3" fill="#0B1116" stroke="#374D62" stroke-opacity="0.4"/>
+      <g stroke="#2E4052" stroke-opacity="0.5" stroke-width="0.6">
+        <line x1="604" y1="132" x2="796" y2="132"/>
+        <line x1="604" y1="154" x2="796" y2="154"/>
+        <line x1="652" y1="110" x2="652" y2="176"/>
+        <line x1="700" y1="110" x2="700" y2="176"/>
+        <line x1="748" y1="110" x2="748" y2="176"/>
+      </g>
+      <path d="M604 118 L662 118 C678 118 682 106 692 106 C702 106 708 120 716 138 C724 156 738 173 762 175 L796 175 L796 176 L604 176 Z" fill="url(#curveFill)"/>
+      <path d="M604 118 L662 118 C678 118 682 106 692 106 C702 106 708 120 716 138 C724 156 738 173 762 175 L796 175" fill="none" stroke="#4CAACA" stroke-width="2.6" stroke-opacity="0.35" filter="url(#glow2)"/>
+      <path d="M604 118 L662 118 C678 118 682 106 692 106 C702 106 708 120 716 138 C724 156 738 173 762 175 L796 175" fill="none" stroke="#90CBDF" stroke-width="1.4"/>
+
+      <text x="656" y="192" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">CUTOFF</text>
+      <text x="744" y="192" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">RES</text>
+
+      <g transform="translate(656,216)">
+        <circle r="13" fill="#0B1116" stroke="#253341"/>
+        <use href="#k17" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k17" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="54.5 80.11"/>
+        <line x1="0" y1="-8.5" x2="0" y2="-15.5" stroke="#EEF2F6" stroke-width="1.8" stroke-linecap="round" transform="rotate(48.6)"/>
+      </g>
+      <text x="656" y="248" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">2.4 kHz</text>
+
+      <g transform="translate(744,216)">
+        <circle r="13" fill="#0B1116" stroke="#253341"/>
+        <use href="#k17" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k17" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="30.4 80.11"/>
+        <line x1="0" y1="-8.5" x2="0" y2="-15.5" stroke="#EEF2F6" stroke-width="1.8" stroke-linecap="round" transform="rotate(-32.4)"/>
+      </g>
+      <text x="744" y="248" font-family="'JetBrains Mono', monospace" font-size="9" fill="#D1DCE6" text-anchor="middle">38 %</text>
+    </g>
+
+    <!-- ===================== FILTER ENVELOPE ==================== -->
+    <g id="filter-env">
+      <rect x="344" y="312" width="224" height="228" rx="6" fill="#1D2934" fill-opacity="0.93"/>
+      <rect x="344" y="312" width="224" height="228" rx="6" fill="url(#sheen)"/>
+      <rect x="344.5" y="312.5" width="223" height="227" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.6"/>
+
+      <text x="360" y="332" font-size="9.5" font-weight="600" letter-spacing="1.6" fill="#F0EBE1">FILTER ENV</text>
+      <text x="552" y="332" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="end">IL / AL</text>
+
+      <rect x="360" y="340" width="192" height="80" rx="3" fill="#0B1116" stroke="#374D62" stroke-opacity="0.4"/>
+      <g stroke="#2E4052" stroke-opacity="0.45" stroke-width="0.6">
+        <line x1="360" y1="364" x2="552" y2="364"/>
+        <line x1="360" y1="388" x2="552" y2="388"/>
+        <line x1="408" y1="340" x2="408" y2="420"/>
+        <line x1="456" y1="340" x2="456" y2="420"/>
+        <line x1="504" y1="340" x2="504" y2="420"/>
+      </g>
+      <path d="M360 404 L378 352 L414 372 L488 372 L528 410 L552 410 L552 420 L360 420 Z" fill="url(#curveFill)"/>
+      <path d="M360 404 L378 352 L414 372 L488 372 L528 410 L552 410" fill="none" stroke="#90CBDF" stroke-width="1.4" stroke-linejoin="round"/>
+      <g fill="#4CAACA">
+        <circle cx="360" cy="404" r="2.2"/>
+        <circle cx="378" cy="352" r="2.2"/>
+        <circle cx="414" cy="372" r="2.2"/>
+        <circle cx="488" cy="372" r="2.2"/>
+        <circle cx="528" cy="410" r="2.2"/>
+      </g>
+      <path d="M378 352 L378 420" stroke="#2E677A" stroke-opacity="0.5" stroke-dasharray="2 3"/>
+
+      <!-- sliders -->
+      <g font-size="7" font-weight="600" letter-spacing="1.1" fill="#7A9AB8">
+        <text x="360" y="434">IL</text>
+        <text x="360" y="452">AL</text>
+        <text x="360" y="470">A</text>
+        <text x="360" y="488">D</text>
+        <text x="360" y="506">S</text>
+        <text x="360" y="524">R</text>
+      </g>
+
+      <g>
+        <rect x="394" y="429" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="394" y="429" width="19" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="413" cy="431" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="394" y="447" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="394" y="447" width="109" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="503" cy="449" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="394" y="465" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="394" y="465" width="42" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="436" cy="467" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="394" y="483" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="394" y="483" width="60" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="454" cy="485" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="394" y="501" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="394" y="501" width="77" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="471" cy="503" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="394" y="519" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="394" y="519" width="95" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="489" cy="521" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+
+      <g font-family="'JetBrains Mono', monospace" font-size="7.5" fill="#D1DCE6" text-anchor="end">
+        <text x="552" y="434">15%</text>
+        <text x="552" y="452">88%</text>
+        <text x="552" y="470">0.85s</text>
+        <text x="552" y="488">1.2s</text>
+        <text x="552" y="506">62%</text>
+        <text x="552" y="524">2.4s</text>
+      </g>
+    </g>
+
+    <!-- ======================== VCA ENVELOPE ==================== -->
+    <g id="vca-env">
+      <rect x="588" y="312" width="224" height="228" rx="6" fill="#1D2934" fill-opacity="0.93"/>
+      <rect x="588" y="312" width="224" height="228" rx="6" fill="url(#sheen)"/>
+      <rect x="588.5" y="312.5" width="223" height="227" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.6"/>
+
+      <text x="604" y="332" font-size="9.5" font-weight="600" letter-spacing="1.6" fill="#F0EBE1">VCA ENV</text>
+      <text x="796" y="332" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="end">AMP</text>
+
+      <rect x="604" y="340" width="192" height="100" rx="3" fill="#0B1116" stroke="#374D62" stroke-opacity="0.4"/>
+      <g stroke="#2E4052" stroke-opacity="0.45" stroke-width="0.6">
+        <line x1="604" y1="365" x2="796" y2="365"/>
+        <line x1="604" y1="390" x2="796" y2="390"/>
+        <line x1="604" y1="415" x2="796" y2="415"/>
+        <line x1="652" y1="340" x2="652" y2="440"/>
+        <line x1="700" y1="340" x2="700" y2="440"/>
+        <line x1="748" y1="340" x2="748" y2="440"/>
+      </g>
+      <path d="M604 432 L624 352 L672 374 L744 374 L776 434 L796 434 L796 440 L604 440 Z" fill="url(#curveFill)"/>
+      <path d="M604 432 L624 352 L672 374 L744 374 L776 434 L796 434" fill="none" stroke="#90CBDF" stroke-width="1.4" stroke-linejoin="round"/>
+      <g fill="#4CAACA">
+        <circle cx="604" cy="432" r="2.2"/>
+        <circle cx="624" cy="352" r="2.2"/>
+        <circle cx="672" cy="374" r="2.2"/>
+        <circle cx="744" cy="374" r="2.2"/>
+        <circle cx="776" cy="434" r="2.2"/>
+      </g>
+
+      <g font-size="7" font-weight="600" letter-spacing="1.1" fill="#7A9AB8">
+        <text x="604" y="456">A</text>
+        <text x="604" y="474">D</text>
+        <text x="604" y="492">S</text>
+        <text x="604" y="510">R</text>
+        <text x="604" y="528">VEL</text>
+      </g>
+
+      <g>
+        <rect x="638" y="451" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="638" y="451" width="26" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="664" cy="453" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="638" y="469" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="638" y="469" width="44" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="682" cy="471" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="638" y="487" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="638" y="487" width="93" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="731" cy="489" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="638" y="505" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="638" y="505" width="71" height="4" rx="2" fill="#4CAACA"/>
+        <circle cx="709" cy="507" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+      <g>
+        <rect x="638" y="523" width="124" height="4" rx="2" fill="#253341"/>
+        <rect x="638" y="523" width="40" height="4" rx="2" fill="#DC9E4C"/>
+        <circle cx="678" cy="525" r="4.2" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      </g>
+
+      <g font-family="'JetBrains Mono', monospace" font-size="7.5" fill="#D1DCE6" text-anchor="end">
+        <text x="796" y="456">0.12s</text>
+        <text x="796" y="474">0.42s</text>
+        <text x="796" y="492">75%</text>
+        <text x="796" y="510">1.6s</text>
+        <text x="796" y="528" fill="#DC9E4C">35%</text>
+      </g>
+    </g>
+  </g>
+
+  <!-- ============================ RIGHT PANEL ===================== -->
+  <g id="right-panel">
+    <rect x="820" y="72" width="280" height="476" fill="#161F27"/>
+    <line x1="820.5" y1="72" x2="820.5" y2="548" stroke="#374D62" stroke-opacity="0.45"/>
+
+    <!-- modulation -->
+    <g id="mod-fx">
+      <rect x="836" y="80" width="248" height="142" rx="6" fill="#1D2934"/>
+      <rect x="836" y="80" width="248" height="142" rx="6" fill="url(#sheen)"/>
+      <rect x="836.5" y="80.5" width="247" height="141" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.55"/>
+
+      <text x="852" y="100" font-size="9" font-weight="600" letter-spacing="1.6" fill="#F0EBE1">CHORUS / TREMOLO</text>
+
+      <circle cx="852" cy="118" r="2" fill="#4CAACA"/>
+      <text x="860" y="121" font-size="7" font-weight="600" letter-spacing="1.4" fill="#90CBDF">CHORUS</text>
+      <circle cx="970" cy="118" r="2" fill="#4CAACA"/>
+      <text x="978" y="121" font-size="7" font-weight="600" letter-spacing="1.4" fill="#90CBDF">TREMOLO</text>
+
+      <text x="878" y="145" font-size="6" font-weight="600" letter-spacing="1.1" fill="#7A9AB8" text-anchor="middle">RATE</text>
+      <text x="934" y="145" font-size="6" font-weight="600" letter-spacing="1.1" fill="#7A9AB8" text-anchor="middle">DEPTH</text>
+      <text x="996" y="145" font-size="6" font-weight="600" letter-spacing="1.1" fill="#7A9AB8" text-anchor="middle">RATE</text>
+      <text x="1052" y="145" font-size="6" font-weight="600" letter-spacing="1.1" fill="#7A9AB8" text-anchor="middle">DEPTH</text>
+
+      <g transform="translate(878,172)">
+        <circle r="13" fill="#0B1116" stroke="#253341"/>
+        <use href="#k17" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k17" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="28 80.11"/>
+        <line x1="0" y1="-8.5" x2="0" y2="-15.5" stroke="#EEF2F6" stroke-width="1.8" stroke-linecap="round" transform="rotate(-40.5)"/>
+      </g>
+      <text x="878" y="205" font-family="'JetBrains Mono', monospace" font-size="8" fill="#D1DCE6" text-anchor="middle">0.42</text>
+
+      <g transform="translate(934,172)">
+        <circle r="13" fill="#0B1116" stroke="#253341"/>
+        <use href="#k17" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k17" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="54.5 80.11"/>
+        <line x1="0" y1="-8.5" x2="0" y2="-15.5" stroke="#EEF2F6" stroke-width="1.8" stroke-linecap="round" transform="rotate(48.6)"/>
+      </g>
+      <text x="934" y="205" font-family="'JetBrains Mono', monospace" font-size="8" fill="#D1DCE6" text-anchor="middle">68%</text>
+
+      <g transform="translate(996,172)">
+        <circle r="13" fill="#0B1116" stroke="#253341"/>
+        <use href="#k17" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k17" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="49.7 80.11"/>
+        <line x1="0" y1="-8.5" x2="0" y2="-15.5" stroke="#EEF2F6" stroke-width="1.8" stroke-linecap="round" transform="rotate(32.4)"/>
+      </g>
+      <text x="996" y="205" font-family="'JetBrains Mono', monospace" font-size="8" fill="#D1DCE6" text-anchor="middle">5.2</text>
+
+      <g transform="translate(1052,172)">
+        <circle r="13" fill="#0B1116" stroke="#253341"/>
+        <use href="#k17" fill="none" stroke="#2E4052" stroke-width="3" stroke-linecap="round"/>
+        <use href="#k17" fill="none" stroke="#4CAACA" stroke-width="3" stroke-linecap="round" stroke-dasharray="19.2 80.11"/>
+        <line x1="0" y1="-8.5" x2="0" y2="-15.5" stroke="#EEF2F6" stroke-width="1.8" stroke-linecap="round" transform="rotate(-70.2)"/>
+      </g>
+      <text x="1052" y="205" font-family="'JetBrains Mono', monospace" font-size="8" fill="#D1DCE6" text-anchor="middle">24%</text>
+    </g>
+
+    <!-- brilliance -->
+    <g id="brilliance">
+      <rect x="836" y="230" width="248" height="70" rx="6" fill="#1D2934"/>
+      <rect x="836" y="230" width="248" height="70" rx="6" fill="url(#sheen)"/>
+      <rect x="836.5" y="230.5" width="247" height="69" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.55"/>
+
+      <text x="852" y="252" font-size="9" font-weight="600" letter-spacing="1.6" fill="#F0EBE1">BRILLIANCE</text>
+      <text x="1068" y="252" font-family="'JetBrains Mono', monospace" font-size="10" fill="#D1DCE6" text-anchor="end">6.2</text>
+
+      <rect x="852" y="270" width="216" height="4" rx="2" fill="#253341"/>
+      <rect x="852" y="270" width="134" height="4" rx="2" fill="#4CAACA"/>
+      <circle cx="986" cy="272" r="5" fill="#EEF2F6" stroke="#10161C" stroke-width="1"/>
+      <g stroke="#374D62" stroke-width="0.8">
+        <line x1="924" y1="278" x2="924" y2="282"/>
+        <line x1="996" y1="278" x2="996" y2="282"/>
+      </g>
+      <text x="852" y="290" font-size="6" font-weight="600" letter-spacing="1.2" fill="#7A9AB8">DARK</text>
+      <text x="1068" y="290" font-size="6" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="end">BRIGHT</text>
+    </g>
+
+    <!-- master -->
+    <g id="master">
+      <rect x="836" y="308" width="248" height="232" rx="6" fill="#1D2934"/>
+      <rect x="836" y="308" width="248" height="232" rx="6" fill="url(#sheen)"/>
+      <rect x="836.5" y="308.5" width="247" height="231" rx="6" fill="none" stroke="#374D62" stroke-opacity="0.55"/>
+
+      <text x="852" y="328" font-size="9" font-weight="600" letter-spacing="1.6" fill="#F0EBE1">MASTER</text>
+      <text x="1068" y="328" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="end">STEREO OUT</text>
+
+      <text x="900" y="372" font-size="7" font-weight="600" letter-spacing="1.3" fill="#7A9AB8" text-anchor="middle">GAIN</text>
+
+      <g transform="translate(900,412)">
+        <circle r="29" fill="#0B1116" stroke="#253341"/>
+        <use href="#k34" fill="none" stroke="#2E4052" stroke-width="4" stroke-linecap="round"/>
+        <use href="#k34" fill="none" stroke="#4CAACA" stroke-width="4" stroke-linecap="round" stroke-dasharray="115.4 160.22"/>
+        <line x1="0" y1="-17" x2="0" y2="-30" stroke="#EEF2F6" stroke-width="2.6" stroke-linecap="round" transform="rotate(59.4)"/>
+      </g>
+      <text x="900" y="472" font-family="'JetBrains Mono', monospace" font-size="16" fill="#EEF2F6" text-anchor="middle">-4.5</text>
+      <text x="900" y="486" font-family="'JetBrains Mono', monospace" font-size="7.5" fill="#7A9AB8" text-anchor="middle">dB</text>
+
+      <text x="1020" y="500" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="middle">PEAK HOLD</text>
+      <text x="1020" y="512" font-family="'JetBrains Mono', monospace" font-size="7.5" fill="#D1DCE6" text-anchor="middle">-3.1</text>
+
+      <!-- L / R meters -->
+      <text x="1000" y="348" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="middle">L</text>
+      <text x="1024" y="348" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="middle">R</text>
+
+      <rect x="995" y="356" width="10" height="130" rx="3" fill="#10161C" stroke="#374D62" stroke-opacity="0.5"/>
+      <rect x="995" y="380" width="10" height="106" rx="3" fill="url(#meterFill)"/>
+      <rect x="1019" y="356" width="10" height="130" rx="3" fill="#10161C" stroke="#374D62" stroke-opacity="0.5"/>
+      <rect x="1019" y="388" width="10" height="98" rx="3" fill="url(#meterFill)"/>
+
+      <line x1="993" y1="371" x2="1007" y2="371" stroke="#F3F8FB" stroke-width="1"/>
+      <line x1="1017" y1="378" x2="1031" y2="378" stroke="#F3F8FB" stroke-width="1"/>
+
+      <g stroke="#374D62" stroke-opacity="0.7" stroke-width="0.8">
+        <line x1="1034" y1="360" x2="1039" y2="360"/>
+        <line x1="1034" y1="390" x2="1039" y2="390"/>
+        <line x1="1034" y1="420" x2="1039" y2="420"/>
+        <line x1="1034" y1="450" x2="1039" y2="450"/>
+        <line x1="1034" y1="480" x2="1039" y2="480"/>
+      </g>
+      <g font-family="'JetBrains Mono', monospace" font-size="6" fill="#7A9AB8" text-anchor="start">
+        <text x="1043" y="360">0</text>
+        <text x="1043" y="390">-6</text>
+        <text x="1043" y="420">-12</text>
+        <text x="1043" y="450">-30</text>
+        <text x="1043" y="480">-60</text>
+      </g>
+
+      <text x="950" y="522" font-size="6.5" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="middle">POLY 8</text>
+      <text x="950" y="532" font-family="'JetBrains Mono', monospace" font-size="6.5" fill="#7A9AB8" text-anchor="middle">2x OVS</text>
+    </g>
+  </g>
+
+  <!-- ============================ RIBBON ========================= -->
+  <g id="ribbon">
+    <rect x="0" y="548" width="1100" height="36" fill="#161F27"/>
+    <line x1="0" y1="548.5" x2="1100" y2="548.5" stroke="#374D62" stroke-opacity="0.7"/>
+
+    <text x="20" y="566" font-size="8" font-weight="600" letter-spacing="2" fill="#F0EBE1">RIBBON</text>
+    <text x="20" y="577" font-size="6.5" font-weight="600" letter-spacing="1.3" fill="#7A9AB8">PITCH + GLIDE</text>
+
+    <rect x="140" y="561" width="944" height="8" rx="4" fill="#0B1116" stroke="#374D62" stroke-opacity="0.6"/>
+
+    <g stroke="#374D62" stroke-opacity="0.45" stroke-width="0.8">
+      <line x1="208" y1="557" x2="208" y2="573"/>
+      <line x1="276" y1="557" x2="276" y2="573"/>
+      <line x1="344" y1="557" x2="344" y2="573"/>
+      <line x1="412" y1="557" x2="412" y2="573"/>
+      <line x1="480" y1="557" x2="480" y2="573"/>
+      <line x1="548" y1="557" x2="548" y2="573"/>
+      <line x1="616" y1="557" x2="616" y2="573"/>
+      <line x1="684" y1="557" x2="684" y2="573"/>
+      <line x1="752" y1="557" x2="752" y2="573"/>
+      <line x1="820" y1="557" x2="820" y2="573"/>
+      <line x1="888" y1="557" x2="888" y2="573"/>
+      <line x1="956" y1="557" x2="956" y2="573"/>
+      <line x1="1024" y1="557" x2="1024" y2="573"/>
+    </g>
+
+    <rect x="140" y="562" width="580" height="6" fill="url(#ribbonTrail)"/>
+    <rect x="140" y="562" width="580" height="6" fill="#4CAACA" opacity="0.10" filter="url(#glow6)"/>
+
+    <rect x="714" y="551" width="12" height="28" rx="3" fill="#F3F8FB"/>
+    <rect x="712" y="549" width="16" height="32" rx="4" fill="#4CAACA" opacity="0.22" filter="url(#glow6)"/>
+    <line x1="720" y1="556" x2="720" y2="574" stroke="#7A9AB8" stroke-width="1"/>
+
+    <text x="738" y="557" font-family="'JetBrains Mono', monospace" font-size="7" fill="#90CBDF">+2.0 st</text>
+  </g>
+
+  <!-- ============================ AFTERTOUCH STRIP ================ -->
+  <g id="aftertouch">
+    <rect x="0" y="584" width="1100" height="26" fill="#10161C"/>
+    <line x1="0" y1="584.5" x2="1100" y2="584.5" stroke="#2E4052" stroke-opacity="0.7"/>
+
+    <text x="20" y="601" font-size="7" font-weight="600" letter-spacing="1.6" fill="#F0EBE1">AFTERTOUCH / VOZ</text>
+
+    <g>
+      <rect x="156" y="590" width="14" height="14" rx="2" fill="#253341"/>
+      <rect x="156" y="599" width="14" height="5" rx="2" fill="url(#atBar)"/>
+      <rect x="178" y="590" width="14" height="14" rx="2" fill="#253341"/>
+      <rect x="178" y="595" width="14" height="9" rx="2" fill="url(#atBar)"/>
+      <rect x="200" y="590" width="14" height="14" rx="2" fill="#253341"/>
+      <rect x="200" y="590" width="14" height="14" rx="2" fill="url(#atBar)"/>
+      <rect x="222" y="590" width="14" height="14" rx="2" fill="#253341"/>
+      <rect x="222" y="596" width="14" height="8" rx="2" fill="url(#atBar)"/>
+      <rect x="244" y="590" width="14" height="14" rx="2" fill="#253341"/>
+      <rect x="244" y="601" width="14" height="3" rx="2" fill="url(#atBar)"/>
+      <rect x="266" y="590" width="14" height="14" rx="2" fill="#253341"/>
+      <rect x="266" y="598" width="14" height="6" rx="2" fill="url(#atBar)"/>
+      <rect x="288" y="590" width="14" height="14" rx="2" fill="#253341"/>
+      <rect x="288" y="593" width="14" height="11" rx="2" fill="url(#atBar)"/>
+      <rect x="310" y="590" width="14" height="14" rx="2" fill="#253341"/>
+      <rect x="310" y="600" width="14" height="4" rx="2" fill="url(#atBar)"/>
+    </g>
+
+    <text x="360" y="601" font-family="'JetBrains Mono', monospace" font-size="7" fill="#7A9AB8">AT → CUTOFF 38 · VCA 22 · VIB 12</text>
+
+    <text x="1084" y="601" font-family="'JetBrains Mono', monospace" font-size="7.5" fill="#DC9E4C" text-anchor="end">VOICE 3 · 0.92</text>
+  </g>
+
+  <!-- ============================ KEYBOARD ======================== -->
+  <g id="keyboard">
+    <rect x="0" y="610" width="1100" height="90" fill="#10161C"/>
+    <line x1="0" y1="610.5" x2="1100" y2="610.5" stroke="#2E4052" stroke-opacity="0.7"/>
+
+    <!-- pitch / mod wheels -->
+    <g id="wheels">
+      <text x="46" y="694" font-size="6" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="middle">PITCH</text>
+      <text x="106" y="694" font-size="6" font-weight="600" letter-spacing="1.2" fill="#7A9AB8" text-anchor="middle">MOD</text>
+
+      <rect x="24" y="616" width="44" height="66" rx="6" fill="#0B1116" stroke="#374D62" stroke-opacity="0.7"/>
+      <rect x="24" y="643" width="44" height="12" rx="4" fill="#D1DCE6" stroke="#10161C"/>
+      <line x1="32" y1="649" x2="60" y2="649" stroke="#7A9AB8" stroke-width="1"/>
+
+      <rect x="84" y="616" width="44" height="66" rx="6" fill="#0B1116" stroke="#374D62" stroke-opacity="0.7"/>
+      <rect x="84" y="631" width="44" height="12" rx="4" fill="#D1DCE6" stroke="#10161C"/>
+      <line x1="92" y1="637" x2="120" y2="637" stroke="#7A9AB8" stroke-width="1"/>
+    </g>
+
+    <!-- keys -->
+    <g clip-path="url(#kbClip)">
+      <rect x="148" y="612" width="952" height="88" fill="#0B1116"/>
+
+      <!-- white keys: 14 keys of 67.43 -->
+      <g>
+        <rect x="148" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="215.43" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="282.86" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="350.29" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="417.71" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="485.14" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="552.57" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="620" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="687.43" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="754.86" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="822.29" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="889.71" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="957.14" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+        <rect x="1024.57" y="612" width="67.43" height="88" fill="url(#keyWhite)" stroke="#0B1116" stroke-width="1"/>
+      </g>
+
+      <!-- active white keys: C3 (0), G3 (4), D4 (8) -->
+      <g>
+        <rect x="148" y="612" width="67.43" height="88" fill="#CFE9F1" stroke="#0B1116" stroke-width="1"/>
+        <rect x="148" y="612" width="67.43" height="4" fill="#4CAACA"/>
+        <rect x="417.71" y="612" width="67.43" height="88" fill="#CFE9F1" stroke="#0B1116" stroke-width="1"/>
+        <rect x="417.71" y="612" width="67.43" height="4" fill="#4CAACA"/>
+        <rect x="687.43" y="612" width="67.43" height="88" fill="#CFE9F1" stroke="#0B1116" stroke-width="1"/>
+        <rect x="687.43" y="612" width="67.43" height="4" fill="#4CAACA"/>
+      </g>
+
+      <!-- black keys: 5 per octave -->
+      <g fill="url(#keyBlack)" stroke="#05090C" stroke-width="1">
+        <rect x="196.43" y="612" width="38" height="54" rx="2.5"/>
+        <rect x="263.86" y="612" width="38" height="54" rx="2.5"/>
+        <rect x="398.71" y="612" width="38" height="54" rx="2.5"/>
+        <rect x="466.14" y="612" width="38" height="54" rx="2.5"/>
+        <rect x="533.57" y="612" width="38" height="54" rx="2.5"/>
+        <rect x="668.43" y="612" width="38" height="54" rx="2.5"/>
+        <rect x="735.86" y="612" width="38" height="54" rx="2.5"/>
+        <rect x="870.71" y="612" width="38" height="54" rx="2.5"/>
+        <rect x="938.14" y="612" width="38" height="54" rx="2.5"/>
+        <rect x="1005.57" y="612" width="38" height="54" rx="2.5"/>
+      </g>
+
+      <!-- octave labels -->
+      <g font-family="'JetBrains Mono', monospace" font-size="6" fill="#374D62">
+        <text x="160" y="694">C3</text>
+        <text x="632" y="694">C4</text>
+      </g>
+
+      <!-- key reflections -->
+      <rect x="148" y="680" width="944" height="20" fill="#0B1116" opacity="0.10"/>
+    </g>
+
+    <line x1="148" y1="612" x2="1100" y2="612" stroke="#374D62" stroke-opacity="0.7"/>
+  </g>
+
+  <!-- ============================ FACE SCREWS ===================== -->
+  <g fill="#253341" stroke="#374D62" stroke-width="0.6">
+    <circle cx="9" cy="81" r="2.4"/>
+    <circle cx="1091" cy="81" r="2.4"/>
+    <circle cx="9" cy="539" r="2.4"/>
+    <circle cx="1091" cy="539" r="2.4"/>
+  </g>
+  <g stroke="#46627C" stroke-width="0.9">
+    <line x1="7.5" y1="79.5" x2="10.5" y2="82.5"/>
+    <line x1="1089.5" y1="79.5" x2="1092.5" y2="82.5"/>
+    <line x1="7.5" y1="540.5" x2="10.5" y2="537.5"/>
+    <line x1="1089.5" y1="540.5" x2="1092.5" y2="537.5"/>
+  </g>
+</svg>

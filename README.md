@@ -59,6 +59,9 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
 - **MIDI/VSTi**: pistas de instrumento, clips MIDI, piano roll dockeable o
   flotante con geometría persistida, entrada ALSA, grabación y cuantización,
   playback VST2/VST3 en tiempo real y bounce/export offline con ZynAddSubFX.
+- **Plugins incluidos**: Klyntone Orchestra (sampler VST3 basado en sfizz) y
+  Klyntone NOCTYRA v0.2 (sintetizador VST3 de 8 voces inspirado en el carácter
+  del CS-80, sin samples y con 28 presets originales).
 - **Proyecto**: JSON versionado, autosave cada 30 s, recuperación de autosave,
   export por CLI.
 - **Empaquetado**: PKGBUILD validado (`.pkg.tar.zst`), AppDir y script de
@@ -156,10 +159,12 @@ makepkg -si
 ```
 
 El `PKGBUILD` está en la raíz y compila con `cargo build --release --locked`.
-También compila el plugin **Klyntone Orchestra** y lo instala en
-`/usr/lib/vst3/Klyntone Orchestra.vst3` (requiere `sfizz-lib` y `pugixml`).
+También compila los plugins **Klyntone Orchestra** y **Klyntone NOCTYRA** y los
+instala en `/usr/lib/vst3/Klyntone Orchestra.vst3` y
+`/usr/lib/vst3/Klyntone Noctyra.vst3`. Orchestra requiere `sfizz-lib` y
+`pugixml`; NOCTYRA no tiene dependencias de audio externas.
 
-Instalación sin sudo (app + plugin en `~/.local/bin` y `~/.vst3`):
+Instalación sin sudo (app + ambos plugins en `~/.local/bin` y `~/.vst3`):
 
 ```bash
 ./scripts/install-user.sh
@@ -172,10 +177,10 @@ AppImage/AppDir:
 ```
 
 Crea `packaging/Klyntone.AppDir`; si `appimagetool` está instalado, genera el
-`.AppImage`. El AppDir incluye el bundle VST3 en
-`usr/lib/klyntone/plugins/Klyntone Orchestra.vst3` y el helper
-`usr/lib/klyntone/plugins/install-vst3.sh`, que lo copia a `~/.vst3`. El AppDir
-todavía no bundlea todas las bibliotecas del sistema.
+`.AppImage`. El AppDir incluye los bundles VST3 de Orchestra y NOCTYRA en
+`usr/lib/klyntone/plugins/` y el helper
+`usr/lib/klyntone/plugins/install-vst3.sh`, que copia ambos a `~/.vst3`. El
+AppDir todavía no bundlea todas las bibliotecas del sistema.
 
 Los iconos de la app (Linux, Windows, macOS y favicon) se generan desde
 [`assets/branding/klyntone-icon.svg`](assets/branding/klyntone-icon.svg) con:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Instala Klyntone en el perfil del usuario para que aparezca en los lanzadores
-# y deja el plugin Klyntone Orchestra disponible en ~/.vst3.
+# y deja los plugins Klyntone Orchestra y Klyntone NOCTYRA en ~/.vst3.
 # No requiere sudo. Uso: ./scripts/install-user.sh
 set -euo pipefail
 
@@ -23,27 +23,34 @@ for size in 16 22 24 32 48 64 96 128 256 512; do
         "$icon_root/${size}x${size}/apps/klyntone.png"
 done
 
-# --- Plugin VST3: Klyntone Orchestra ---------------------------------------
-plugin_dir="$root/plugins/klyntone-orchestra"
-appdir_bundle="$root/packaging/Klyntone.AppDir/usr/lib/klyntone/plugins/Klyntone Orchestra.vst3"
+# --- Plugins VST3: Klyntone Orchestra + Klyntone NOCTYRA ---------------------
+# Cada plugin es un workspace Cargo independiente. Si existe el checkout se
+# compila y se empaqueta; si no, se reutiliza el bundle que dejó el AppDir.
+install_vst3_bundle() {
+    local slug="$1" name="$2"
+    local plugin_dir="$root/plugins/$slug"
+    local appdir_bundle="$root/packaging/Klyntone.AppDir/usr/lib/klyntone/plugins/$name.vst3"
+    local bundle=""
 
-if [ -f "$plugin_dir/Cargo.toml" ]; then
-    "$plugin_dir/scripts/bundle-linux.sh"
-    bundle="$plugin_dir/target/bundles/Klyntone Orchestra.vst3"
-elif [ -d "$appdir_bundle" ]; then
-    bundle="$appdir_bundle"
-else
-    bundle=""
-fi
+    if [ -f "$plugin_dir/Cargo.toml" ]; then
+        "$plugin_dir/scripts/bundle-linux.sh"
+        bundle="$plugin_dir/target/bundles/$name.vst3"
+    elif [ -d "$appdir_bundle" ]; then
+        bundle="$appdir_bundle"
+    fi
 
-if [ -n "$bundle" ] && [ -d "$bundle" ]; then
-    mkdir -p "$vst3_dir"
-    rm -rf "$vst3_dir/Klyntone Orchestra.vst3"
-    cp -a "$bundle" "$vst3_dir/"
-    echo "Plugin VST3: $vst3_dir/Klyntone Orchestra.vst3"
-else
-    echo "Aviso: no se encontró el bundle de Klyntone Orchestra; se omite el VST3." >&2
-fi
+    if [ -n "$bundle" ] && [ -d "$bundle" ]; then
+        mkdir -p "$vst3_dir"
+        rm -rf "$vst3_dir/$name.vst3"
+        cp -a "$bundle" "$vst3_dir/"
+        echo "Plugin VST3: $vst3_dir/$name.vst3"
+    else
+        echo "Aviso: no se encontró el bundle de $name; se omite el VST3." >&2
+    fi
+}
+
+install_vst3_bundle klyntone-orchestra "Klyntone Orchestra"
+install_vst3_bundle klyntone-noctyra "Klyntone Noctyra"
 
 # --- Librería de samples: Sonatina ------------------------------------------
 sonatina="${XDG_DATA_HOME:-$HOME/.local/share}/klyntone/orchestra/sonatina"
