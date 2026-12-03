@@ -36,10 +36,13 @@ Implemented:
   the SFZ engine status.
 - Macros are real MIDI CCs: Dinámica → CC1, Expresión → CC11, Vibrato → CC21,
   Modulación → CC74.
-- Gain, instrument and articulation are stable plugin parameters, so the DAW
-  session restores them when the editor or the plugin is reopened.
-- Close/Room/Hall faders remain visual-only. Sonatina exposes a single
-  perspective and the UI says so instead of inventing multi-mic controls.
+- Gain, instrument, articulation and the synthetic mixer levels are stable
+  plugin parameters, so the DAW session restores them when the editor or the
+  plugin is reopened.
+- Close/Room/Hall are an honest synthetic mix, not multi-mic: CLOSE is the dry
+  level and ROOM/HALL feed two preallocated Freeverb-style reverbs. The UI
+  labels the section as synthetic because Sonatina exposes a single
+  perspective.
 - The local `src/theme.rs` mirrors the Klyntone palette and embeds the same
   Inter / JetBrains Mono fonts as the application.
 

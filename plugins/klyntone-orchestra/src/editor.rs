@@ -14,6 +14,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, Response, ScrollArea, Sense, Shape,
@@ -28,6 +29,306 @@ use crate::manifest::{self, Manifest, note_name};
 use crate::theme::{self, palette, radius};
 use crate::{CC_DYNAMICS, CC_EXPRESSION, CC_VIBRATO, OrchestraParams};
 
+/// The editor aims for the 1100 × 700 mockup but must stay usable when the host
+/// gives it a smaller viewport.
+const IDEAL_MAIN_HEIGHT: f32 = 504.0;
+const COMPACT_STAGE_ROW_HEIGHT: f32 = 430.0;
+const COMPACT_MIXER_HEIGHT: f32 = 430.0;
+
+/// Audition keyboard: two octaves starting at C3, separate from the
+/// keyswitch pills. The strip includes a small label row.
+const AUDITION_STRIP_HEIGHT: f32 = 60.0;
+const AUDITION_LABEL_HEIGHT: f32 = 14.0;
+const AUDITION_LOW_NOTE: u8 = 48; // C3
+const AUDITION_OCTAVES: usize = 2;
+const WHITE_KEY_SEMITONES: [u8; 7] = [0, 2, 4, 5, 7, 9, 11];
+const BLACK_KEY_AFTER_WHITE: [(usize, u8); 5] = [(0, 1), (1, 3), (3, 6), (4, 8), (5, 10)];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuditionEvent {
+    NoteOn(u8),
+    NoteOff(u8),
+}
+
+/// Pure press/hold/release state machine for the audition keyboard. Keeping
+/// this separate from painting makes the note lifecycle testable without an
+/// audio device.
+#[derive(Default)]
+struct AuditionState {
+    held_note: Option<u8>,
+}
+
+impl AuditionState {
+    fn update(
+        &mut self,
+        pointer_down: bool,
+        pointer: Option<Pos2>,
+        layout: &KeyboardLayout,
+    ) -> Vec<AuditionEvent> {
+        let target = if pointer_down {
+            pointer.and_then(|pos| layout.note_at(pos))
+        } else {
+            None
+        };
+
+        if target == self.held_note {
+            return Vec::new();
+        }
+
+        let mut events = Vec::new();
+        if let Some(old) = self.held_note {
+            events.push(AuditionEvent::NoteOff(old));
+        }
+        if let Some(new) = target {
+            events.push(AuditionEvent::NoteOn(new));
+        }
+        self.held_note = target;
+        events
+    }
+
+    fn release(&mut self) -> Option<u8> {
+        self.held_note.take()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct KeyboardLayout {
+    keys_rect: Rect,
+    white_width: f32,
+    black_width: f32,
+    black_height: f32,
+}
+
+impl KeyboardLayout {
+    fn new(keys_rect: Rect) -> Self {
+        let white_width = keys_rect.width() / (7 * AUDITION_OCTAVES) as f32;
+        Self {
+            keys_rect,
+            white_width,
+            black_width: white_width * 0.62,
+            black_height: keys_rect.height() * 0.62,
+        }
+    }
+
+    fn white_key_rect(&self, index: usize) -> Rect {
+        Rect::from_min_size(
+            pos2(
+                self.keys_rect.left() + index as f32 * self.white_width,
+                self.keys_rect.top(),
+            ),
+            vec2(self.white_width, self.keys_rect.height()),
+        )
+    }
+
+    fn black_key_rect(&self, octave: usize, white_index: usize) -> Rect {
+        let boundary = (octave * 7 + white_index + 1) as f32 * self.white_width;
+        Rect::from_min_size(
+            pos2(
+                self.keys_rect.left() + boundary - self.black_width * 0.5,
+                self.keys_rect.top(),
+            ),
+            vec2(self.black_width, self.black_height),
+        )
+    }
+
+    fn white_note(&self, index: usize) -> u8 {
+        let octave = index / 7;
+        let white = index % 7;
+        AUDITION_LOW_NOTE + octave as u8 * 12 + WHITE_KEY_SEMITONES[white]
+    }
+
+    fn black_note(&self, octave: usize, white_index: usize) -> u8 {
+        let white = BLACK_KEY_AFTER_WHITE
+            .iter()
+            .find(|(index, _)| *index == white_index)
+            .map(|(_, semitone)| *semitone)
+            .unwrap_or(1);
+        AUDITION_LOW_NOTE + octave as u8 * 12 + white
+    }
+
+    fn note_at(&self, pos: Pos2) -> Option<u8> {
+        if !self.keys_rect.contains(pos) {
+            return None;
+        }
+
+        for octave in 0..AUDITION_OCTAVES {
+            for &(white_index, _) in &BLACK_KEY_AFTER_WHITE {
+                if self.black_key_rect(octave, white_index).contains(pos) {
+                    return Some(self.black_note(octave, white_index));
+                }
+            }
+        }
+
+        let index = ((pos.x - self.keys_rect.left()) / self.white_width).floor() as usize;
+        (index < 7 * AUDITION_OCTAVES).then(|| self.white_note(index))
+    }
+
+    #[cfg(test)]
+    fn white_key_center(&self, index: usize) -> Pos2 {
+        self.white_key_rect(index).center()
+    }
+
+    #[cfg(test)]
+    fn black_key_center(&self, octave: usize, white_index: usize) -> Pos2 {
+        self.black_key_rect(octave, white_index).center()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayoutMode {
+    /// Left panel + stage + mixer in a single row.
+    ThreeColumn,
+    /// Left panel + stage on top and the mixer below the stage.
+    Compact,
+}
+
+/// All horizontal and vertical measurements for one editor frame.
+#[derive(Clone, Copy, Debug)]
+struct LayoutPlan {
+    margin: f32,
+    v_margin: f32,
+    v_gap: f32,
+    content_width: f32,
+    header_height: f32,
+    keyswitch_height: f32,
+    footer_height: f32,
+    main_viewport_height: f32,
+    scroll_main: bool,
+    mode: LayoutMode,
+    left_width: f32,
+    right_width: f32,
+    centre_width: f32,
+    column_gap: f32,
+    stage_row_height: f32,
+    mixer_height: f32,
+}
+
+impl LayoutPlan {
+    fn for_viewport(size: Vec2) -> Self {
+        let width = size.x.max(1.0);
+        let height = size.y.max(1.0);
+        let compact_height = height < 620.0;
+
+        let margin = if width >= 1000.0 {
+            14.0
+        } else if width >= 820.0 {
+            10.0
+        } else {
+            8.0
+        };
+        let v_margin = if compact_height { 6.0 } else { 10.0 };
+        let v_gap = if compact_height { 6.0 } else { 8.0 };
+        let header_height = if compact_height { 60.0 } else { 66.0 };
+        let keyswitch_height = 56.0;
+        let footer_height = if compact_height { 28.0 } else { 30.0 };
+        let content_width = (width - margin * 2.0).max(0.0);
+
+        let fixed = v_margin * 2.0 + header_height + keyswitch_height + footer_height + v_gap * 3.0;
+        let main_viewport_height = (height - fixed).max(0.0);
+
+        let mode = if width >= 820.0 {
+            LayoutMode::ThreeColumn
+        } else {
+            LayoutMode::Compact
+        };
+
+        match mode {
+            LayoutMode::ThreeColumn => {
+                let column_gap = if width >= 1000.0 { 8.0 } else { 6.0 };
+                let (mut left_width, mut right_width) = if width >= 1000.0 {
+                    (258.0, 246.0)
+                } else {
+                    // 190 px at 820, 220 px at 1000. The gap is reduced at the
+                    // same time so the centre column keeps at least 280 px.
+                    let t = ((width - 820.0) / (1000.0 - 820.0)).clamp(0.0, 1.0);
+                    let side = 190.0 + 30.0 * t;
+                    (side, side)
+                };
+
+                let mut centre_width = content_width - left_width - right_width - column_gap * 2.0;
+                if centre_width < 280.0 {
+                    // Extremely narrow three-column viewport: give the centre
+                    // the minimum it needs and shrink the sides as a last
+                    // resort. This keeps every width non-negative.
+                    let available = (content_width - column_gap * 2.0 - 280.0).max(0.0);
+                    let side = (available * 0.5).clamp(160.0, left_width.max(right_width));
+                    left_width = side;
+                    right_width = side;
+                    centre_width =
+                        (content_width - left_width - right_width - column_gap * 2.0).max(0.0);
+                }
+
+                let stage_row_height = main_viewport_height.max(IDEAL_MAIN_HEIGHT);
+                Self {
+                    margin,
+                    v_margin,
+                    v_gap,
+                    content_width,
+                    header_height,
+                    keyswitch_height,
+                    footer_height,
+                    main_viewport_height,
+                    scroll_main: main_viewport_height + 0.5 < stage_row_height,
+                    mode,
+                    left_width,
+                    right_width,
+                    centre_width,
+                    column_gap,
+                    stage_row_height,
+                    mixer_height: stage_row_height,
+                }
+            }
+            LayoutMode::Compact => {
+                let column_gap = 6.0;
+                let left_width = (content_width * 0.28)
+                    .clamp(160.0, 220.0)
+                    .min((content_width - column_gap - 280.0).max(0.0));
+                let centre_width = (content_width - left_width - column_gap).max(0.0);
+                let main_virtual_height =
+                    COMPACT_STAGE_ROW_HEIGHT + column_gap + COMPACT_MIXER_HEIGHT;
+                Self {
+                    margin,
+                    v_margin,
+                    v_gap,
+                    content_width,
+                    header_height,
+                    keyswitch_height,
+                    footer_height,
+                    main_viewport_height,
+                    scroll_main: main_viewport_height + 0.5 < main_virtual_height,
+                    mode,
+                    left_width,
+                    right_width: 0.0,
+                    centre_width,
+                    column_gap,
+                    stage_row_height: COMPACT_STAGE_ROW_HEIGHT,
+                    mixer_height: COMPACT_MIXER_HEIGHT,
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn min_panel_width(&self) -> f32 {
+        let mut width = self.left_width.min(self.centre_width);
+        if self.right_width > 0.0 {
+            width = width.min(self.right_width);
+        }
+        width
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+struct RenderMetrics {
+    viewport: Rect,
+    content: Rect,
+    min_panel_width: f32,
+    scroll_main: bool,
+    #[allow(dead_code)]
+    mode: LayoutMode,
+}
+
 /// The egui application owned by the plugin editor.
 pub struct OrchestraApp {
     params: Arc<OrchestraParams>,
@@ -38,6 +339,21 @@ pub struct OrchestraApp {
     gui: Option<GuiContext>,
     /// One entry per manifest group.
     expanded: Vec<bool>,
+    audition: AuditionState,
+    /// Last rendered instrument/articulation, used to release a held audition
+    /// note when the selection changes from anywhere (including host automation).
+    last_audition_selection: (usize, usize),
+    /// Smoothed meter values so the output bars fall back gently.
+    meter_left: f32,
+    meter_right: f32,
+    #[cfg(test)]
+    last_metrics: Option<RenderMetrics>,
+    #[cfg(test)]
+    pill_rects: Vec<Rect>,
+    #[cfg(test)]
+    audition_keys_rect: Option<Rect>,
+    #[cfg(test)]
+    mic_fader_rects: [Option<Rect>; 3],
 }
 
 impl OrchestraApp {
@@ -71,6 +387,18 @@ impl OrchestraApp {
             root_hint,
             gui: None,
             expanded,
+            audition: AuditionState::default(),
+            last_audition_selection: (0, 0),
+            meter_left: 0.0,
+            meter_right: 0.0,
+            #[cfg(test)]
+            last_metrics: None,
+            #[cfg(test)]
+            pill_rects: Vec::new(),
+            #[cfg(test)]
+            audition_keys_rect: None,
+            #[cfg(test)]
+            mic_fader_rects: [None; 3],
         }
     }
 
@@ -117,7 +445,10 @@ impl OrchestraApp {
         }
     }
 
-    fn select_instrument(&self, setter: &ParamSetter, index: usize) {
+    fn select_instrument(&mut self, setter: &ParamSetter, index: usize) {
+        // Changing the instrument swaps the SFZ, so the audition note must not
+        // survive the swap.
+        self.release_audition_note();
         let index = index.min(self.manifest.instruments.len().saturating_sub(1)) as i32;
         setter.begin_set_parameter(&self.params.instrument);
         setter.set_parameter(&self.params.instrument, index);
@@ -127,10 +458,43 @@ impl OrchestraApp {
         setter.end_set_parameter(&self.params.articulation);
     }
 
-    fn select_articulation(&self, setter: &ParamSetter, instrument: usize, articulation: usize) {
+    fn release_audition_note(&mut self) {
+        if let Some(note) = self.audition.release() {
+            self.shared.send_note_off(note, 0, 0);
+            if std::env::var_os("KLYNTONE_ORCHESTRA_TRACE").is_some() {
+                eprintln!("[klyntone-editor] audition note off {note} before SFZ change");
+            }
+        }
+    }
+
+    fn select_articulation(
+        &mut self,
+        setter: &ParamSetter,
+        instrument: usize,
+        articulation: usize,
+    ) {
+        let current_instrument = self.selected_instrument();
+        let current_articulation = self.selected_articulation();
+        if current_instrument == instrument && current_articulation == articulation {
+            return;
+        }
+
+        // Release the held audition note before the keyswitch note and the SFZ
+        // reload, otherwise the hosting synth can leave a note stuck.
+        self.release_audition_note();
+
+        if std::env::var_os("KLYNTONE_ORCHESTRA_TRACE").is_some() {
+            eprintln!(
+                "[klyntone-editor] select articulation {instrument}:{articulation} (was \
+                 {current_instrument}:{current_articulation}), status={}",
+                self.shared.status()
+            );
+        }
+
         // Send the real keyswitch note on/off pair before selecting the
         // articulation. For a keyswitch-master SFZ the note performs the switch;
-        // for standalone articulation SFZs it is harmless.
+        // for standalone articulation SFZs it is harmless. The actual SFZ swap
+        // stays on the loader thread; the GUI never blocks on it.
         if let Some(keyswitch) = self
             .manifest
             .articulation(instrument, articulation)
@@ -141,15 +505,33 @@ impl OrchestraApp {
             self.shared.send_note_off(keyswitch, 0, 1);
         }
 
-        setter.begin_set_parameter(&self.params.instrument);
-        setter.set_parameter(&self.params.instrument, instrument as i32);
-        setter.end_set_parameter(&self.params.instrument);
-        setter.begin_set_parameter(&self.params.articulation);
-        setter.set_parameter(&self.params.articulation, articulation as i32);
-        setter.end_set_parameter(&self.params.articulation);
+        if current_instrument != instrument {
+            setter.begin_set_parameter(&self.params.instrument);
+            setter.set_parameter(&self.params.instrument, instrument as i32);
+            setter.end_set_parameter(&self.params.instrument);
+        }
+        if current_articulation != articulation {
+            setter.begin_set_parameter(&self.params.articulation);
+            setter.set_parameter(&self.params.articulation, articulation as i32);
+            setter.end_set_parameter(&self.params.articulation);
+        }
+
+        if std::env::var_os("KLYNTONE_ORCHESTRA_TRACE").is_some() {
+            eprintln!(
+                "[klyntone-editor] select articulation done, instrument={} articulation={}",
+                self.params.instrument.value(),
+                self.params.articulation.value()
+            );
+        }
     }
 
     fn set_macro(&self, setter: &ParamSetter, param: &FloatParam, value: f32) {
+        setter.begin_set_parameter(param);
+        setter.set_parameter(param, value.clamp(0.0, 1.0));
+        setter.end_set_parameter(param);
+    }
+
+    fn set_mic(&self, setter: &ParamSetter, param: &FloatParam, value: f32) {
         setter.begin_set_parameter(param);
         setter.set_parameter(param, value.clamp(0.0, 1.0));
         setter.end_set_parameter(param);
@@ -226,9 +608,24 @@ impl OrchestraApp {
             palette::N7,
         );
 
-        // Preset selector.
-        let preset_box =
-            Rect::from_center_size(pos2(rect.center().x, rect.top() + 33.0), vec2(420.0, 38.0));
+        // Preset selector. At narrow widths it shrinks instead of colliding
+        // with the brand on the left or the voice/CPU readouts on the right.
+        let brand_right = rect.left() + 214.0;
+        let readout_width = if rect.width() >= 900.0 { 224.0 } else { 180.0 };
+        let readout_left = rect.right() - readout_width;
+        let preset_gap = 8.0;
+        let preset_width = (readout_left - brand_right - preset_gap * 2.0).clamp(0.0, 420.0);
+        let min_center = brand_right + preset_gap + preset_width * 0.5;
+        let max_center = readout_left - preset_gap - preset_width * 0.5;
+        let preset_center = if min_center <= max_center {
+            rect.center().x.clamp(min_center, max_center)
+        } else {
+            rect.center().x
+        };
+        let preset_box = Rect::from_center_size(
+            pos2(preset_center, rect.top() + 33.0),
+            vec2(preset_width, 38.0),
+        );
         painter.rect_filled(
             preset_box,
             CornerRadius::same(radius::CONTROL),
@@ -257,10 +654,12 @@ impl OrchestraApp {
         if instrument_count > 0 && prev.clicked() {
             let next_index = (selected + instrument_count - 1) % instrument_count;
             self.select_instrument(setter, next_index);
+            ui.ctx().request_repaint();
         }
         if instrument_count > 0 && next.clicked() {
             let next_index = (selected + 1) % instrument_count;
             self.select_instrument(setter, next_index);
+            ui.ctx().request_repaint();
         }
 
         let painter = ui.painter();
@@ -303,7 +702,10 @@ impl OrchestraApp {
         painter.text(
             pos2(preset_box.center().x, preset_box.top() + 19.0),
             Align2::CENTER_TOP,
-            truncate(&self.preset_label(), 46),
+            truncate(
+                &self.preset_label(),
+                (((preset_box.width() - 20.0) / 6.4).floor() as usize).clamp(8, 46),
+            ),
             theme::font_ui_medium(12.0),
             palette::N9,
         );
@@ -314,8 +716,8 @@ impl OrchestraApp {
         // Keep the readouts clear of the CPU bar cluster on the far right. The
         // previous positions put the tallest bars underneath the "CPU" label
         // and the percentage value.
-        let divider_one = rect.right() - 224.0;
-        let divider_two = rect.right() - 152.0;
+        let divider_one = readout_left;
+        let divider_two = readout_left + if readout_width >= 200.0 { 72.0 } else { 60.0 };
         painter.line_segment(
             [
                 pos2(divider_one, rect.top() + 20.0),
@@ -399,7 +801,8 @@ impl OrchestraApp {
                 self.missing_library_notice(ui);
             }
 
-            let tree_height = (200.0 - notice_height).max(80.0);
+            let lists_budget = (size.y - 24.0 - 41.0 - notice_height).max(160.0);
+            let tree_height = (lists_budget * 0.45).clamp(120.0, 210.0);
             ScrollArea::vertical()
                 .id_salt("klyntone_orchestra_tree")
                 .max_height(tree_height)
@@ -460,15 +863,15 @@ impl OrchestraApp {
 
     fn orchestra_tree(&mut self, ui: &mut Ui, setter: &ParamSetter) {
         let selected = self.selected_instrument();
-        let groups: Vec<(String, String, usize)> = self
-            .manifest
+        let manifest = self.manifest.clone();
+        let groups: Vec<(String, String, usize)> = manifest
             .groups
             .iter()
             .map(|group| {
                 (
                     group.id.clone(),
                     group.name.clone(),
-                    self.manifest.instruments_in_group(&group.id).count(),
+                    manifest.instruments_in_group(&group.id).count(),
                 )
             })
             .collect();
@@ -508,7 +911,10 @@ impl OrchestraApp {
             painter.text(
                 pos2(row.left() + 27.0, row.center().y),
                 Align2::LEFT_CENTER,
-                group_name.to_uppercase(),
+                truncate(
+                    &group_name.to_uppercase(),
+                    (((row.width() - 44.0) / 5.4).floor() as usize).clamp(6, 24),
+                ),
                 theme::font_ui_semibold(8.5),
                 if expanded { palette::N8 } else { palette::N7 },
             );
@@ -529,10 +935,8 @@ impl OrchestraApp {
                 continue;
             }
 
-            for (instrument_index, instrument) in self
-                .manifest
-                .instruments_in_group(group_id)
-                .collect::<Vec<_>>()
+            for (instrument_index, instrument) in
+                manifest.instruments_in_group(group_id).collect::<Vec<_>>()
             {
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
@@ -553,7 +957,10 @@ impl OrchestraApp {
                 painter.text(
                     pos2(rect.left() + 30.0, rect.center().y),
                     Align2::LEFT_CENTER,
-                    truncate(&instrument.name, 20),
+                    truncate(
+                        &instrument.name,
+                        (((rect.width() - 64.0) / 5.6).floor() as usize).clamp(6, 24),
+                    ),
                     if is_selected {
                         theme::font_ui_medium(11.0)
                     } else {
@@ -582,6 +989,7 @@ impl OrchestraApp {
 
                 if response.clicked() {
                     self.select_instrument(setter, instrument_index);
+                    ui.ctx().request_repaint();
                 }
             }
         }
@@ -590,7 +998,8 @@ impl OrchestraApp {
     fn articulation_list(&mut self, ui: &mut Ui, setter: &ParamSetter) {
         let instrument = self.selected_instrument();
         let selected = self.selected_articulation();
-        let Some(definition) = self.manifest.instrument(instrument) else {
+        let manifest = self.manifest.clone();
+        let Some(definition) = manifest.instrument(instrument) else {
             ui.label("Sin instrumento");
             return;
         };
@@ -615,7 +1024,10 @@ impl OrchestraApp {
             painter.text(
                 pos2(rect.left() + 8.0, rect.center().y),
                 Align2::LEFT_CENTER,
-                truncate(&articulation.name, 22),
+                truncate(
+                    &articulation.name,
+                    (((rect.width() - 62.0) / 5.6).floor() as usize).clamp(6, 26),
+                ),
                 if is_selected {
                     theme::font_ui_medium(11.0)
                 } else {
@@ -676,6 +1088,7 @@ impl OrchestraApp {
 
             if response.clicked() {
                 self.select_articulation(setter, instrument, index);
+                ui.ctx().request_repaint();
             }
         }
     }
@@ -690,7 +1103,7 @@ impl OrchestraApp {
             panel_header(ui, "ESCENARIO", "SALA A");
             ui.add_space(5.0);
 
-            let stage_height = (size.y - 184.0).max(180.0);
+            let stage_height = (size.y - 184.0 - 6.0 - AUDITION_STRIP_HEIGHT).max(180.0);
             let (stage, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), stage_height), Sense::hover());
             self.paint_stage(ui, stage);
@@ -745,7 +1158,129 @@ impl OrchestraApp {
                     self.set_macro(setter, &self.params.modulation, value);
                 }
             });
+
+            ui.add_space(6.0);
+            self.audition_keyboard(ui);
         });
+    }
+
+    /// Two-octave audition keyboard. It only sends note on/off to the selected
+    /// instrument; it never touches the articulation parameter.
+    fn audition_keyboard(&mut self, ui: &mut Ui) {
+        let (strip, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), AUDITION_STRIP_HEIGHT),
+            Sense::hover(),
+        );
+        let keys = Rect::from_min_max(
+            pos2(strip.left(), strip.top() + AUDITION_LABEL_HEIGHT),
+            strip.max,
+        );
+        let layout = KeyboardLayout::new(keys);
+        #[cfg(test)]
+        {
+            self.audition_keys_rect = Some(keys);
+        }
+        let response = ui.interact(
+            keys,
+            ui.scope_id().with("audition_keyboard"),
+            Sense::click_and_drag(),
+        );
+
+        let pointer_down = response.is_pointer_button_down_on() && ui.ctx().input(|i| i.focused);
+        let pointer = response.interact_pointer_pos();
+        let events = self.audition.update(pointer_down, pointer, &layout);
+        for event in events {
+            match event {
+                AuditionEvent::NoteOn(note) => {
+                    self.shared.send_note_on(note, 100, 0);
+                }
+                AuditionEvent::NoteOff(note) => {
+                    self.shared.send_note_off(note, 0, 0);
+                }
+            }
+        }
+
+        let hover_note = response
+            .hovered()
+            .then(|| {
+                ui.ctx()
+                    .pointer_hover_pos()
+                    .and_then(|pos| layout.note_at(pos))
+            })
+            .flatten();
+        let painter = ui.painter();
+        painter.text(
+            pos2(strip.left(), strip.top() + 1.0),
+            Align2::LEFT_TOP,
+            "TECLADO DE AUDICIÓN",
+            theme::font_ui_semibold(7.0),
+            palette::N7,
+        );
+        painter.text(
+            pos2(strip.right(), strip.top() + 1.0),
+            Align2::RIGHT_TOP,
+            "C3 — B4",
+            theme::font_data(7.0),
+            palette::N7,
+        );
+
+        // White keys first, then black keys on top.
+        for index in 0..7 * AUDITION_OCTAVES {
+            let note = layout.white_note(index);
+            let rect = layout.white_key_rect(index);
+            let held = self.audition.held_note == Some(note);
+            let hovered = hover_note == Some(note);
+            let (fill, border, text) = if held {
+                (palette::A500, palette::A300, palette::N0)
+            } else if hovered {
+                (palette::N9, palette::N6, palette::N2)
+            } else {
+                (palette::N8, palette::N5, palette::N2)
+            };
+            let key = Rect::from_min_max(
+                pos2(rect.left() + 0.5, rect.top()),
+                pos2(rect.right() - 0.5, rect.bottom()),
+            );
+            painter.rect_filled(key, CornerRadius::same(2), fill);
+            painter.rect_stroke(
+                key,
+                CornerRadius::same(2),
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            );
+            if note % 12 == 0 {
+                painter.text(
+                    pos2(key.center().x, key.bottom() - 3.0),
+                    Align2::CENTER_BOTTOM,
+                    note_name(note),
+                    theme::font_data(7.0),
+                    text,
+                );
+            }
+        }
+
+        for octave in 0..AUDITION_OCTAVES {
+            for &(white_index, _) in &BLACK_KEY_AFTER_WHITE {
+                let note = layout.black_note(octave, white_index);
+                let rect = layout.black_key_rect(octave, white_index);
+                let held = self.audition.held_note == Some(note);
+                let hovered = hover_note == Some(note);
+                let (fill, border) = if held {
+                    (palette::A700, palette::A500)
+                } else if hovered {
+                    (palette::N2, palette::N6)
+                } else {
+                    (palette::N1, palette::N3)
+                };
+                painter.rect_filled(rect, CornerRadius::same(2), fill);
+                painter.rect_stroke(
+                    rect,
+                    CornerRadius::same(2),
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
+            }
+        }
     }
 
     fn paint_stage(&self, ui: &mut Ui, rect: Rect) {
@@ -925,45 +1460,73 @@ impl OrchestraApp {
     fn mixer_panel(&mut self, ui: &mut Ui, size: Vec2, setter: &ParamSetter) {
         panel(ui, size, |ui| {
             ui.set_width(size.x - 24.0);
-            panel_header(ui, "MEZCLA", "PERSPECTIVA ÚNICA");
+            panel_header(ui, "MEZCLA", "SINTÉTICO");
             ui.add_space(3.0);
 
             let width = ui.available_width();
-            // Let the mic faders absorb the extra vertical space so the mixer
-            // fills the panel like the mockup instead of leaving a large gap
-            // below the perspective note. 214 px is the compact minimum.
-            let fader_height = (ui.available_height() - 169.0).clamp(214.0, 280.0);
+            // The three mixer columns share equal thirds so labels, faders and
+            // values sit on one vertical grid. The fader absorbs vertical slack
+            // down to a compact minimum.
+            let fader_height = (ui.available_height() - 183.0).clamp(214.0, 520.0);
+            let mic_close = self.params.mic_close.value();
+            let mic_room = self.params.mic_room.value();
+            let mic_hall = self.params.mic_hall.value();
             ui.horizontal(|ui| {
-                let fader_width = (width - 16.0) / 3.0;
-                fader(
+                let fader_width = width / 3.0;
+
+                let (change, rect) = fader(
                     ui,
                     "CLOSE",
-                    -2.4,
-                    0.72,
+                    mic_close,
                     palette::A500,
                     fader_width,
                     fader_height,
                 );
-                ui.add_space(8.0);
-                fader(
+                #[cfg(test)]
+                {
+                    self.mic_fader_rects[0] = Some(rect);
+                }
+                #[cfg(not(test))]
+                let _ = rect;
+                if let Some(value) = change {
+                    self.set_mic(setter, &self.params.mic_close, value);
+                }
+
+                let (change, rect) = fader(
                     ui,
                     "ROOM",
-                    -8.0,
-                    0.38,
+                    mic_room,
                     palette::SUCCESS,
                     fader_width,
                     fader_height,
                 );
-                ui.add_space(8.0);
-                fader(
+                #[cfg(test)]
+                {
+                    self.mic_fader_rects[1] = Some(rect);
+                }
+                #[cfg(not(test))]
+                let _ = rect;
+                if let Some(value) = change {
+                    self.set_mic(setter, &self.params.mic_room, value);
+                }
+
+                let (change, rect) = fader(
                     ui,
                     "HALL",
-                    -14.5,
-                    0.22,
+                    mic_hall,
                     palette::WARNING,
                     fader_width,
                     fader_height,
                 );
+                #[cfg(test)]
+                {
+                    self.mic_fader_rects[2] = Some(rect);
+                }
+                #[cfg(not(test))]
+                let _ = rect;
+                if let Some(value) = change {
+                    self.set_mic(setter, &self.params.mic_hall, value);
+                }
             });
 
             ui.add_space(4.0);
@@ -972,9 +1535,15 @@ impl OrchestraApp {
             panel_header(ui, "SALIDA", "STEREO");
             ui.add_space(3.0);
 
-            let peak = self.shared.peak();
-            meter(ui, "L", peak, peak);
-            meter(ui, "R", peak, peak);
+            let peak_left = self.shared.peak_left();
+            let peak_right = self.shared.peak_right();
+            // Visual decay: jump up immediately, fall back over ~350 ms.
+            let dt = ui.input(|input| input.stable_dt).clamp(0.001, 0.1);
+            let decay = (-dt / 0.35).exp();
+            self.meter_left = peak_left.max(self.meter_left * decay);
+            self.meter_right = peak_right.max(self.meter_right * decay);
+            meter(ui, "L", self.meter_left, peak_left);
+            meter(ui, "R", self.meter_right, peak_right);
             ui.add_space(2.0);
             scale_row(ui);
             ui.add_space(4.0);
@@ -1009,6 +1578,7 @@ impl OrchestraApp {
                 theme::font_data(9.0),
                 palette::N7,
             );
+            let peak = peak_left.max(peak_right);
             let peak_db = if peak > 1e-6 {
                 format!("PICO {:.1}", 20.0 * peak.log10())
             } else {
@@ -1073,19 +1643,17 @@ impl OrchestraApp {
             painter.text(
                 pos2(note.left() + 8.0, note.top() + 19.0),
                 Align2::LEFT_TOP,
-                "Close / Room / Hall: solo visuales.",
+                "Close / Room / Hall: sintéticos (dry + reverb).",
                 theme::font_ui(7.3),
                 palette::N7,
             );
             painter.text(
                 pos2(note.left() + 8.0, note.top() + 31.0),
                 Align2::LEFT_TOP,
-                "Sonatina usa una sola perspectiva.",
+                "Sonatina tiene una sola perspectiva.",
                 theme::font_ui(7.3),
                 palette::N7,
             );
-
-            let _ = setter;
         });
     }
 
@@ -1097,20 +1665,24 @@ impl OrchestraApp {
         panel_padded(ui, size, 8.0, |ui| {
             ui.set_width(size.x - 16.0);
             let width = ui.available_width();
-            let label_width = 104.0;
-            let midi_width = 116.0;
+            let label_width = if width < 760.0 { 86.0 } else { 104.0 };
+            let midi_width = if width < 760.0 { 100.0 } else { 116.0 };
             let gap = 8.0;
-            let pills_width = width - label_width - midi_width - gap * 2.0;
+            let pills_width = (width - label_width - midi_width - gap * 2.0).max(0.0);
 
             let instrument = self.selected_instrument();
             let selected = self.selected_articulation();
-            let definition = self.manifest.instrument(instrument);
+            let manifest = self.manifest.clone();
+            let definition = manifest.instrument(instrument);
             let articulations = definition
                 .map(|instrument| instrument.articulations.as_slice())
                 .unwrap_or(&[]);
-            let visible = articulations.len().min(10).max(1);
+            let max_by_width = (pills_width / 62.0).floor() as usize;
+            let visible = articulations.len().min(10).max(1).min(max_by_width.max(1));
 
             let (row, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+            #[cfg(test)]
+            self.pill_rects.clear();
             let painter = ui.painter();
 
             painter.text(
@@ -1137,7 +1709,7 @@ impl OrchestraApp {
                     if low == u8::MAX {
                         "SIN KEYSWITCH".to_owned()
                     } else {
-                        let hidden = articulations.len().saturating_sub(10);
+                        let hidden = articulations.len().saturating_sub(visible);
                         if hidden > 0 {
                             format!("{} — {} · +{}", note_name(low), note_name(high), hidden)
                         } else {
@@ -1162,6 +1734,8 @@ impl OrchestraApp {
                 let pill_width =
                     (pills_width - gap * (visible.saturating_sub(1)) as f32) / visible as f32;
                 let pill = Rect::from_min_size(pill.min, vec2(pill_width, 38.0));
+                #[cfg(test)]
+                self.pill_rects.push(pill);
                 let response = ui.interact(
                     pill,
                     ui.scope_id().with(("keyswitch", index)),
@@ -1211,7 +1785,10 @@ impl OrchestraApp {
                 painter.text(
                     pos2(pill.left() + 8.0, pill.top() + 19.0),
                     Align2::LEFT_TOP,
-                    truncate(&articulation.name, 11),
+                    truncate(
+                        &articulation.name,
+                        (((pill_width - 18.0) / 5.4).floor() as usize).clamp(4, 14),
+                    ),
                     if is_selected {
                         theme::font_ui_medium(10.0)
                     } else {
@@ -1233,6 +1810,7 @@ impl OrchestraApp {
 
                 if response.clicked() {
                     self.select_articulation(setter, instrument, index);
+                    ui.ctx().request_repaint();
                 }
 
                 x += pill_width + gap;
@@ -1374,6 +1952,11 @@ impl NiceEguiApp for OrchestraApp {
         let Some(gui) = self.gui.clone() else {
             return;
         };
+        let selection = (self.selected_instrument(), self.selected_articulation());
+        if selection != self.last_audition_selection {
+            self.release_audition_note();
+            self.last_audition_selection = selection;
+        }
         let setter = gui.param_setter();
         self.draw(ui, &setter);
     }
@@ -1381,49 +1964,107 @@ impl NiceEguiApp for OrchestraApp {
 
 impl OrchestraApp {
     fn draw(&mut self, ui: &mut Ui, setter: &ParamSetter) {
+        // Meters and the peak readout are driven by the audio thread, so keep
+        // the editor painting at ~30 fps even without user interaction. This
+        // lives in `draw()` so headless tests exercise the same path.
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette::N0))
             .show(ui, |ui| {
-                let full = ui.available_size();
-                ui.set_min_size(full);
+                let viewport = ui.max_rect();
+                let plan = LayoutPlan::for_viewport(viewport.size());
+                ui.set_min_size(viewport.size());
 
-                ui.add_space(10.0);
-                let content_width = ui.available_width() - 28.0;
+                let left = viewport.left() + plan.margin;
+                let mut top = viewport.top() + plan.v_margin;
 
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    self.header(ui, vec2(content_width, 66.0), setter);
+                let header_rect = Rect::from_min_size(
+                    pos2(left, top),
+                    vec2(plan.content_width, plan.header_height),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(header_rect), |ui| {
+                    self.header(ui, header_rect.size(), setter);
                 });
 
-                ui.add_space(8.0);
-                let main_height = (ui.available_height() - 112.0).max(340.0);
-                let left_width = 258.0;
-                let right_width = 246.0;
-                let gap = 8.0;
-                let centre_width = content_width - left_width - right_width - gap * 2.0;
-
-                ui.horizontal_top(|ui| {
-                    ui.add_space(14.0);
-                    self.orchestra_panel(ui, vec2(left_width, main_height), setter);
-                    ui.add_space(gap);
-                    self.stage_panel(ui, vec2(centre_width, main_height), setter);
-                    ui.add_space(gap);
-                    self.mixer_panel(ui, vec2(right_width, main_height), setter);
+                top = header_rect.bottom() + plan.v_gap;
+                let main_rect = Rect::from_min_size(
+                    pos2(left, top),
+                    vec2(plan.content_width, plan.main_viewport_height),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(main_rect), |ui| {
+                    if plan.scroll_main {
+                        ScrollArea::vertical()
+                            .id_salt("klyntone_main_scroll")
+                            .max_height(main_rect.height())
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(main_rect.width());
+                                self.main_area(ui, &plan, setter);
+                            });
+                    } else {
+                        self.main_area(ui, &plan, setter);
+                    }
                 });
 
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    self.keyswitch_panel(ui, vec2(content_width, 56.0), setter);
+                top = main_rect.bottom() + plan.v_gap;
+                let keyswitch_rect = Rect::from_min_size(
+                    pos2(left, top),
+                    vec2(plan.content_width, plan.keyswitch_height),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(keyswitch_rect), |ui| {
+                    self.keyswitch_panel(ui, keyswitch_rect.size(), setter);
                 });
 
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    self.footer(ui, vec2(content_width, 30.0));
+                top = keyswitch_rect.bottom() + plan.v_gap;
+                let footer_rect = Rect::from_min_size(
+                    pos2(left, top),
+                    vec2(plan.content_width, plan.footer_height),
+                );
+                ui.scope_builder(UiBuilder::new().max_rect(footer_rect), |ui| {
+                    self.footer(ui, footer_rect.size());
                 });
-                ui.add_space(10.0);
+
+                #[cfg(test)]
+                {
+                    let content = header_rect
+                        .union(main_rect)
+                        .union(keyswitch_rect)
+                        .union(footer_rect);
+                    self.last_metrics = Some(RenderMetrics {
+                        viewport,
+                        content,
+                        min_panel_width: plan.min_panel_width(),
+                        scroll_main: plan.scroll_main,
+                        mode: plan.mode,
+                    });
+                }
             });
+    }
+
+    fn main_area(&mut self, ui: &mut Ui, plan: &LayoutPlan, setter: &ParamSetter) {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+        match plan.mode {
+            LayoutMode::ThreeColumn => {
+                ui.horizontal_top(|ui| {
+                    self.orchestra_panel(ui, vec2(plan.left_width, plan.stage_row_height), setter);
+                    ui.add_space(plan.column_gap);
+                    self.stage_panel(ui, vec2(plan.centre_width, plan.stage_row_height), setter);
+                    ui.add_space(plan.column_gap);
+                    self.mixer_panel(ui, vec2(plan.right_width, plan.stage_row_height), setter);
+                });
+            }
+            LayoutMode::Compact => {
+                ui.horizontal_top(|ui| {
+                    self.orchestra_panel(ui, vec2(plan.left_width, plan.stage_row_height), setter);
+                    ui.add_space(plan.column_gap);
+                    self.stage_panel(ui, vec2(plan.centre_width, plan.stage_row_height), setter);
+                });
+                ui.add_space(plan.column_gap);
+                self.mixer_panel(ui, vec2(plan.content_width, plan.mixer_height), setter);
+            }
+        }
     }
 }
 
@@ -1740,13 +2381,40 @@ fn mod_wheel(ui: &mut Ui, value: f32) -> Option<f32> {
     changed.then_some(value)
 }
 
-fn fader(ui: &mut Ui, label: &str, db: f32, value: f32, color: Color32, width: f32, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let x = rect.center().x;
+fn fader(
+    ui: &mut Ui,
+    label: &str,
+    value: f32,
+    color: Color32,
+    width: f32,
+    height: f32,
+) -> (Option<f32>, Rect) {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
     let top = rect.top() + 28.0;
     let bottom = rect.top() + height - 42.0;
-    let value = value.clamp(0.0, 1.0);
+    let mut value = value.clamp(0.0, 1.0);
+    let mut changed = false;
+
+    if response.dragged() || response.clicked() {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let next = ((bottom - pointer.y) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
+            if (next - value).abs() > 0.001 {
+                value = next;
+                changed = true;
+            }
+        }
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+
+    let x = rect.center().x;
     let y = bottom - (bottom - top) * value;
+    let db = if value > 1e-4 {
+        format!("{:.1} dB", 20.0 * value.log10())
+    } else {
+        "-inf dB".to_owned()
+    };
 
     let painter = ui.painter();
     painter.text(
@@ -1759,7 +2427,7 @@ fn fader(ui: &mut Ui, label: &str, db: f32, value: f32, color: Color32, width: f
     painter.text(
         pos2(x, rect.top() + 13.0),
         Align2::CENTER_TOP,
-        format!("{db:.1} dB"),
+        db,
         theme::font_data(8.0),
         palette::N7,
     );
@@ -1794,25 +2462,23 @@ fn fader(ui: &mut Ui, label: &str, db: f32, value: f32, color: Color32, width: f
         StrokeKind::Inside,
     );
 
-    let toggle_rect = Rect::from_center_size(pos2(x, rect.top() + height - 26.0), vec2(48.0, 18.0));
-    painter.rect_filled(
-        toggle_rect,
-        CornerRadius::same(radius::CONTROL),
-        palette::N2,
-    );
+    let badge = Rect::from_center_size(pos2(x, rect.top() + height - 26.0), vec2(48.0, 18.0));
+    painter.rect_filled(badge, CornerRadius::same(radius::CONTROL), palette::N2);
     painter.rect_stroke(
-        toggle_rect,
+        badge,
         CornerRadius::same(radius::CONTROL),
         Stroke::new(1.0, palette::N4),
         StrokeKind::Inside,
     );
     painter.text(
-        toggle_rect.center(),
+        badge.center(),
         Align2::CENTER_CENTER,
-        "VISUAL",
+        if label == "CLOSE" { "DRY" } else { "SEND" },
         theme::font_data(7.0),
         palette::N7,
     );
+
+    (changed.then_some(value), rect)
 }
 
 fn meter(ui: &mut Ui, label: &str, value: f32, peak: f32) {
@@ -1889,12 +2555,16 @@ fn master_slider(ui: &mut Ui, value: f32) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{Event, Modifiers, PointerButton};
     use nice_plug::context::PluginApi;
     use nice_plug::context::gui::GuiContextInner;
     use nice_plug::params::internals::ParamPtr;
     use nice_plug::plugin::PluginState;
 
-    struct DummyGuiContext;
+    #[allow(dead_code)]
+    struct DummyGuiContext {
+        params: Arc<OrchestraParams>,
+    }
 
     impl GuiContextInner for DummyGuiContext {
         fn plugin_api(&self) -> PluginApi {
@@ -1903,7 +2573,14 @@ mod tests {
 
         unsafe fn raw_begin_set_parameter(&self, _param: ParamPtr) {}
 
-        unsafe fn raw_set_parameter_normalized(&self, _param: ParamPtr, _normalized: f32) {}
+        unsafe fn raw_set_parameter_normalized(&self, param: ParamPtr, normalized: f32) {
+            // The production host applies the parameter change to the plugin's
+            // parameter objects. Mirror that here so UI interactions (including
+            // keyswitch clicks) are observable from tests.
+            unsafe {
+                param._internal_set_normalized_value(normalized);
+            }
+        }
 
         unsafe fn raw_end_set_parameter(&self, _param: ParamPtr) {}
 
@@ -1920,24 +2597,522 @@ mod tests {
         fn request_restart(&self) {}
     }
 
-    #[test]
-    fn shell_renders_at_1100x700() {
+    fn test_app() -> (OrchestraApp, Arc<OrchestraParams>, GuiContext) {
         let params = Arc::new(OrchestraParams::default());
         let shared = SharedState::new();
         let manifest = Manifest::embedded().ok().map(Arc::new);
-        let mut app = OrchestraApp::new(params, shared, manifest, manifest::locate_library_root());
-        let gui = GuiContext::new(Arc::new(DummyGuiContext));
+        let mut app = OrchestraApp::new(
+            params.clone(),
+            shared,
+            manifest,
+            manifest::locate_library_root(),
+        );
+        let gui = GuiContext::new(Arc::new(DummyGuiContext {
+            params: params.clone(),
+        }));
         app.gui = Some(gui.clone());
+        (app, params, gui)
+    }
 
-        let ctx = egui::Context::default();
-        theme::apply_theme(&ctx);
-
+    fn run_frame(
+        ctx: &egui::Context,
+        app: &mut OrchestraApp,
+        gui: &GuiContext,
+        size: Vec2,
+        time: f64,
+        events: Vec<Event>,
+    ) -> egui::FullOutput {
         let mut raw_input = egui::RawInput::default();
-        raw_input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 700.0)));
+        raw_input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), size));
+        raw_input.time = Some(time);
+        raw_input.focused = true;
+        raw_input.events = events;
         let mut output = ctx.run_ui(raw_input, |ui| {
             let setter = gui.param_setter();
             app.draw(ui, &setter);
         });
         output.textures_delta.clear();
+        output
+    }
+
+    #[test]
+    fn shell_renders_at_1100x700() {
+        let (mut app, _params, gui) = test_app();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        run_frame(&ctx, &mut app, &gui, vec2(1100.0, 700.0), 0.0, vec![]);
+        assert!(app.last_metrics.is_some());
+    }
+
+    #[test]
+    fn editor_requests_continuous_repaint_for_meters() {
+        let (mut app, _params, gui) = test_app();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let output = run_frame(&ctx, &mut app, &gui, vec2(1100.0, 700.0), 0.0, vec![]);
+        let root = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .expect("root viewport output");
+        assert!(
+            root.repaint_delay <= Duration::from_millis(34),
+            "editor should repaint at ~30 fps, got {:?}",
+            root.repaint_delay
+        );
+    }
+
+    #[test]
+    fn mixer_faders_write_the_mic_parameters() {
+        let (mut app, params, gui) = test_app();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+
+        run_frame(&ctx, &mut app, &gui, vec2(1100.0, 700.0), 0.0, vec![]);
+        let close = app.mic_fader_rects[0].expect("close fader rect");
+        assert!((params.mic_close.value() - 0.72).abs() < 1e-6);
+
+        // Click near the bottom of the CLOSE fader: the value must drop well
+        // below the default and the host parameter must be written.
+        let target = pos2(close.center().x, close.top() + close.height() * 0.85);
+        run_frame(
+            &ctx,
+            &mut app,
+            &gui,
+            vec2(1100.0, 700.0),
+            0.1,
+            vec![Event::PointerMoved(target)],
+        );
+        run_frame(
+            &ctx,
+            &mut app,
+            &gui,
+            vec2(1100.0, 700.0),
+            0.2,
+            vec![Event::PointerButton {
+                pos: target,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            }],
+        );
+        run_frame(
+            &ctx,
+            &mut app,
+            &gui,
+            vec2(1100.0, 700.0),
+            0.3,
+            vec![Event::PointerButton {
+                pos: target,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::default(),
+            }],
+        );
+
+        assert!(
+            params.mic_close.value() < 0.4,
+            "CLOSE fader did not move the parameter: {}",
+            params.mic_close.value()
+        );
+        assert_eq!(params.mic_room.value(), 0.38);
+        assert_eq!(params.mic_hall.value(), 0.22);
+    }
+
+    #[test]
+    fn capture_editor_png_when_requested() {
+        let Ok(path) = std::env::var("KLYNTONE_EDITOR_CAPTURE") else {
+            return;
+        };
+        let (mut app, _params, gui) = test_app();
+        // The capture is a still frame; pretend the audio thread has already
+        // installed the initial preset so the status chrome matches a live
+        // editor instead of the "waiting" state.
+        app.shared.set_status(STATUS_READY);
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+
+        let width = 1100;
+        let height = 700;
+        let mut raw_input = egui::RawInput::default();
+        raw_input.screen_rect = Some(Rect::from_min_size(
+            pos2(0.0, 0.0),
+            vec2(width as f32, height as f32),
+        ));
+        raw_input.time = Some(0.0);
+        raw_input.focused = true;
+
+        let mut output = ctx.run_ui(raw_input, |ui| {
+            let setter = gui.param_setter();
+            app.draw(ui, &setter);
+        });
+        let rgba = rasterize_editor(&ctx, &mut output, width, height);
+
+        let file = std::fs::File::create(&path).expect("create capture file");
+        let mut encoder =
+            png::Encoder::new(std::io::BufWriter::new(file), width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("png header");
+        writer
+            .write_image_data(&rgba)
+            .expect("write editor capture");
+    }
+
+    fn rasterize_editor(
+        ctx: &egui::Context,
+        output: &mut egui::FullOutput,
+        width: usize,
+        height: usize,
+    ) -> Vec<u8> {
+        use egui::epaint::{ImageData, Primitive};
+
+        // The only texture egui uses here is the font atlas. Extract its full
+        // image and sample its alpha channel; solid shapes use WHITE_UV.
+        let mut texture_size = (1usize, 1usize);
+        let mut texture = vec![255u8; 4];
+        for (_, deltas) in &output.textures_delta.set {
+            for delta in deltas {
+                if delta.pos.is_none() {
+                    let ImageData::Color(image) = &delta.image;
+                    texture_size = (image.size[0], image.size[1]);
+                    texture.clear();
+                    texture.extend(
+                        image
+                            .pixels
+                            .iter()
+                            .flat_map(|pixel| [pixel.r(), pixel.g(), pixel.b(), pixel.a()]),
+                    );
+                }
+            }
+        }
+
+        let primitives = ctx.tessellate(std::mem::take(&mut output.shapes), 1.0);
+        let mut canvas = vec![[16.0f32 / 255.0, 22.0 / 255.0, 28.0 / 255.0, 1.0]; width * height];
+
+        let sample_alpha = |u: f32, v: f32| -> f32 {
+            if u <= 0.0001 && v <= 0.0001 {
+                return 1.0;
+            }
+            let (tw, th) = texture_size;
+            if tw == 0 || th == 0 {
+                return 1.0;
+            }
+            let x = (u.clamp(0.0, 1.0) * tw as f32 - 0.5).clamp(0.0, tw as f32 - 1.0);
+            let y = (v.clamp(0.0, 1.0) * th as f32 - 0.5).clamp(0.0, th as f32 - 1.0);
+            let x0 = x.floor() as usize;
+            let y0 = y.floor() as usize;
+            let x1 = (x0 + 1).min(tw - 1);
+            let y1 = (y0 + 1).min(th - 1);
+            let fx = x - x0 as f32;
+            let fy = y - y0 as f32;
+            let alpha = |x: usize, y: usize| texture[(y * tw + x) * 4 + 3] as f32 / 255.0;
+            let top = alpha(x0, y0) * (1.0 - fx) + alpha(x1, y0) * fx;
+            let bottom = alpha(x0, y1) * (1.0 - fx) + alpha(x1, y1) * fx;
+            top * (1.0 - fy) + bottom * fy
+        };
+
+        for clipped in primitives {
+            let Primitive::Mesh(mesh) = clipped.primitive else {
+                continue;
+            };
+            let clip = clipped.clip_rect;
+            for triangle in mesh.indices.chunks_exact(3) {
+                let v0 = &mesh.vertices[triangle[0] as usize];
+                let v1 = &mesh.vertices[triangle[1] as usize];
+                let v2 = &mesh.vertices[triangle[2] as usize];
+                let p0 = v0.pos;
+                let p1 = v1.pos;
+                let p2 = v2.pos;
+
+                let area = edge(p0, p1, p2);
+                if area.abs() < 1e-9 {
+                    continue;
+                }
+
+                let min_x = p0.x.min(p1.x).min(p2.x).max(clip.left()).max(0.0).floor() as usize;
+                let max_x =
+                    p0.x.max(p1.x)
+                        .max(p2.x)
+                        .min(clip.right())
+                        .min(width as f32)
+                        .ceil() as usize;
+                let min_y = p0.y.min(p1.y).min(p2.y).max(clip.top()).max(0.0).floor() as usize;
+                let max_y =
+                    p0.y.max(p1.y)
+                        .max(p2.y)
+                        .min(clip.bottom())
+                        .min(height as f32)
+                        .ceil() as usize;
+
+                for y in min_y..max_y.min(height) {
+                    for x in min_x..max_x.min(width) {
+                        let point = pos2(x as f32 + 0.5, y as f32 + 0.5);
+                        let w0 = edge(p1, p2, point) / area;
+                        let w1 = edge(p2, p0, point) / area;
+                        let w2 = edge(p0, p1, point) / area;
+                        if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                            continue;
+                        }
+
+                        let u = w0 * v0.uv.x + w1 * v1.uv.x + w2 * v2.uv.x;
+                        let v = w0 * v0.uv.y + w1 * v1.uv.y + w2 * v2.uv.y;
+                        let alpha = sample_alpha(u, v);
+                        if alpha <= 0.0 {
+                            continue;
+                        }
+
+                        let channel = |a: u8, b: u8, c: u8| {
+                            (w0 * a as f32 + w1 * b as f32 + w2 * c as f32) / 255.0
+                        };
+                        let src = [
+                            channel(v0.color.r(), v1.color.r(), v2.color.r()) * alpha,
+                            channel(v0.color.g(), v1.color.g(), v2.color.g()) * alpha,
+                            channel(v0.color.b(), v1.color.b(), v2.color.b()) * alpha,
+                            channel(v0.color.a(), v1.color.a(), v2.color.a()) * alpha,
+                        ];
+                        let dst = &mut canvas[y * width + x];
+                        let keep = 1.0 - src[3];
+                        dst[0] = src[0] + dst[0] * keep;
+                        dst[1] = src[1] + dst[1] * keep;
+                        dst[2] = src[2] + dst[2] * keep;
+                        dst[3] = src[3] + dst[3] * keep;
+                    }
+                }
+            }
+        }
+
+        canvas
+            .into_iter()
+            .flat_map(|pixel| {
+                [
+                    (pixel[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (pixel[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (pixel[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (pixel[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+                ]
+            })
+            .collect()
+    }
+
+    fn edge(a: Pos2, b: Pos2, c: Pos2) -> f32 {
+        (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+    }
+
+    #[test]
+    fn responsive_layouts_stay_inside_the_viewport() {
+        for (width, height) in [
+            (1400.0, 900.0),
+            (1100.0, 700.0),
+            (900.0, 600.0),
+            (800.0, 560.0),
+            (700.0, 500.0),
+        ] {
+            let (mut app, _params, gui) = test_app();
+            let ctx = egui::Context::default();
+            theme::apply_theme(&ctx);
+            run_frame(&ctx, &mut app, &gui, vec2(width, height), 0.0, vec![]);
+
+            let metrics = app
+                .last_metrics
+                .unwrap_or_else(|| panic!("no render metrics at {width}x{height}"));
+            let eps = 1.0;
+            assert!(metrics.viewport.width() > 0.0);
+            assert!(metrics.content.left() >= metrics.viewport.left() - eps);
+            assert!(metrics.content.right() <= metrics.viewport.right() + eps);
+            assert!(metrics.content.top() >= metrics.viewport.top() - eps);
+            assert!(metrics.content.bottom() <= metrics.viewport.bottom() + eps);
+            assert!(
+                metrics.min_panel_width >= 0.0,
+                "negative panel width at {width}x{height}: {}",
+                metrics.min_panel_width
+            );
+
+            let plan = LayoutPlan::for_viewport(vec2(width, height));
+            assert!(plan.left_width >= 0.0);
+            assert!(plan.right_width >= 0.0);
+            assert!(plan.centre_width > 0.0);
+            assert!(plan.min_panel_width() >= 0.0);
+            if width >= 820.0 {
+                assert!(plan.centre_width >= 280.0);
+            }
+            if height < 620.0 {
+                assert!(metrics.scroll_main, "expected main scroll at {height}px");
+            } else {
+                assert!(!metrics.scroll_main, "unexpected scroll at {height}px");
+            }
+        }
+    }
+
+    #[test]
+    fn keyswitch_click_changes_articulation_and_keeps_rendering() {
+        let (mut app, params, gui) = test_app();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+
+        run_frame(&ctx, &mut app, &gui, vec2(1100.0, 700.0), 0.0, vec![]);
+        let pills = app.pill_rects.clone();
+        assert!(
+            pills.len() >= 2,
+            "expected at least two keyswitch pills, got {}",
+            pills.len()
+        );
+        assert_eq!(params.articulation.value(), 0);
+
+        let target = pills[1].center();
+        run_frame(
+            &ctx,
+            &mut app,
+            &gui,
+            vec2(1100.0, 700.0),
+            0.1,
+            vec![Event::PointerMoved(target)],
+        );
+        run_frame(
+            &ctx,
+            &mut app,
+            &gui,
+            vec2(1100.0, 700.0),
+            0.2,
+            vec![Event::PointerButton {
+                pos: target,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            }],
+        );
+        run_frame(
+            &ctx,
+            &mut app,
+            &gui,
+            vec2(1100.0, 700.0),
+            0.3,
+            vec![Event::PointerButton {
+                pos: target,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::default(),
+            }],
+        );
+        // One more frame proves the editor still paints after the selection.
+        run_frame(&ctx, &mut app, &gui, vec2(1100.0, 700.0), 0.4, vec![]);
+
+        assert_eq!(params.articulation.value(), 1);
+        assert!(app.last_metrics.is_some());
+        assert!(!app.pill_rects.is_empty());
+    }
+
+    #[test]
+    fn audition_keyboard_press_hold_drag_and_release() {
+        let layout = KeyboardLayout::new(Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 46.0)));
+        let mut state = AuditionState::default();
+        let c3 = layout.white_key_center(0);
+        let d3 = layout.white_key_center(1);
+        let c_sharp3 = layout.black_key_center(0, 0);
+
+        // Press once: one note-on, no repeats while held.
+        assert_eq!(
+            state.update(true, Some(c3), &layout),
+            vec![AuditionEvent::NoteOn(48)]
+        );
+        assert!(state.update(true, Some(c3), &layout).is_empty());
+        assert!(
+            state
+                .update(true, Some(c3 + vec2(1.0, 0.0)), &layout)
+                .is_empty()
+        );
+
+        // Drag to another white key: old note off, new note on.
+        assert_eq!(
+            state.update(true, Some(d3), &layout),
+            vec![AuditionEvent::NoteOff(48), AuditionEvent::NoteOn(50)]
+        );
+
+        // Drag onto a black key: black keys have priority in hit testing.
+        assert_eq!(
+            state.update(true, Some(c_sharp3), &layout),
+            vec![AuditionEvent::NoteOff(50), AuditionEvent::NoteOn(49)]
+        );
+
+        // Drag off the keys: release, and do not repeat the note-off.
+        let outside = pos2(-10.0, -10.0);
+        assert_eq!(
+            state.update(true, Some(outside), &layout),
+            vec![AuditionEvent::NoteOff(49)]
+        );
+        assert!(state.update(true, Some(outside), &layout).is_empty());
+        assert!(state.update(false, None, &layout).is_empty());
+
+        // Press again after release, then release the state explicitly (used
+        // when the articulation changes and the SFZ is swapped).
+        assert_eq!(
+            state.update(true, Some(c3), &layout),
+            vec![AuditionEvent::NoteOn(48)]
+        );
+        assert_eq!(state.release(), Some(48));
+        assert_eq!(state.release(), None);
+    }
+
+    #[test]
+    fn audition_keyboard_ui_does_not_change_articulation() {
+        let (mut app, params, gui) = test_app();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+
+        run_frame(&ctx, &mut app, &gui, vec2(1100.0, 700.0), 0.0, vec![]);
+        let keys = app
+            .audition_keys_rect
+            .expect("audition keyboard should be laid out");
+        let target = KeyboardLayout::new(keys).white_key_center(3);
+
+        run_frame(
+            &ctx,
+            &mut app,
+            &gui,
+            vec2(1100.0, 700.0),
+            0.1,
+            vec![Event::PointerMoved(target)],
+        );
+        run_frame(
+            &ctx,
+            &mut app,
+            &gui,
+            vec2(1100.0, 700.0),
+            0.2,
+            vec![Event::PointerButton {
+                pos: target,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::default(),
+            }],
+        );
+        assert_eq!(app.audition.held_note, Some(53)); // F3
+        assert_eq!(params.articulation.value(), 0);
+
+        run_frame(
+            &ctx,
+            &mut app,
+            &gui,
+            vec2(1100.0, 700.0),
+            0.3,
+            vec![Event::PointerButton {
+                pos: target,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::default(),
+            }],
+        );
+        assert_eq!(app.audition.held_note, None);
+        assert_eq!(params.articulation.value(), 0);
+        assert!(app.last_metrics.is_some());
+    }
+
+    #[test]
+    fn changing_articulation_releases_audition_note_first() {
+        let (mut app, params, gui) = test_app();
+        app.audition.held_note = Some(60);
+        let setter = gui.param_setter();
+        app.select_articulation(&setter, 0, 1);
+        assert_eq!(app.audition.held_note, None);
+        assert_eq!(params.articulation.value(), 1);
     }
 }

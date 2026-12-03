@@ -110,6 +110,146 @@ enum HiddenChange {
     Toggle,
 }
 
+/// A resize the host has to forward to the plugin view (`IPlugView::onSize`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EditorResizePlan {
+    size: (i32, i32),
+    from_plugin: bool,
+}
+
+fn valid_editor_size((width, height): (i32, i32)) -> bool {
+    width > 0 && height > 0
+}
+
+/// Resize bookkeeping shared by the X11 parent and the plugin view.
+///
+/// The host owns the X11 parent window while the plugin owns the child view.
+/// A parent `ConfigureNotify` means the view must be told about the new size,
+/// and a plugin `IPlugFrame::resizeView` request means the parent must follow.
+/// This state makes both directions converge instead of fighting, and keeps a
+/// size from being sent to the plugin on every UI frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EditorResizeState {
+    /// Size the plugin view currently reports as accepted.
+    applied: Option<(i32, i32)>,
+    /// Parent size the plugin refused (fixed-size editors).  Re-sending it
+    /// would fight a window manager that keeps forcing that geometry.
+    rejected_parent: Option<(i32, i32)>,
+    /// Size the view had just before the latest window-manager resize.
+    stale_plugin: Option<(i32, i32)>,
+    /// Size the editor opened with.
+    initial: (i32, i32),
+}
+
+impl EditorResizeState {
+    fn new(applied: (i32, i32)) -> Self {
+        Self {
+            applied: Some(applied),
+            rejected_parent: None,
+            stale_plugin: None,
+            initial: applied,
+        }
+    }
+
+    /// Whether `size` is an echo of geometry the plugin had before the host
+    /// resized its window.
+    ///
+    /// baseview/egui can queue an `IPlugFrame::resizeView` for the size the
+    /// view had when the editor was still at its opening size.  The host drains
+    /// that request on the next poll, after the window manager already made the
+    /// window bigger; honoring it would shrink the editor back and undo the
+    /// maximize.
+    fn is_stale_plugin_request(&self, size: (i32, i32)) -> bool {
+        size == self.initial || self.stale_plugin == Some(size)
+    }
+
+    /// Whether a plugin resize request must be ignored: either the size is
+    /// already applied, or it is an echo of pre-resize/opening geometry.
+    fn is_ignored_plugin_request(&self, size: (i32, i32)) -> bool {
+        Some(size) == self.applied || self.is_stale_plugin_request(size)
+    }
+
+    /// Decides whether the plugin needs to be told about a size change.
+    ///
+    /// A size requested by the plugin wins over the parent geometry: the user
+    /// dragged something inside the editor and the host must follow.  Requests
+    /// identical to the applied size, echoes of the pre-resize geometry, and
+    /// invalid ones are ignored.
+    fn plan(
+        &self,
+        parent: Option<(i32, i32)>,
+        plugin: Option<(i32, i32)>,
+    ) -> Option<EditorResizePlan> {
+        if let Some(size) = plugin.filter(|size| valid_editor_size(*size))
+            && !self.is_ignored_plugin_request(size)
+        {
+            return Some(EditorResizePlan {
+                size,
+                from_plugin: true,
+            });
+        }
+        let size = parent.filter(|size| valid_editor_size(*size))?;
+        if self.rejected_parent == Some(size) || Some(size) == self.applied {
+            return None;
+        }
+        Some(EditorResizePlan {
+            size,
+            from_plugin: false,
+        })
+    }
+
+    /// Records the size the plugin accepted for `plan`.
+    fn note_applied(&mut self, plan: EditorResizePlan, accepted: (i32, i32)) {
+        let accepted = if valid_editor_size(accepted) {
+            accepted
+        } else {
+            plan.size
+        };
+        let previous = self.applied;
+        self.applied = Some(accepted);
+        // A fixed-size plugin refusing the WM geometry is remembered so the
+        // host does not retry that same geometry on every frame.
+        self.rejected_parent = (!plan.from_plugin && accepted != plan.size).then_some(plan.size);
+        if plan.from_plugin {
+            // A plugin-driven resize is the source of truth: stop treating
+            // any old geometry as a stale echo.
+            self.stale_plugin = None;
+        } else {
+            self.stale_plugin = previous.filter(|size| *size != accepted);
+        }
+    }
+
+    /// Records a failed `resize_editor` call.
+    fn note_failed(&mut self, plan: EditorResizePlan) {
+        if plan.from_plugin {
+            // Keep `applied` untouched so the next poll can retry if the
+            // plugin asks again.
+            return;
+        }
+        let previous = self.applied;
+        self.applied = Some(plan.size);
+        self.rejected_parent = Some(plan.size);
+        self.stale_plugin = previous.filter(|size| *size != plan.size);
+    }
+}
+
+/// Optional stderr diagnostics for native editor window lifecycle.
+///
+/// `RUST_LOG=klyntone::native_editor=debug` prints the same messages through
+/// `tracing`; `KLYNTONE_NATIVE_EDITOR_TRACE=1` (or the Orchestra-specific
+/// `KLYNTONE_ORCHESTRA_TRACE`) forces them to stderr even without a subscriber.
+fn editor_trace(args: std::fmt::Arguments<'_>) {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    tracing::debug!(target: "klyntone::native_editor", "{args}");
+    let enabled = *ENABLED.get_or_init(|| {
+        std::env::var_os("KLYNTONE_NATIVE_EDITOR_TRACE").is_some()
+            || std::env::var_os("KLYNTONE_ORCHESTRA_TRACE").is_some()
+    });
+    if enabled {
+        eprintln!("[klyntone-native-editor] {args}");
+    }
+}
+
 /// Actions published through `_NET_WM_ALLOWED_ACTIONS`; both editor window
 /// kinds accept resizes from the plugin.
 fn allowed_action_names(can_resize: bool) -> &'static [&'static [u8]] {
@@ -290,6 +430,9 @@ struct Vst3EditorWindow {
     shared: Arc<SharedVst3>,
     x11: X11ParentWindow,
     close_requested: bool,
+    resize: EditorResizeState,
+    /// Last observed state of the plugin view, used only for diagnostics.
+    view_open: bool,
 }
 
 impl Vst3EditorWindow {
@@ -304,7 +447,7 @@ impl Vst3EditorWindow {
             let plugin = shared.lock();
             plugin.get_editor_size().unwrap_or((880, 620))
         };
-        let x11 = X11ParentWindow::create(
+        let mut x11 = X11ParentWindow::create(
             title,
             width,
             height,
@@ -312,17 +455,41 @@ impl Vst3EditorWindow {
             cascade,
             request_hyprland_float,
         )?;
-        let result = shared
-            .lock()
-            .open_editor(WindowHandle::from_x11(x11.window));
-        if let Err(error) = result {
-            x11.destroy();
-            return Err(format!("No se pudo abrir el editor VST3: {error}"));
-        }
+        let result = {
+            let mut plugin = shared.lock();
+            match plugin.open_editor(WindowHandle::from_x11(x11.window)) {
+                Ok(()) => Ok((
+                    plugin.is_editor_open(),
+                    // The attached view reports its physical size, which already
+                    // includes the content scale factor.  `get_editor_size`
+                    // before attaching can be logical-sized, so prefer this one
+                    // or the editor would start clipped.
+                    plugin.attached_editor_size().ok().flatten(),
+                )),
+                Err(error) => Err(error),
+            }
+        };
+        let (view_open, attached) = match result {
+            Ok(result) => result,
+            Err(error) => {
+                x11.destroy();
+                return Err(format!("No se pudo abrir el editor VST3: {error}"));
+            }
+        };
+        let view_size = attached.unwrap_or((width, height));
+        x11.resize(view_size.0, view_size.1);
+        editor_trace(format_args!(
+            "opened VST3 editor 0x{:x} at {:?} (requested {:?})",
+            x11.window,
+            view_size,
+            (width, height)
+        ));
         Ok(Self {
             shared: Arc::clone(shared),
             x11,
             close_requested: false,
+            resize: EditorResizeState::new(view_size),
+            view_open,
         })
     }
 
@@ -332,20 +499,64 @@ impl Vst3EditorWindow {
             self.close_requested = true;
             return WindowEvent::None;
         }
+        // The window manager may have resized the parent (maximize, snap,
+        // tiling).  The plugin view only follows when it is told, so read the
+        // latest parent geometry even when no X event was acted on.
+        let parent = Some(self.x11.size());
         let Ok(mut plugin) = self.shared.plugin.try_lock() else {
             return event;
         };
         // VSTGUI editors (and other IRunLoop users) only paint and process
         // events when the host services their timers/fds.
         plugin.service_run_loop();
-        if let Some((width, height)) = plugin.take_editor_resize_request() {
-            drop(plugin);
-            self.x11.resize(width, height);
+        let view_open = plugin.is_editor_open();
+        if self.view_open && !view_open {
+            editor_trace(format_args!(
+                "plugin detached its editor view (is_editor_open=false)"
+            ));
+        }
+        self.view_open = view_open;
+        let plugin_request = plugin.take_editor_resize_request();
+        if let Some(request) = plugin_request {
+            if self.resize.is_ignored_plugin_request(request) {
+                editor_trace(format_args!(
+                    "ignoring stale plugin resize request {request:?}"
+                ));
+            } else {
+                editor_trace(format_args!("plugin resize request {request:?}"));
+            }
+        }
+        let Some(plan) = self.resize.plan(parent, plugin_request) else {
+            return event;
+        };
+        match plugin.resize_editor(plan.size.0, plan.size.1) {
+            Ok(accepted) => {
+                self.resize.note_applied(plan, accepted);
+                editor_trace(format_args!(
+                    "{} resize {:?} -> accepted {:?}",
+                    if plan.from_plugin { "plugin" } else { "parent" },
+                    plan.size,
+                    accepted
+                ));
+                drop(plugin);
+                // A fixed-size plugin may accept something else than the WM
+                // asked for: keep the parent in sync so no blank area remains.
+                self.x11.resize(accepted.0, accepted.1);
+            }
+            Err(error) => {
+                self.resize.note_failed(plan);
+                editor_trace(format_args!(
+                    "resize {:?} from {} failed: {error}",
+                    plan.size,
+                    if plan.from_plugin { "plugin" } else { "parent" }
+                ));
+            }
         }
         event
     }
 
     fn close(&mut self) {
+        editor_trace(format_args!("closing VST3 editor window"));
         let _ = self.shared.lock().close_editor();
         self.x11.destroy();
     }
@@ -369,7 +580,7 @@ impl Vst2EditorWindow {
         if !shared.has_editor {
             return Err("el plugin VST2 no tiene editor nativo".to_string());
         }
-        let x11 =
+        let mut x11 =
             X11ParentWindow::create(title, 820, 620, parent_x11, cascade, request_hyprland_float)?;
         {
             let mut plugin = shared.lock();
@@ -700,6 +911,9 @@ struct X11ParentWindow {
     screen_width: u16,
     screen_height: u16,
     control_bar: Option<ControlBarWindow>,
+    /// Latest client-area size, kept current from `ConfigureNotify` and from
+    /// the resizes the host issues itself.
+    size: (i32, i32),
     wm_delete: u32,
     net_wm_state: u32,
     hidden_atom: u32,
@@ -886,6 +1100,7 @@ impl X11ParentWindow {
             screen_width: screen.width_in_pixels,
             screen_height: screen.height_in_pixels,
             control_bar,
+            size: (width as i32, height as i32),
             wm_delete,
             net_wm_state,
             hidden_atom,
@@ -896,10 +1111,25 @@ impl X11ParentWindow {
         })
     }
 
-    fn resize(&self, width: i32, height: i32) {
-        if width <= 0 || height <= 0 {
+    fn size(&self) -> (i32, i32) {
+        self.size
+    }
+
+    /// Resizes the parent and records the new client size immediately, so the
+    /// next `poll` does not treat our own `ConfigureNotify` as a new request.
+    fn resize(&mut self, width: i32, height: i32) {
+        if !valid_editor_size((width, height)) {
             return;
         }
+        let size = (width, height);
+        if size == self.size {
+            return;
+        }
+        editor_trace(format_args!(
+            "configure parent 0x{:x} {:?} -> {:?}",
+            self.window, self.size, size
+        ));
+        self.size = size;
         let _ = self.connection.configure_window(
             self.window,
             &ConfigureWindowAux::new()
@@ -943,28 +1173,48 @@ impl X11ParentWindow {
                         None => {}
                     }
                 }
+                Event::ConfigureNotify(configure) if configure.window == self.window => {
+                    let size = (configure.width as i32, configure.height as i32);
+                    if valid_editor_size(size) && size != self.size {
+                        editor_trace(format_args!(
+                            "ConfigureNotify 0x{:x} {:?} -> {:?}",
+                            self.window, self.size, size
+                        ));
+                        self.size = size;
+                    }
+                }
                 Event::ClientMessage(message) => {
                     let data = message.data.as_data32();
                     if data[0] == self.wm_delete {
+                        editor_trace(format_args!(
+                            "WM_DELETE_WINDOW on 0x{:x} -> close",
+                            self.window
+                        ));
                         return WindowEvent::Close;
                     }
                     if message.type_ == self.net_wm_state {
                         let targets_hidden =
                             data[1] == self.hidden_atom || data[2] == self.hidden_atom;
                         if targets_hidden && let Some(change) = hidden_change(data[0]) {
+                            editor_trace(format_args!(
+                                "_NET_WM_STATE action {data:?} targets HIDDEN -> {change:?}"
+                            ));
                             target_hidden = hidden_after(target_hidden, change);
                         }
                     } else if message.type_ == self.wm_change_state
                         && let Some(change) = hidden_change_for_wm_state(data[0])
                     {
+                        editor_trace(format_args!("WM_CHANGE_STATE {data:?} -> {change:?}"));
                         target_hidden = hidden_after(target_hidden, change);
                     }
                 }
                 Event::MapNotify(notify) if notify.window == self.window => {
+                    editor_trace(format_args!("MapNotify 0x{:x} -> show", self.window));
                     target_hidden = false;
                 }
                 // Covers WMs that iconify by unmapping without a ClientMessage.
                 Event::UnmapNotify(notify) if notify.window == self.window => {
+                    editor_trace(format_args!("UnmapNotify 0x{:x} -> hide", self.window));
                     target_hidden = true;
                 }
                 _ => {}
@@ -998,6 +1248,7 @@ impl X11ParentWindow {
         if self.hidden {
             return;
         }
+        editor_trace(format_args!("hide editor window 0x{:x}", self.window));
         self.hidden = true;
         self.set_hidden_state_property(true);
         if let Some(bar) = &self.control_bar {
@@ -1009,6 +1260,7 @@ impl X11ParentWindow {
 
     fn show(&mut self) {
         if self.hidden {
+            editor_trace(format_args!("show editor window 0x{:x}", self.window));
             self.hidden = false;
             self.set_hidden_state_property(false);
         }
@@ -1155,6 +1407,128 @@ mod tests {
         assert_eq!(hints[2], MWM_DECOR_ALL);
         assert_ne!(hints[2] & MWM_DECOR_ALL, 0);
         assert_eq!(motif_wm_hints(false)[2], 0);
+    }
+
+    #[test]
+    fn parent_resize_is_forwarded_once() {
+        let mut state = EditorResizeState::new((1100, 700));
+        // Same geometry as the view: nothing to do.
+        assert_eq!(state.plan(Some((1100, 700)), None), None);
+        let plan = state
+            .plan(Some((1920, 1080)), None)
+            .expect("maximize must request onSize");
+        assert_eq!(plan.size, (1920, 1080));
+        assert!(!plan.from_plugin);
+        state.note_applied(plan, (1920, 1080));
+        // The following ConfigureNotify repeats the size we just applied.
+        assert_eq!(state.plan(Some((1920, 1080)), None), None);
+    }
+
+    #[test]
+    fn plugin_request_wins_over_parent_geometry() {
+        let mut state = EditorResizeState::new((1100, 700));
+        let plan = state
+            .plan(Some((1920, 1080)), Some((1440, 900)))
+            .expect("plugin resize request");
+        assert_eq!(plan.size, (1440, 900));
+        assert!(plan.from_plugin);
+        state.note_applied(plan, (1440, 900));
+        // The parent will report the size the host configured for the plugin.
+        assert_eq!(state.plan(Some((1440, 900)), None), None);
+    }
+
+    #[test]
+    fn stale_plugin_request_does_not_undo_window_manager_resize() {
+        // Regression for the real trace: open at 1100x700, maximize to
+        // 1920x1003, then baseview's queued resizeView echoes the opening size.
+        let mut state = EditorResizeState::new((1100, 700));
+        let plan = state
+            .plan(Some((1920, 1003)), None)
+            .expect("window-manager maximize");
+        state.note_applied(plan, (1920, 1003));
+
+        assert_eq!(state.plan(Some((1920, 1003)), Some((1100, 700))), None);
+        // The stale request may be repeated on several polls.
+        assert_eq!(state.plan(Some((1920, 1003)), Some((1100, 700))), None);
+
+        // A legitimately different plugin request must still be honored.
+        let plan = state
+            .plan(Some((1920, 1003)), Some((1440, 900)))
+            .expect("legit plugin resize");
+        assert!(plan.from_plugin);
+        assert_eq!(plan.size, (1440, 900));
+        state.note_applied(plan, (1440, 900));
+        assert_eq!(state.plan(Some((1440, 900)), None), None);
+    }
+
+    #[test]
+    fn opening_and_previous_sizes_stay_stale_after_more_resizes() {
+        let mut state = EditorResizeState::new((1100, 700));
+        let plan = state
+            .plan(Some((1920, 1003)), None)
+            .expect("first parent resize");
+        state.note_applied(plan, (1920, 1003));
+
+        let plan = state
+            .plan(Some((1600, 900)), None)
+            .expect("second parent resize");
+        state.note_applied(plan, (1600, 900));
+
+        // Echo of the opening size and of the size before the last resize.
+        assert_eq!(state.plan(Some((1600, 900)), Some((1100, 700))), None);
+        assert_eq!(state.plan(Some((1600, 900)), Some((1920, 1003))), None);
+
+        // Any other plugin size is still a real request.
+        let plan = state
+            .plan(Some((1600, 900)), Some((1300, 800)))
+            .expect("legit plugin resize");
+        assert!(plan.from_plugin);
+        assert_eq!(plan.size, (1300, 800));
+    }
+
+    #[test]
+    fn plugin_request_equal_to_applied_is_ignored() {
+        let state = EditorResizeState::new((1100, 700));
+        assert_eq!(state.plan(Some((1100, 700)), Some((1100, 700))), None);
+        // An invalid plugin request must not override a pending parent resize.
+        let plan = state
+            .plan(Some((1600, 900)), Some((0, 0)))
+            .expect("parent resize still applies");
+        assert_eq!(plan.size, (1600, 900));
+        assert!(!plan.from_plugin);
+    }
+
+    #[test]
+    fn fixed_size_plugin_does_not_fight_the_window_manager() {
+        let mut state = EditorResizeState::new((1100, 700));
+        let plan = state
+            .plan(Some((1920, 1080)), None)
+            .expect("first parent resize");
+        // The plugin accepts its fixed size instead of the WM geometry.
+        state.note_applied(plan, (1100, 700));
+        assert_eq!(state.plan(Some((1920, 1080)), None), None);
+        // A genuinely new geometry is still attempted.
+        assert_eq!(
+            state.plan(Some((1600, 900)), None).map(|plan| plan.size),
+            Some((1600, 900))
+        );
+    }
+
+    #[test]
+    fn failed_resize_does_not_retry_the_same_parent_size() {
+        let mut state = EditorResizeState::new((1100, 700));
+        let plan = state.plan(Some((1920, 1080)), None).expect("parent resize");
+        state.note_failed(plan);
+        assert_eq!(state.plan(Some((1920, 1080)), None), None);
+    }
+
+    #[test]
+    fn invalid_sizes_are_never_forwarded() {
+        let state = EditorResizeState::new((1100, 700));
+        assert_eq!(state.plan(Some((0, 700)), None), None);
+        assert_eq!(state.plan(Some((1100, -1)), None), None);
+        assert_eq!(state.plan(None, Some((0, 0))), None);
+        assert_eq!(state.plan(None, None), None);
     }
 
     #[test]

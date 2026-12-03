@@ -69,12 +69,29 @@ pub struct OrchestraParams {
     /// Performance macro sent as CC74.
     #[id = "mod_cc"]
     pub modulation: FloatParam,
+
+    /// Synthetic mixer dry level (0 = silent, 1 = unity).
+    #[id = "mic_close"]
+    pub mic_close: FloatParam,
+
+    /// Synthetic short room reverb send.
+    #[id = "mic_room"]
+    pub mic_room: FloatParam,
+
+    /// Synthetic long hall reverb send.
+    #[id = "mic_hall"]
+    pub mic_hall: FloatParam,
 }
 
 fn macro_param(name: &'static str, default: f32) -> FloatParam {
     FloatParam::new(name, default, FloatRange::Linear { min: 0.0, max: 1.0 })
         .with_step_size(1.0 / 127.0)
         .with_smoother(SmoothingStyle::Linear(10.0))
+}
+
+fn mixer_param(name: &'static str, default: f32) -> FloatParam {
+    FloatParam::new(name, default, FloatRange::Linear { min: 0.0, max: 1.0 })
+        .with_smoother(SmoothingStyle::Linear(20.0))
 }
 
 impl Default for OrchestraParams {
@@ -96,6 +113,9 @@ impl Default for OrchestraParams {
             expression: macro_param("Expression", 0.58),
             vibrato: macro_param("Vibrato", 0.24),
             modulation: macro_param("Modulation", 0.72),
+            mic_close: mixer_param("Mic Close", 0.72),
+            mic_room: mixer_param("Mic Room", 0.38),
+            mic_hall: mixer_param("Mic Hall", 0.22),
         }
     }
 }
@@ -279,7 +299,7 @@ impl Plugin for KlyntoneOrchestra {
     const VENDOR: &'static str = "Klyntone";
     const URL: &'static str = "https://github.com/dantejvar28/Klyntone";
     const EMAIL: &'static str = "hello@klyntone.local";
-    const VERSION: &'static str = "0.1.0";
+    const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 
     const AUDIO_IO_LAYOUTS: &'static [AudioIOLayout] = &[AudioIOLayout {
         main_input_channels: None,
@@ -309,7 +329,18 @@ impl Plugin for KlyntoneOrchestra {
             },
             1.0,
         );
-        let settings = EguiNiceSettings::new().with_tile("Klyntone Orchestra");
+        let settings = EguiNiceSettings::new()
+            .with_tile("Klyntone Orchestra")
+            .with_resize_hint(ResizeHint::resizable().with_min_max_logical_size(
+                Some(nice_plug::editor::dpi::LogicalSize {
+                    width: 700.0,
+                    height: 500.0,
+                }),
+                Some(nice_plug::editor::dpi::LogicalSize {
+                    width: 1920.0,
+                    height: 1200.0,
+                }),
+            ));
         let manifest = self.ensure_manifest();
         let app = OrchestraApp::new(
             self.params.clone(),
@@ -393,6 +424,11 @@ impl Plugin for KlyntoneOrchestra {
         }
 
         let gain = db_to_gain(self.params.gain.smoothed.next());
+        self.engine.set_mic_mix(
+            self.params.mic_close.value(),
+            self.params.mic_room.value(),
+            self.params.mic_hall.value(),
+        );
         let started = Instant::now();
 
         let output = buffer.as_slice();
@@ -470,6 +506,9 @@ mod tests {
             "expr_cc",
             "vib_cc",
             "mod_cc",
+            "mic_close",
+            "mic_room",
+            "mic_hall",
         ] {
             assert!(
                 ids.contains(&expected.to_owned()),
