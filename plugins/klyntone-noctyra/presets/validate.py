@@ -4,15 +4,16 @@
 The script parses `src/lib.rs` (never hardcodes the parameter list) and checks:
 
   * every value key is a real, stable parameter ID;
-  * every preset carries the full 92-parameter set (54 global/Layer I +
-    38 Layer II);
+  * every preset carries the full 108-parameter set (54 global/Layer I +
+    38 Layer II + 7 arp + 9 reverb);
   * values are inside the ranges declared in `NoctyraParams::default()`;
   * integers and booleans have the right JSON type;
   * Layer II is silent in single presets and audible in dual/split presets;
+  * arp latch and reverb on/off are coherent with their mix;
   * names are unique and free of third-party/film references;
   * categories are valid and balanced (>= 6 Pad, 4 Brass, 4 Strings,
-    4 Keys, 4 Lead, 4 FX);
-  * the bank has 20-30 presets and no preset duplicates another;
+    4 Keys, 4 Lead, 6 Arp, 4 FX);
+  * the bank has 38-42 presets and no preset duplicates another;
   * no audio or sample files slipped into `presets/`.
 
 Usage:
@@ -35,11 +36,19 @@ DEFAULT_PRESETS = HERE / "presets.json"
 LIB_RS = HERE.parent / "src" / "lib.rs"
 
 SCHEMA = "klyntone.noctyra.presets"
-SCHEMA_VERSION = 2
-EXPECTED_PARAM_COUNT = 92
-CATEGORIES = ["Pad", "Brass", "Strings", "Keys", "Lead", "FX"]
-MIN_PER_CATEGORY = {"Pad": 6, "Brass": 4, "Strings": 4, "Keys": 4, "Lead": 4, "FX": 4}
-MIN_PRESETS, MAX_PRESETS = 20, 30
+SCHEMA_VERSION = 3
+EXPECTED_PARAM_COUNT = 108
+CATEGORIES = ["Pad", "Brass", "Strings", "Keys", "Lead", "Arp", "FX"]
+MIN_PER_CATEGORY = {
+    "Pad": 6,
+    "Brass": 4,
+    "Strings": 4,
+    "Keys": 4,
+    "Lead": 4,
+    "Arp": 6,
+    "FX": 4,
+}
+MIN_PRESETS, MAX_PRESETS = 38, 42
 AUDIO_SUFFIXES = {".wav", ".wave", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".opus", ".mid", ".midi", ".sf2", ".sfz"}
 
 # Originality guard: these strings must not appear in preset names.
@@ -180,6 +189,15 @@ def _parse_expr(expr: str) -> dict:
     if m:
         return {"kind": "bool", "default": m.group(1) == "true"}
 
+    if re.fullmatch(r"arp_mode_param\(\)", e):
+        return {"kind": "int", "min": 0, "max": 5, "default": 0}
+
+    if re.fullmatch(r"arp_rate_param\(\)", e):
+        return {"kind": "int", "min": 0, "max": 5, "default": 1}
+
+    if re.fullmatch(r"reverb_mode_param\(\)", e):
+        return {"kind": "int", "min": 0, "max": 2, "default": 0}
+
     m = re.search(
         r'\bFloatParam::new\(\s*"[^"]*", (-?[\d.]+), FloatRange::Linear '
         r"\{ min: (-?[\d.]+), max: (-?[\d.]+),? \},? \)",
@@ -296,6 +314,8 @@ def validate(doc, specs: dict[str, dict], presets_dir: Path) -> tuple[list[str],
     seen_values: dict[str, str] = {}
     category_counts: Counter[str] = Counter()
     layer_mode_counts: Counter[int] = Counter()
+    arp_on_count = 0
+    reverb_on_count = 0
 
     for index, preset in enumerate(presets):
         label = f"presets[{index}]"
@@ -438,6 +458,36 @@ def validate(doc, specs: dict[str, dict], presets_dir: Path) -> tuple[list[str],
                 # Type/range errors are already reported above.
                 pass
 
+        # Arpeggiator / reverb coherence.
+        if not unknown and not missing:
+            try:
+                arp_on = values["arp_on"] is True
+                if arp_on:
+                    arp_on_count += 1
+                elif values["arp_latch"] is True:
+                    fail(
+                        errors,
+                        f"{label} ({name}): arp_latch must be false when arp_on is false",
+                    )
+
+                reverb_on = values["reverb_on"] is True
+                reverb_mix = float(values["reverb_mix"])
+                if reverb_on:
+                    reverb_on_count += 1
+                    if reverb_mix <= 0.0:
+                        fail(
+                            errors,
+                            f"{label} ({name}): reverb_on is true but reverb_mix is 0",
+                        )
+                elif reverb_mix != 0.0:
+                    fail(
+                        errors,
+                        f"{label} ({name}): reverb_on is false but reverb_mix is not 0",
+                    )
+            except (KeyError, TypeError, ValueError):
+                # Type/range errors are already reported above.
+                pass
+
     for category in CATEGORIES:
         minimum = MIN_PER_CATEGORY[category]
         if category_counts[category] < minimum:
@@ -455,6 +505,8 @@ def validate(doc, specs: dict[str, dict], presets_dir: Path) -> tuple[list[str],
         "count": count,
         "categories": dict(category_counts),
         "layer_modes": dict(layer_mode_counts),
+        "arp_on": arp_on_count,
+        "reverb_on": reverb_on_count,
         "parameters": len(specs),
         "warnings": warnings,
     }
@@ -505,6 +557,8 @@ def main() -> int:
         f"  layers     : {modes.get(0, 0)} single, "
         f"{modes.get(1, 0)} dual, {modes.get(2, 0)} split"
     )
+    print(f"  arp on     : {summary['arp_on']} presets")
+    print(f"  reverb on  : {summary['reverb_on']} presets")
     for category in CATEGORIES:
         print(f"  {category:<10} : {summary['categories'][category]}")
     print("  assets     : no audio/sample files")

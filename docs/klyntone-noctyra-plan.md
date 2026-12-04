@@ -68,6 +68,8 @@ Cada voz:
 - **Portamento/glide**: tiempo o rate, con modo poly/legato.
 - **Pitch bend** y **mod wheel**.
 - **Chorus/tremolo** estéreo.
+- **Reverb 80s**: Plate, Hall y Gated con pre-delay, decay, damping, width y
+  mezcla. Debe sonar a Lexicon/AMS de la época, no a un reverb genérico.
 - **Brilliance** (ajuste de agudos) y **presence**.
 - **Master gain** y medidores L/R.
 - **Voice LEDs** de 8 voces y voice stealing visual.
@@ -100,7 +102,7 @@ Klyntone. No es una copia del panel de Arturia.
   la derecha.
 - Ribbon horizontal debajo, con estela luminosa.
 - 8 LEDs de voces y barras de aftertouch por voz.
-- Chorus/tremolo, brilliance y master a la derecha.
+- Chorus/tremolo, reverb 80s, brilliance y master a la derecha.
 - Navegador de presets en el header, con categorías (Pad, Brass, Strings, Keys,
   Lead, FX).
 - Teclado de audición de 2 octavas con degradado cian→rosa, igual que en
@@ -130,7 +132,7 @@ Klyntone. No es una copia del panel de Arturia.
 | --- | --- | --- |
 | 0. Investigación | Confirmar arquitectura CS-80, mapa de parámetros, elección de filtro y lista de presets. | 3–5 días |
 | 1. Núcleo DSP | 8 voces, VCO A/B, sub, ruido, mezclador, HPF/LPF, ADSR, voice allocation. Tests offline. | 2–3 semanas |
-| 2. Carácter CS-80 | Aftertouch polifónico, ribbon, ring mod, drift, chorus/tremolo, saturación, oversampling. | 2 semanas |
+| 2. Carácter CS-80 | Aftertouch polifónico, ribbon, ring mod, drift, chorus/tremolo, reverb 80s, saturación, oversampling. | 2 semanas |
 | 3. UI | Panel, ribbon, LEDs, presets, teclado de audición, responsive. | 2 semanas |
 | 4. Presets y sonido | 20–30 presets originales inspirados en Blade Runner, ajuste A/B con referencias. | 1–2 semanas |
 | 5. Empaquetado y QA | VST3, instalador, PKGBUILD/AppImage, CPU, tests de regresión. | 1 semana |
@@ -214,96 +216,67 @@ Mockup aprobado; el núcleo DSP se implementó y validó en v0.2.0 (ver §11).
 
 ## 11. Estado de ejecución
 
-**Versión validada:** `klyntone-noctyra` **0.2.0** (workspace independiente en
-`plugins/klyntone-noctyra/`). Fecha de la corrida: 2026-12-03.
+**Versión validada:** `klyntone-noctyra` **0.4.0** (workspace independiente en
+`plugins/klyntone-noctyra/`). Fecha de la corrida: 2026-12-04.
 
 ### 11.1 Evidencia automatizada
 
-Comandos ejecutados desde `plugins/klyntone-noctyra/` (workspace propio):
-
 | Comando | Resultado |
 | --- | --- |
-| `cargo fmt --all -- --check` | ✅ sin diferencias (plugin y workspace raíz) |
-| `cargo test --release` | ✅ **73 tests unitarios + 3 de integración**, 0 fallos, 1 ignorado (`render_design_snapshot`) |
-| `cargo test --release` (workspace raíz) | ✅ suite del host completa, 0 fallos (1 ignorado) |
-| `cargo build --release --locked` | ✅ `target/release/libklyntone_noctyra.so` |
-| `./scripts/bundle-linux.sh` | ✅ `target/bundles/Klyntone Noctyra.vst3` (9.2 MiB) |
-| `cargo run -p klyntone-plugin --bin klyntone-vst3-probe -- …` | ✅ `OK` |
-
-El probe reporta `name = Klyntone Noctyra`, `vendor = Klyntone`,
-`version = 0.2.0`, categoría `Instrument|Synth`, 0 entradas / 1 salida estéreo,
-MIDI in, editor `1100x700`, latencia 0 antes de activar y estado guardado
-(2459 bytes). El probe no envía notas MIDI, por eso su `output peak` es 0.0; la
-evidencia de audio es el render offline de §11.2.
+| `cargo fmt --all -- --check` | ✅ sin diferencias |
+| `cargo test --release` | ✅ **112 tests unitarios + 3 de integración**, 0 fallos, 1 ignorado (`render_design_snapshot`) |
+| `cargo build --release --locked` | ✅ `libklyntone_noctyra.so` |
+| `./scripts/bundle-linux.sh` | ✅ `Klyntone Noctyra.vst3` (9.2 MiB) |
+| `klyntone-vst3-probe` | ✅ `0.4.0`, `Instrument|Synth`, 0 in / 2 out, MIDI, editor 1100×700 |
 
 ### 11.2 Render por preset
 
-Nuevo test de integración `tests/preset_render.rs`. Carga el
-`presets/presets.json` real, aplica los **92 valores nativos** de cada preset a
-`NoctyraParams` por el mismo camino que el editor
-(`preview_normalized` → `_internal_set_normalized_value`), dispara el acorde
-**C3/E3/G3/C4 (48/52/55/60)** y renderiza **2 s estéreo a 48 kHz** por preset
-(bloques de 512 frames, 2× oversampling por defecto).
+`tests/preset_render.rs` carga el banco real, aplica los **108 valores nativos**
+por el mismo camino que el editor, toca C3/E3/G3/C4 y renderiza 2 s estéreo a
+48 kHz por preset.
 
-Resultado de los 28 presets:
+- **40/40 presets** renderizan audio finito y sin clipping.
+- **108/108 IDs** de cada preset existen en `NoctyraParams::param_map()`.
+- **6 presets de arpegio** (`arp_on=true`) y **10 con reverb 80s**
+  (`reverb_on=true`).
+- Capas: 36 single, 3 dual, 1 split.
+- Categorías: 9 Pad · 6 Brass · 6 Strings · 5 Keys · 4 Lead · 6 Arp · 4 FX.
 
-- **28/28 audibles**: peak entre **0.164** y **0.349**, RMS entre **0.032** y
-  **0.113**.
-- **0 muestras NaN/Inf**; **0 clipping** (todos por debajo de 1.0; margen
-  mínimo ≈ 9.1 dB, peak máximo 0.349).
-- **92/92 IDs** de cada preset existen en `NoctyraParams::param_map()`; ningún
-  ID huérfano.
-- 28 presets completos, categorías Pad/Brass/Strings/Keys/Lead/FX.
+### 11.3 Arpegiador y reverb
 
-### 11.3 Dual/split y Layer II
+- Arpegiador sample-accurate: Up/Down/UpDown/DownUp/Random/AsPlayed, rates
+  1/4–1/32, octavas 1–4, gate, swing, latch, tempo del host y MPE.
+- Reverb 80s: FDN estéreo de 8 líneas con Plate, Hall y Gated, pre-delay,
+  decay, damping, width y modulación; sin allocs en audio.
+- UI: chip/popover `ARP` y `REVERB 80s`, panel responsive y captura en
+  `plugins/klyntone-noctyra/design/editor-real.png`.
 
-El banco tiene **4 presets multicapa**:
+### 11.4 CPU (8 voces + reverb, 48 kHz, un núcleo)
 
-| Preset | Modo | Aislamiento probado | Peak Layer II |
-| --- | --- | --- | --- |
-| Chromatic Fog | Dual (1) | balance = 1.0, acorde C3–C4 | 0.1117 |
-| Twin Blade | Dual (1) | balance = 1.0, acorde C3–C4 | 0.2461 |
-| Ember Lead | Dual (1) | balance = 1.0, acorde C3–C4 | 0.3359 |
-| Nocturne Split | Split (2) | nota 67 (> split point 60) | 0.0828 |
-
-En los tres duales se asignan 4 voces de Layer II para el acorde; en el split,
-la nota alta se enruta exclusivamente a Layer II. Todos producen audio finito y
-sin clipping. El test también verifica que Layer I sigue sonando (balance 0.0)
-y que el patch de Layer II es independiente.
-
-### 11.4 CPU (8 voces, 48 kHz, un núcleo)
-
-Medición actual del test `cpu_profile_eight_voices_at_48k` (parche sostenido,
-1 s de audio por factor), coherente con la tabla de referencia del README:
-
-| Oversampling | CPU medida | Objetivo del plan |
-| --- | --- | --- |
-| 1× | **6.18 %** | < 8–10 % |
-| 2× (default) | **11.68 %** | — |
-| 4× | **23.19 %** | realtime (< 100 %) |
+| Oversampling | CPU medida |
+| --- | --- |
+| 1× | **6.18 %** |
+| 2× (default) | **≈18.0 %** |
+| 4× | **23.19 %** (sin reverb) / offline |
 
 ### 11.5 Empaquetado
 
-- `scripts/bundle-linux.sh` arma el bundle VST3 sin `cargo-nice-plug` y valida
-  los símbolos `GetPluginFactory` / `ModuleEntry` / `ModuleExit`.
+- `scripts/bundle-linux.sh` genera el VST3 y valida los símbolos.
 - `PKGBUILD` instala Orchestra y NOCTYRA en `/usr/lib/vst3/`.
-- `packaging/build-appimage.sh` incluye ambos bundles y el helper
-  `install-vst3.sh`; `bash -n` pasa.
-- No se instaló nada en `~/.vst3` ni se tocó `~/.config`.
+- `packaging/build-appimage.sh` incluye ambos bundles y `install-vst3.sh`.
+- `scripts/install-user.sh` instala ambos en `~/.vst3`.
+- `makepkg --printsrcinfo` y las simulaciones de `package()`/AppDir pasan.
 
 ### 11.6 Pendientes reales
 
-1. **AppImage completo:** `appimagetool` no está instalado en la máquina; el
-   script genera el AppDir pero no el `.AppImage`.
-2. **`makepkg` completo:** `makepkg` existe, pero no se ejecutó el build del
-   paquete Arch (requiere dependencias/red y valida el PKGBUILD de punta a punta).
-3. **QA visual manual:** falta abrir el editor y revisar skyline, glow, teclado,
-   ribbon y estados hover/active a 1100×700 y 700×500 en un host real.
-4. **Carga en DAW:** validar el bundle en Klyntone, Reaper y Ardour (carga,
-   guardado/restauración de estado, aftertouch/MPE real).
-5. **Escucha crítica A/B:** el render automático prueba estabilidad y niveles,
-   no el carácter CS-80; falta la evaluación auditiva de los 28 presets.
-6. **Estrés de 30 s por preset** (§7): el test actual cubre 2 s; ampliar a 30 s
-   queda como regresión opcional más lenta.
-7. **Capa II en la UI:** el DSP y el banco la usan, pero el panel v0.2 solo
-   dibuja Layer I (limitación documentada en el README).
+1. **AppImage completo:** `appimagetool` no está instalado; el AppDir sí está
+   validado.
+2. **`makepkg` completo:** falta generar el `.pkg.tar.zst` final en un entorno
+   con dependencias/red.
+3. **QA manual en DAW:** cargar NOCTYRA en Klyntone, Reaper y Ardour; revisar
+   MPE/aftertouch real, guardado de estado y los 40 presets a oído.
+4. **Estrés de 30 s por preset:** el test actual cubre 2 s; ampliarlo es una
+   regresión opcional más lenta.
+5. **Commit:** los cambios siguen sin commit.
+
+No se hizo commit de estos cambios.

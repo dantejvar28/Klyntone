@@ -4,9 +4,11 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use crate::dsp::arp::{ArpStep, Arpeggiator};
 use crate::dsp::modfx::{Brilliance, Chorus, Tremolo};
 use crate::dsp::oscillator::midi_to_hz;
 use crate::dsp::oversample::Decimator;
+use crate::dsp::reverb::{Reverb, ReverbParams};
 use crate::dsp::voice::{MAX_VOICES, SynthParams, Voice};
 
 // ---------------------------------------------------------------------------
@@ -191,6 +193,31 @@ impl SharedState {
 const MPE_MASTER_CHANNEL_LOW: u8 = 0;
 const MPE_MASTER_CHANNEL_HIGH: u8 = 15;
 
+/// Last per-note MPE expression, keyed by `(channel, note_id)`. The
+/// arpeggiator retriggers a note on every step, often after the previous voice
+/// has fully released, so this table keeps bend-adjacent expression such as
+/// poly pressure, tuning and timbre attached to the original note.
+const NOTE_EXPRESSION_SLOTS: usize = 64;
+
+#[derive(Clone, Copy)]
+struct NoteExpression {
+    valid: bool,
+    channel: u8,
+    note_id: i32,
+    pressure: f32,
+    tuning: f32,
+    timbre: f32,
+}
+
+const EMPTY_NOTE_EXPRESSION: NoteExpression = NoteExpression {
+    valid: false,
+    channel: 0,
+    note_id: 0,
+    pressure: f32::NAN,
+    tuning: f32::NAN,
+    timbre: f32::NAN,
+};
+
 #[inline]
 fn normalize_oversample(value: i32) -> usize {
     match value {
@@ -208,6 +235,7 @@ fn is_master_channel(channel: u8) -> bool {
 pub struct Engine {
     voices: [Voice; MAX_VOICES],
     params: SynthParams,
+    arp: Arpeggiator,
     shared: Arc<SharedState>,
     sample_rate: f32,
     next_seq: u64,
@@ -217,6 +245,8 @@ pub struct Engine {
     chorus: Chorus,
     tremolo: Tremolo,
     brilliance: Brilliance,
+    reverb: Reverb,
+    reverb_params: ReverbParams,
     master_gain: f32,
     master_smooth: f32,
     meter_left: f32,
@@ -228,6 +258,8 @@ pub struct Engine {
     channel_bend: [f32; 16],
     channel_pressure: [f32; 16],
     channel_timbre: [f32; 16],
+    note_expression: [NoteExpression; NOTE_EXPRESSION_SLOTS],
+    note_expression_cursor: usize,
 }
 
 impl Engine {
@@ -236,9 +268,18 @@ impl Engine {
         let over_sample = 2;
         let mut decimator = Decimator::new();
         decimator.set_factor(over_sample);
+        // Reverb is part of the plugin's default patch, but the engine starts
+        // bypassed so offline engine tests that only provide `SynthParams` keep
+        // their previous dry behaviour. The wrapper calls `set_reverb_params()`
+        // on every block.
+        let reverb_params = ReverbParams {
+            on: false,
+            ..ReverbParams::default()
+        };
         Self {
             voices: std::array::from_fn(|i| Voice::new(i as u32 + 1, sr * over_sample as f32)),
             params: SynthParams::default(),
+            arp: Arpeggiator::new(),
             shared,
             sample_rate: sr,
             next_seq: 1,
@@ -248,6 +289,8 @@ impl Engine {
             chorus: Chorus::default(),
             tremolo: Tremolo::default(),
             brilliance: Brilliance::default(),
+            reverb: Reverb::default(),
+            reverb_params,
             master_gain: 1.0,
             master_smooth: 1.0,
             meter_left: 0.0,
@@ -257,6 +300,8 @@ impl Engine {
             channel_bend: [0.0; 16],
             channel_pressure: [0.0; 16],
             channel_timbre: [0.5; 16],
+            note_expression: [EMPTY_NOTE_EXPRESSION; NOTE_EXPRESSION_SLOTS],
+            note_expression_cursor: 0,
         }
     }
 
@@ -271,6 +316,8 @@ impl Engine {
         }
         self.chorus.prepare(self.sample_rate);
         self.brilliance.prepare(self.sample_rate);
+        self.reverb.prepare(self.sample_rate);
+        self.reverb.set_params(self.reverb_params);
         self.reset();
     }
 
@@ -278,10 +325,12 @@ impl Engine {
         for voice in &mut self.voices {
             voice.kill();
         }
+        self.arp.reset();
         self.decimator.reset();
         self.chorus.reset();
         self.tremolo.reset();
         self.brilliance.reset();
+        self.reverb.reset();
         self.meter_left = 0.0;
         self.meter_right = 0.0;
         self.master_smooth = self.master_gain;
@@ -289,6 +338,8 @@ impl Engine {
         self.channel_bend = [0.0; 16];
         self.channel_pressure = [0.0; 16];
         self.channel_timbre = [0.5; 16];
+        self.note_expression = [EMPTY_NOTE_EXPRESSION; NOTE_EXPRESSION_SLOTS];
+        self.note_expression_cursor = 0;
         self.shared.publish_voices(&self.voices);
         self.shared.publish_meters(0.0, 0.0);
     }
@@ -306,7 +357,19 @@ impl Engine {
     }
 
     pub fn set_params(&mut self, params: SynthParams) {
+        let arp_was_on = self.arp.is_enabled();
         self.params = params;
+
+        // Structural arp changes release the note that is currently sounding.
+        if let Some(step) = self.arp.set_params(params.arp) {
+            self.trigger_note_off_channel(step.note, step.channel, step.note_id);
+        }
+        if !arp_was_on && params.arp.on {
+            // Nothing that was played directly before the switch may be left
+            // hanging once notes start flowing through the arpeggiator.
+            self.all_sound_off();
+        }
+
         // Pitch bend and mod wheel arrive as MIDI, not as plugin parameters;
         // keep the most recent performance values when the block snapshot is
         // rebuilt.
@@ -328,6 +391,20 @@ impl Engine {
         }
     }
 
+    /// Updates the global reverb. Kept separate from [`Engine::set_params`]
+    /// because the 80s reverb is a global effect, not part of a voice patch.
+    pub fn set_reverb_params(&mut self, params: ReverbParams) {
+        let params = params.sanitized();
+        self.reverb_params = params;
+        self.reverb.set_params(params);
+    }
+
+    /// True while the reverb tail is still audible after the voices have
+    /// stopped. The wrapper uses it to keep the host rendering.
+    pub fn reverb_is_active(&self) -> bool {
+        self.reverb_params.on && self.reverb.tail_active()
+    }
+
     pub fn set_pitch_bend(&mut self, normalized: f32) {
         // Host pitch bend is 0..1 with 0.5 as center.
         self.pitch_bend = ((normalized.clamp(0.0, 1.0) - 0.5) * 2.0).clamp(-1.0, 1.0);
@@ -343,9 +420,9 @@ impl Engine {
         while let Some(command) = self.shared.ring.pop() {
             match command {
                 UiCommand::NoteOn { note, velocity } => {
-                    self.note_on(note, velocity as f32 / 127.0);
+                    self.play_note_on(note, velocity as f32 / 127.0, 0, -1);
                 }
-                UiCommand::NoteOff { note } => self.note_off(note),
+                UiCommand::NoteOff { note } => self.play_note_off(note, 0, -1),
                 UiCommand::AllNotesOff => self.all_sound_off(),
                 UiCommand::PitchBend { value } => self.set_pitch_bend(value),
                 UiCommand::ModWheel { value } => self.set_mod_wheel(value),
@@ -358,7 +435,58 @@ impl Engine {
         self.note_on_channel(note, velocity, 0, -1);
     }
 
+    /// Note-on from MIDI/MPE/UI. With the arpeggiator enabled the event only
+    /// updates the held-note table; generated steps arrive sample-accurately
+    /// from [`Engine::render`]. With the arp off this triggers a voice
+    /// directly, exactly as before.
     pub fn note_on_channel(&mut self, note: u8, velocity: f32, channel: u8, note_id: i32) {
+        if self.arp.is_enabled() {
+            if let Some(step) = self.arp.note_on(note, velocity, channel, note_id).note_off {
+                self.trigger_note_off_channel(step.note, step.channel, step.note_id);
+            }
+        } else {
+            self.trigger_note_on_channel(note, velocity, channel, note_id);
+        }
+    }
+
+    pub fn play_note_on(&mut self, note: u8, velocity: f32, channel: u8, note_id: i32) {
+        self.note_on_channel(note, velocity, channel, note_id);
+    }
+
+    pub fn play_note_off(&mut self, note: u8, channel: u8, note_id: i32) {
+        self.note_off_channel(note, channel, note_id);
+    }
+
+    #[inline]
+    fn release_arp_step(&mut self, step: ArpStep) {
+        self.trigger_note_off_channel(step.note, step.channel, step.note_id);
+    }
+
+    /// Host transport tempo for the arpeggiator. `None` (or an invalid tempo)
+    /// falls back to 120 BPM.
+    pub fn set_arp_tempo(&mut self, tempo: Option<f64>) {
+        self.arp.set_tempo(tempo);
+    }
+
+    /// True while the arpeggiator holds keys and therefore still has work to do
+    /// between steps. The wrapper uses this to keep processing alive.
+    pub fn arp_has_pending(&self) -> bool {
+        self.arp.is_enabled() && self.arp.has_notes()
+    }
+
+    pub fn arp_steps_emitted(&self) -> u64 {
+        self.arp.steps_emitted()
+    }
+
+    pub fn arp_current_step(&self) -> Option<ArpStep> {
+        self.arp.current_step()
+    }
+
+    pub fn arp_is_enabled(&self) -> bool {
+        self.arp.is_enabled()
+    }
+
+    fn trigger_note_on_channel(&mut self, note: u8, velocity: f32, channel: u8, note_id: i32) {
         let velocity = velocity.clamp(0.0, 1.0);
         let channel = channel.min(15);
         let transpose1 = self.params.layer1_transpose.round() as i32;
@@ -453,7 +581,70 @@ impl Engine {
         }
         self.voices[index].set_aftertouch(self.channel_pressure[channel_index]);
         self.voices[index].set_timbre(self.channel_timbre[channel_index]);
+        if self.arp.is_enabled() && note_id >= 0 {
+            self.apply_note_expression(index, channel, note_id);
+        }
         self.last_freq = midi_to_hz(sounding_note as f32);
+    }
+
+    fn note_expression_slot(&mut self, channel: u8, note_id: i32) -> Option<usize> {
+        if note_id < 0 {
+            return None;
+        }
+        if let Some(index) = self.note_expression.iter().position(|expression| {
+            expression.valid && expression.channel == channel && expression.note_id == note_id
+        }) {
+            return Some(index);
+        }
+        let index = self.note_expression_cursor;
+        self.note_expression_cursor = (index + 1) % NOTE_EXPRESSION_SLOTS;
+        self.note_expression[index] = NoteExpression {
+            valid: true,
+            channel,
+            note_id,
+            ..EMPTY_NOTE_EXPRESSION
+        };
+        Some(index)
+    }
+
+    fn record_note_pressure(&mut self, channel: u8, note_id: i32, pressure: f32) {
+        if let Some(index) = self.note_expression_slot(channel, note_id) {
+            self.note_expression[index].pressure = pressure;
+        }
+    }
+
+    fn record_note_tuning(&mut self, channel: u8, note_id: i32, tuning: f32) {
+        if let Some(index) = self.note_expression_slot(channel, note_id) {
+            self.note_expression[index].tuning = tuning;
+        }
+    }
+
+    fn record_note_timbre(&mut self, channel: u8, note_id: i32, timbre: f32) {
+        if let Some(index) = self.note_expression_slot(channel, note_id) {
+            self.note_expression[index].timbre = timbre;
+        }
+    }
+
+    fn apply_note_expression(&mut self, voice_index: usize, channel: u8, note_id: i32) {
+        let Some(expression) = self
+            .note_expression
+            .iter()
+            .find(|expression| {
+                expression.valid && expression.channel == channel && expression.note_id == note_id
+            })
+            .copied()
+        else {
+            return;
+        };
+        if expression.pressure.is_finite() {
+            self.voices[voice_index].set_aftertouch(expression.pressure);
+        }
+        if expression.tuning.is_finite() {
+            self.voices[voice_index].set_note_tuning(expression.tuning);
+        }
+        if expression.timbre.is_finite() {
+            self.voices[voice_index].set_timbre(expression.timbre);
+        }
     }
 
     /// Deterministic allocation: free voices first, then the oldest released
@@ -485,7 +676,20 @@ impl Engine {
         self.note_off_channel(note, 0, -1);
     }
 
+    /// Note-off from MIDI/MPE/UI. With the arpeggiator enabled this only
+    /// updates the held-note table; releasing the current generated step is
+    /// handled by the arp (note-off, latch or last-key logic).
     pub fn note_off_channel(&mut self, note: u8, channel: u8, note_id: i32) {
+        if self.arp.is_enabled() {
+            if let Some(step) = self.arp.note_off(note, channel, note_id).note_off {
+                self.trigger_note_off_channel(step.note, step.channel, step.note_id);
+            }
+        } else {
+            self.trigger_note_off_channel(note, channel, note_id);
+        }
+    }
+
+    fn trigger_note_off_channel(&mut self, note: u8, channel: u8, note_id: i32) {
         let channel = channel.min(15);
         let mut released_by_id = false;
         if note_id >= 0 {
@@ -513,6 +717,9 @@ impl Engine {
     pub fn poly_pressure_channel(&mut self, note: u8, pressure: f32, channel: u8, note_id: i32) {
         let channel = channel.min(15);
         let pressure = pressure.clamp(0.0, 1.0);
+        if note_id >= 0 {
+            self.record_note_pressure(channel, note_id, pressure);
+        }
         let mut matched = false;
         if note_id >= 0 {
             for voice in &mut self.voices {
@@ -579,6 +786,10 @@ impl Engine {
 
     pub fn poly_timbre(&mut self, note: u8, value: f32, channel: u8, note_id: i32) {
         let channel = channel.min(15);
+        let value = value.clamp(0.0, 1.0);
+        if note_id >= 0 {
+            self.record_note_timbre(channel, note_id, value);
+        }
         let mut matched = false;
         if note_id >= 0 {
             for voice in &mut self.voices {
@@ -600,6 +811,9 @@ impl Engine {
 
     pub fn poly_tuning(&mut self, note: u8, semitones: f32, channel: u8, note_id: i32) {
         let channel = channel.min(15);
+        if note_id >= 0 {
+            self.record_note_tuning(channel, note_id, semitones);
+        }
         let mut matched = false;
         if note_id >= 0 {
             for voice in &mut self.voices {
@@ -620,9 +834,15 @@ impl Engine {
     }
 
     pub fn all_sound_off(&mut self) {
+        self.arp.reset();
+        self.note_expression = [EMPTY_NOTE_EXPRESSION; NOTE_EXPRESSION_SLOTS];
+        self.note_expression_cursor = 0;
         for voice in &mut self.voices {
             voice.kill();
         }
+        // CC 120 / stop_processing means an immediate, complete silence;
+        // CC 123 is also mapped here by the wrapper.
+        self.reverb.reset();
         self.shared.publish_voices(&self.voices);
     }
 
@@ -694,6 +914,16 @@ impl Engine {
         let mut peak_r = 0.0_f32;
 
         for i in 0..n {
+            // The arpeggiator runs at the host rate, before the voices, so its
+            // steps are sample-accurate even between MIDI events.
+            let arp_tick = self.arp.tick(sr);
+            if let Some(step) = arp_tick.note_off {
+                self.release_arp_step(step);
+            }
+            if let Some(step) = arp_tick.note_on {
+                self.trigger_note_on_channel(step.note, step.velocity, step.channel, step.note_id);
+            }
+
             let mono = if over_sample <= 1 {
                 let mut sum = 0.0_f32;
                 for voice in &mut self.voices {
@@ -720,6 +950,9 @@ impl Engine {
                 .process(l, r, chorus_rate, chorus_depth, chorus_mix, sr);
             (l, r) = self.tremolo.process(l, r, tremolo_rate, tremolo_depth, sr);
             (l, r) = self.brilliance.process(l, r, brilliance);
+            // The reverb sits after the modulation effects and before the
+            // master gain, so the tail is not tremolo-modulated.
+            (l, r) = self.reverb.process(l, r);
 
             self.master_smooth += (target_gain - self.master_smooth) * 0.002;
             l *= self.master_smooth;
@@ -756,6 +989,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::arp::{ArpParams, ArpRate};
     use crate::dsp::envelope::EnvSettings;
     use crate::dsp::voice::{LayerParams, OscParams};
     use std::time::Instant;
@@ -1371,6 +1605,222 @@ mod tests {
         assert!(ratio_4x < 0.35, "4x alias residual is too high: {ratio_4x}");
     }
 
+    // -----------------------------------------------------------------------
+    // Arpeggiator
+    // -----------------------------------------------------------------------
+
+    fn arp_patch(arp: ArpParams) -> SynthParams {
+        let mut params = steady_patch(2);
+        params.arp = arp;
+        params
+    }
+
+    fn enabled_arp(rate: ArpRate) -> ArpParams {
+        ArpParams {
+            on: true,
+            rate,
+            gate: 0.5,
+            ..ArpParams::default()
+        }
+    }
+
+    #[test]
+    fn arp_off_keeps_the_direct_note_path_unchanged() {
+        let (mut engine, _shared) = engine();
+        engine.set_params(steady_patch(2));
+        engine.play_note_on(60, 0.8, 0, 100);
+        assert_eq!(engine.active_voice_count(), 1);
+        assert!(!engine.arp_has_pending());
+        engine.play_note_off(60, 0, 100);
+        for _ in 0..64 {
+            render_block(&mut engine, 1024);
+        }
+        assert_eq!(engine.active_voice_count(), 0);
+    }
+
+    #[test]
+    fn arp_enabled_plays_steps_and_keeps_pending_while_held() {
+        let (mut engine, _shared) = engine();
+        engine.set_params(arp_patch(enabled_arp(ArpRate::Eighth)));
+        engine.note_on_channel(60, 0.8, 3, 300);
+        assert_eq!(
+            engine.active_voice_count(),
+            0,
+            "held note must not sound directly"
+        );
+        assert!(engine.arp_has_pending());
+
+        render_block(&mut engine, 1);
+        assert_eq!(engine.active_voice_count(), 1);
+        render_block(&mut engine, 36_000);
+        assert_eq!(engine.arp_steps_emitted(), 4);
+        assert_eq!(engine.arp_current_step().map(|s| s.note), Some(60));
+        assert!(engine.arp_has_pending());
+    }
+
+    #[test]
+    fn arp_note_off_releases_the_arp_and_leaves_no_stuck_notes() {
+        let (mut engine, _shared) = engine();
+        let mut params = arp_patch(enabled_arp(ArpRate::Eighth));
+        params.layers[0].amp_env.release_ms = 20.0;
+        engine.set_params(params);
+        engine.play_note_on(60, 0.9, 0, 100);
+        render_block(&mut engine, 2_000);
+        assert!(engine.arp_current_step().is_some());
+
+        engine.play_note_off(60, 0, 100);
+        assert!(!engine.arp_has_pending());
+        assert!(engine.arp_current_step().is_none());
+        for _ in 0..8 {
+            render_block(&mut engine, 1024);
+        }
+        assert_eq!(engine.active_voice_count(), 0, "stuck arp note");
+    }
+
+    #[test]
+    fn disabling_the_arp_releases_the_step_and_returns_to_direct_play() {
+        let (mut engine, _shared) = engine();
+        let mut params = arp_patch(enabled_arp(ArpRate::Eighth));
+        params.layers[0].amp_env.release_ms = 20.0;
+        engine.set_params(params);
+        engine.play_note_on(60, 0.9, 0, 100);
+        render_block(&mut engine, 2_000);
+        assert!(engine.arp_current_step().is_some());
+
+        let mut direct = arp_patch(ArpParams::default());
+        direct.layers[0].amp_env.release_ms = 20.0;
+        engine.set_params(direct);
+        assert!(!engine.arp_is_enabled());
+        assert!(!engine.arp_has_pending());
+        assert!(engine.arp_current_step().is_none());
+        for _ in 0..8 {
+            render_block(&mut engine, 1024);
+        }
+        assert_eq!(engine.active_voice_count(), 0, "step was not released");
+
+        engine.play_note_on(64, 0.8, 0, 101);
+        assert_eq!(engine.active_voice_count(), 1);
+        engine.play_note_off(64, 0, 101);
+    }
+
+    #[test]
+    fn all_sound_off_clears_arp_state() {
+        let (mut engine, _shared) = engine();
+        engine.set_params(arp_patch(enabled_arp(ArpRate::Sixteenth)));
+        engine.play_note_on(60, 0.9, 0, 100);
+        render_block(&mut engine, 3_000);
+        assert!(engine.arp_current_step().is_some());
+
+        engine.all_sound_off();
+        assert!(!engine.arp_has_pending());
+        assert!(engine.arp_current_step().is_none());
+        assert_eq!(engine.active_voice_count(), 0);
+        render_block(&mut engine, 4_000);
+        assert_eq!(engine.active_voice_count(), 0);
+        assert_eq!(engine.arp_steps_emitted(), 0);
+    }
+
+    #[test]
+    fn arp_octave_steps_preserve_mpe_channel_note_id_bend_and_pressure() {
+        let (mut engine, _shared) = engine();
+        engine.set_params(arp_patch(ArpParams {
+            octaves: 2,
+            ..enabled_arp(ArpRate::Sixteenth)
+        }));
+        engine.channel_pitch_bend(3, 0.75); // +0.5 normalized bend
+        engine.channel_pressure(3, 0.8);
+        engine.channel_timbre(3, 0.9);
+        engine.play_note_on(60, 0.8, 3, 300);
+
+        render_block(&mut engine, 1);
+        let first = engine.arp_current_step().expect("first step");
+        assert_eq!(first.note, 60);
+        assert_eq!(first.channel, 3);
+        assert_eq!(first.note_id, 300);
+
+        // Second step is the same key one octave up; MPE identity must follow.
+        render_block(&mut engine, 6_001);
+        let second = engine.arp_current_step().expect("second step");
+        assert_eq!(second.note, 72);
+        assert_eq!(second.channel, 3);
+        assert_eq!(second.note_id, 300);
+
+        let voice = engine
+            .voices
+            .iter()
+            .find(|voice| voice.is_active() && !voice.is_released() && voice.channel == 3)
+            .expect("sounding MPE step");
+        assert_eq!(voice.sounding_note, 72);
+        assert_eq!(voice.note_id, 300);
+        assert!((voice.note_bend() - 0.5).abs() < 1e-6);
+        assert!((voice.timbre() - 0.9).abs() < 1e-6);
+
+        // Let the pressure smoother settle while the step is still gated.
+        render_block(&mut engine, 1_500);
+        let pressure = engine
+            .voices
+            .iter()
+            .find(|voice| voice.is_active() && !voice.is_released() && voice.channel == 3)
+            .map(|voice| voice.aftertouch())
+            .expect("step still sounding");
+        assert!(pressure > 0.5, "MPE pressure lost: {pressure}");
+    }
+
+    #[test]
+    fn arp_retriggers_keep_per_note_mpe_expression() {
+        let (mut engine, _shared) = engine();
+        let mut params = arp_patch(enabled_arp(ArpRate::Sixteenth));
+        params.layers[0].amp_env.release_ms = 10.0;
+        engine.set_params(params);
+        engine.play_note_on(60, 0.8, 3, 300);
+        render_block(&mut engine, 1);
+
+        // Per-note expression arrives while the first step sounds.
+        engine.poly_pressure_channel(60, 0.9, 3, 300);
+        engine.poly_tuning(60, 2.5, 3, 300);
+        engine.poly_timbre(60, 0.2, 3, 300);
+        engine.channel_pressure(3, 0.3);
+
+        // The first voice is fully gone by the next step; the expression must
+        // still follow the original (channel, note ID).
+        render_block(&mut engine, 6_001);
+        assert_eq!(engine.arp_current_step().map(|s| s.note), Some(60));
+        render_block(&mut engine, 1_000);
+        let voice = engine
+            .voices
+            .iter()
+            .find(|voice| {
+                voice.is_active()
+                    && !voice.is_released()
+                    && voice.channel == 3
+                    && voice.note_id == 300
+            })
+            .expect("retriggered arp step");
+        assert!(
+            voice.aftertouch() > 0.5,
+            "per-note pressure lost: {}",
+            voice.aftertouch()
+        );
+        assert!((voice.note_tuning() - 2.5).abs() < 1e-6);
+        assert!((voice.timbre() - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn arp_cpu_profile_is_realtime() {
+        let (mut engine, _shared) = engine();
+        engine.set_params(arp_patch(enabled_arp(ArpRate::ThirtySecond)));
+        for note in [48, 52, 55, 60] {
+            engine.play_note_on(note, 0.9, 0, note as i32);
+        }
+        let started = Instant::now();
+        for _ in 0..(48_000 / 512) {
+            render_block(&mut engine, 512);
+        }
+        let cpu = started.elapsed().as_secs_f32() * 100.0;
+        println!("arp 4 notes @48k, 2x, 1/32: {cpu:.2}% of one core");
+        assert!(cpu < 100.0, "arpeggiator is not realtime: {cpu:.2}%");
+    }
+
     #[test]
     fn cpu_profile_eight_voices_at_48k() {
         for factor in [1, 2, 4] {
@@ -1392,5 +1842,57 @@ mod tests {
             println!("8 voices @48k, {factor}x: {cpu:.2}% of one core");
             assert!(cpu < 100.0, "{factor}x is not realtime: {cpu:.2}%");
         }
+    }
+
+    #[test]
+    fn cpu_profile_eight_voices_with_reverb_at_48k() {
+        let (mut engine, _shared) = engine();
+        engine.set_params(steady_patch(2));
+        engine.set_reverb_params(ReverbParams::default());
+        for note in [48, 52, 55, 59, 60, 64, 67, 71] {
+            engine.note_on(note, 0.9);
+        }
+        let started = Instant::now();
+        for _ in 0..(48_000 / 512) {
+            render_block(&mut engine, 512);
+        }
+        let cpu = started.elapsed().as_secs_f32() * 100.0;
+        println!("8 voices + reverb @48k, 2x: {cpu:.2}% of one core");
+        assert!(cpu < 100.0, "8 voices + reverb is not realtime: {cpu:.2}%");
+    }
+
+    #[test]
+    fn reverb_tail_keeps_ringing_after_the_voices_release() {
+        let (mut engine, _shared) = engine();
+        let mut params = steady_patch(2);
+        params.layers[0].amp_env.release_ms = 10.0;
+        engine.set_params(params);
+        engine.set_reverb_params(ReverbParams::default());
+
+        engine.note_on(60, 0.9);
+        for _ in 0..8 {
+            render_block(&mut engine, 512);
+        }
+        engine.note_off(60);
+        for _ in 0..8 {
+            render_block(&mut engine, 512);
+        }
+        assert_eq!(engine.active_voice_count(), 0, "voice did not release");
+        assert!(
+            engine.reverb_is_active(),
+            "reverb tail should keep the engine alive"
+        );
+
+        let mut tail_peak = 0.0_f32;
+        for _ in 0..8 {
+            let (left, right) = render_block(&mut engine, 512);
+            tail_peak = tail_peak
+                .max(left.iter().fold(0.0_f32, |peak, s| peak.max(s.abs())))
+                .max(right.iter().fold(0.0_f32, |peak, s| peak.max(s.abs())));
+            for sample in left.iter().chain(right.iter()) {
+                assert!(sample.is_finite());
+            }
+        }
+        assert!(tail_peak > 1e-4, "reverb tail is silent: {tail_peak}");
     }
 }

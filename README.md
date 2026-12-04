@@ -60,8 +60,8 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
   flotante con geometría persistida, entrada ALSA, grabación y cuantización,
   playback VST2/VST3 en tiempo real y bounce/export offline con ZynAddSubFX.
 - **Plugins incluidos**: Klyntone Orchestra (sampler VST3 basado en sfizz) y
-  Klyntone NOCTYRA v0.2 (sintetizador VST3 de 8 voces inspirado en el carácter
-  del CS-80, sin samples y con 28 presets originales).
+  Klyntone NOCTYRA v0.4.0 (sintetizador VST3 de 8 voces inspirado en el carácter
+  del CS-80, sin samples, con 40 presets originales, arpegiador y reverb 80s).
 - **Proyecto**: JSON versionado, autosave cada 30 s, recuperación de autosave,
   export por CLI.
 - **Empaquetado**: PKGBUILD validado (`.pkg.tar.zst`), AppDir y script de

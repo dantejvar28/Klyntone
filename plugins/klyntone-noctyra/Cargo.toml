@@ -1,6 +1,6 @@
 [package]
 name = "klyntone-noctyra"
-version = "0.2.0"
+version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Klyntone NOCTYRA - 8-voice CS-80-inspired polyphonic synthesizer"

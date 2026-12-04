@@ -31,7 +31,9 @@ use klyntone_plugin_common::widgets::{
 };
 
 use crate::NoctyraParams;
+use crate::dsp::arp::{ArpMode, ArpRate};
 use crate::dsp::engine::{SharedState, UiCommand};
+use crate::dsp::reverb::ReverbMode;
 use crate::presets::{self, Preset};
 use crate::theme::{self, Accent, accent, palette, radius};
 
@@ -48,6 +50,8 @@ enum Popover {
     Filter,
     Glide,
     Aftertouch,
+    Arp,
+    Reverb,
 }
 
 pub struct NoctyraApp {
@@ -168,11 +172,138 @@ fn category_accent(category: &str) -> Accent {
         accent::PINK
     } else if category.eq_ignore_ascii_case("lead") {
         accent::MAGENTA
+    } else if category.eq_ignore_ascii_case("arp") {
+        accent::MAGENTA
     } else if category.eq_ignore_ascii_case("fx") {
         accent::AMBER
     } else {
         accent::CYAN
     }
+}
+
+fn arp_mode_short(index: i32) -> &'static str {
+    match ArpMode::from_index(index) {
+        ArpMode::Up => "UP",
+        ArpMode::Down => "DOWN",
+        ArpMode::UpDown => "UPDN",
+        ArpMode::DownUp => "DNUP",
+        ArpMode::Random => "RND",
+        ArpMode::AsPlayed => "ASPL",
+    }
+}
+
+fn arp_status_text(on: bool, rate: i32, mode: i32) -> String {
+    if on {
+        format!(
+            "ARP {} {}",
+            ArpRate::from_index(rate).label(),
+            arp_mode_short(mode)
+        )
+    } else {
+        "ARP OFF".to_owned()
+    }
+}
+
+fn reverb_status_text(on: bool, mode: i32, mix: f32) -> String {
+    if on {
+        format!(
+            "{} {:.0}%",
+            ReverbMode::from_index(mode).label().to_uppercase(),
+            mix.clamp(0.0, 1.0) * 100.0
+        )
+    } else {
+        "REVERB OFF".to_owned()
+    }
+}
+
+/// Header chip with a small power target on the left and the status/open target
+/// on the rest of the surface. Returns `(toggle_clicked, open_clicked)`.
+fn status_chip(
+    ui: &mut Ui,
+    rect: Rect,
+    on: bool,
+    label: &str,
+    accent_color: Accent,
+    id_prefix: &'static str,
+    power_tip: &'static str,
+    open_tip: &'static str,
+) -> (bool, bool) {
+    let power_rect = Rect::from_min_size(rect.min, vec2(22.0, rect.height()));
+    let open_rect = Rect::from_min_size(
+        pos2(rect.left() + 22.0, rect.top()),
+        vec2(rect.width() - 22.0, rect.height()),
+    );
+    let power = ui.interact(power_rect, Id::unique((id_prefix, "power")), Sense::click());
+    let open = ui.interact(open_rect, Id::unique((id_prefix, "open")), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(
+        open.id.with("hover"),
+        power.hovered() || open.hovered(),
+        0.12,
+    );
+    let pressed = power.is_pointer_button_down_on() || open.is_pointer_button_down_on();
+
+    let fill = if pressed {
+        theme::with_alpha(accent_color.dark, 220)
+    } else if on {
+        theme::with_alpha(accent_color.dark, 155)
+    } else if hover > 0.01 {
+        palette::PANEL_HOVER
+    } else {
+        palette::WELL
+    };
+    let border = if on || hover > 0.01 {
+        accent_color.base
+    } else {
+        palette::LINE
+    };
+    let text_color = if on {
+        accent_color.light
+    } else if hover > 0.01 {
+        palette::TEXT_BRIGHT
+    } else {
+        palette::MUTED
+    };
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui
+            .painter()
+            .with_clip_rect(ui.clip_rect().intersect(rect.expand(6.0)));
+        if on {
+            paint::glow_round_rect(&painter, rect, radius::CONTROL, accent_color.base, 30, 2);
+        }
+        painter.rect_filled(rect, radius::CONTROL, fill);
+        painter.rect_stroke(
+            rect,
+            radius::CONTROL,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
+
+        let dot = pos2(rect.left() + 10.0, rect.center().y);
+        if on {
+            paint::glow_circle(&painter, dot, 2.8, accent_color.base, 90, 2);
+            painter.circle_filled(dot, 2.8, accent_color.light);
+            painter.circle_filled(dot, 1.0, palette::INK);
+        } else {
+            painter.circle_stroke(dot, 2.8, Stroke::new(1.0, palette::LINE_BRIGHT));
+        }
+
+        painter.text(
+            pos2(rect.left() + 24.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            theme::font_data(6.2),
+            text_color,
+        );
+
+        if power.has_focus() || open.has_focus() {
+            paint::focus_ring(&painter, rect, radius::CONTROL);
+        }
+    }
+
+    let toggle_clicked = power.on_hover_text(power_tip).clicked();
+    let open_clicked = open.on_hover_text(open_tip).clicked();
+    (toggle_clicked, open_clicked)
 }
 
 impl NiceEguiApp for NoctyraApp {
@@ -1474,6 +1605,56 @@ impl NoctyraApp {
             palette::TEXT_BRIGHT,
         );
 
+        // Arpeggiator status chip: power target + status/open target.
+        let arp_on = self.params.arp_on.value();
+        let arp_text = arp_status_text(
+            arp_on,
+            self.params.arp_rate.value(),
+            self.params.arp_mode.value(),
+        );
+        let (arp_toggle, arp_open) = status_chip(
+            ui,
+            c.rect(176.0, 26.0, 112.0, 21.0),
+            arp_on,
+            &arp_text,
+            accent::MAGENTA,
+            "arp-chip",
+            "ARP bypass",
+            "Open arpeggiator",
+        );
+        if arp_toggle {
+            set_bool(setter, &self.params.arp_on, !arp_on);
+        }
+        if arp_open {
+            self.preset_browser_open = false;
+            self.popover = Some(Popover::Arp);
+        }
+
+        // Reverb status chip: power target + status/open target.
+        let reverb_on = self.params.reverb_on.value();
+        let reverb_text = reverb_status_text(
+            reverb_on,
+            self.params.reverb_mode.value(),
+            self.params.reverb_mix.value(),
+        );
+        let (reverb_toggle, reverb_open) = status_chip(
+            ui,
+            c.rect(176.0, 49.0, 112.0, 20.0),
+            reverb_on,
+            &reverb_text,
+            accent::CYAN,
+            "reverb-chip",
+            "Reverb bypass",
+            "Open reverb 80s",
+        );
+        if reverb_toggle {
+            set_bool(setter, &self.params.reverb_on, !reverb_on);
+        }
+        if reverb_open {
+            self.preset_browser_open = false;
+            self.popover = Some(Popover::Reverb);
+        }
+
         // Preset well.
         let preset_rect = c.rect(296.0, 14.0, 394.0, 44.0);
         let preset_painter = ui
@@ -2328,7 +2509,7 @@ impl NoctyraApp {
                     c,
                     852.0,
                     534.0,
-                    "NOCTYRA v0.1",
+                    concat!("NOCTYRA v", env!("CARGO_PKG_VERSION")),
                     5.4,
                     theme::with_alpha(palette::MUTED, 170),
                 );
@@ -2808,6 +2989,25 @@ impl NoctyraApp {
                 "ROUTING",
                 190.0,
             ),
+            Popover::Arp => (
+                pos2(160.0, 62.0),
+                palette::MAGENTA,
+                "ARPEGGIATOR",
+                "SYNC · TRANSPORT",
+                340.0,
+            ),
+            Popover::Reverb => (
+                pos2(150.0, 62.0),
+                palette::CYAN,
+                "REVERB 80s",
+                "PLATE · HALL · GATED",
+                348.0,
+            ),
+        };
+        let width = match kind {
+            Popover::Arp => 300.0,
+            Popover::Reverb => 380.0,
+            _ => 268.0,
         };
 
         let mut close = false;
@@ -2816,9 +3016,9 @@ impl NoctyraApp {
             .fixed_pos(position)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                ui.set_width(268.0);
+                ui.set_width(width);
                 GlowPanel::new(accent_color)
-                    .size(vec2(268.0, height))
+                    .size(vec2(width, height))
                     .title(title)
                     .meta(meta)
                     .halo(true)
@@ -2986,6 +3186,257 @@ impl NoctyraApp {
                                     accent::AMBER,
                                 );
                             }
+                            Popover::Arp => {
+                                let p = &self.params;
+
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        small_label(ui, "POWER");
+                                        let current = usize::from(p.arp_on.value());
+                                        let mut next = current;
+                                        Segmented::new(
+                                            "arp-power",
+                                            &["OFF", "ON"],
+                                            &|| current,
+                                            &mut |index| next = index,
+                                        )
+                                        .width(116.0)
+                                        .height(22.0)
+                                        .accent(accent::MAGENTA)
+                                        .show(ui);
+                                        if next != current {
+                                            set_bool(setter, &p.arp_on, next == 1);
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.vertical(|ui| {
+                                        small_label(ui, "LATCH");
+                                        let current = usize::from(p.arp_latch.value());
+                                        let mut next = current;
+                                        Segmented::new(
+                                            "arp-latch",
+                                            &["OFF", "ON"],
+                                            &|| current,
+                                            &mut |index| next = index,
+                                        )
+                                        .width(116.0)
+                                        .height(22.0)
+                                        .accent(accent::MAGENTA)
+                                        .show(ui);
+                                        if next != current {
+                                            set_bool(setter, &p.arp_latch, next == 1);
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+
+                                small_label(ui, "MODE");
+                                let mode = p.arp_mode.value().clamp(0, 5) as usize;
+                                let mut next_mode = mode;
+                                Segmented::new(
+                                    "arp-mode",
+                                    &["UP", "DOWN", "UPDN", "DNUP", "RND", "ASPL"],
+                                    &|| mode,
+                                    &mut |index| next_mode = index,
+                                )
+                                .width(264.0)
+                                .height(24.0)
+                                .accent(accent::MAGENTA)
+                                .show(ui);
+                                if next_mode != mode {
+                                    set_i32(setter, &p.arp_mode, next_mode as i32);
+                                }
+                                ui.add_space(4.0);
+
+                                small_label(ui, "RATE");
+                                let rate = p.arp_rate.value().clamp(0, 5) as usize;
+                                let mut next_rate = rate;
+                                Segmented::new(
+                                    "arp-rate",
+                                    &["1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"],
+                                    &|| rate,
+                                    &mut |index| next_rate = index,
+                                )
+                                .width(264.0)
+                                .height(24.0)
+                                .accent(accent::MAGENTA)
+                                .show(ui);
+                                if next_rate != rate {
+                                    set_i32(setter, &p.arp_rate, next_rate as i32);
+                                }
+                                ui.add_space(4.0);
+
+                                small_label(ui, "OCTAVES");
+                                let octaves = p.arp_octaves.value().clamp(1, 4);
+                                let selected_octave = (octaves - 1) as usize;
+                                let mut next_octave = selected_octave;
+                                Segmented::new(
+                                    "arp-octaves",
+                                    &["1", "2", "3", "4"],
+                                    &|| selected_octave,
+                                    &mut |index| next_octave = index,
+                                )
+                                .width(176.0)
+                                .height(22.0)
+                                .accent(accent::MAGENTA)
+                                .show(ui);
+                                if next_octave != selected_octave {
+                                    set_i32(setter, &p.arp_octaves, next_octave as i32 + 1);
+                                }
+                                ui.add_space(4.0);
+
+                                let gate = p.arp_gate.value() * 100.0;
+                                NeonSlider::new("arp-gate", &|| gate, &mut |value| {
+                                    set_f32(setter, &p.arp_gate, (value / 100.0).clamp(0.05, 1.0));
+                                })
+                                .range(5.0, 100.0)
+                                .default_value(50.0)
+                                .label("GATE")
+                                .unit("%")
+                                .decimals(0)
+                                .width(264.0)
+                                .accent(accent::MAGENTA)
+                                .show(ui);
+
+                                let swing = p.arp_swing.value() * 100.0;
+                                NeonSlider::new("arp-swing", &|| swing, &mut |value| {
+                                    set_f32(setter, &p.arp_swing, (value / 100.0).clamp(0.0, 0.75));
+                                })
+                                .range(0.0, 75.0)
+                                .default_value(0.0)
+                                .label("SWING")
+                                .unit("%")
+                                .decimals(0)
+                                .width(264.0)
+                                .accent(accent::MAGENTA)
+                                .show(ui);
+
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} · {} · {} OCT",
+                                        ArpMode::from_index(next_mode as i32).label(),
+                                        ArpRate::from_index(next_rate as i32).label(),
+                                        next_octave + 1
+                                    ))
+                                    .font(theme::font_data(6.4))
+                                    .color(palette::MUTED),
+                                );
+                            }
+                            Popover::Reverb => {
+                                let p = &self.params;
+
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        small_label(ui, "POWER");
+                                        let current = usize::from(p.reverb_on.value());
+                                        let mut next = current;
+                                        Segmented::new(
+                                            "reverb-power",
+                                            &["OFF", "ON"],
+                                            &|| current,
+                                            &mut |index| next = index,
+                                        )
+                                        .width(112.0)
+                                        .height(22.0)
+                                        .accent(accent::CYAN)
+                                        .show(ui);
+                                        if next != current {
+                                            set_bool(setter, &p.reverb_on, next == 1);
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.vertical(|ui| {
+                                        small_label(ui, "MODE");
+                                        let mode = p.reverb_mode.value().clamp(0, 2) as usize;
+                                        let mut next_mode = mode;
+                                        Segmented::new(
+                                            "reverb-mode",
+                                            &["PLATE", "HALL", "GATED"],
+                                            &|| mode,
+                                            &mut |index| next_mode = index,
+                                        )
+                                        .width(228.0)
+                                        .height(22.0)
+                                        .accent(accent::CYAN)
+                                        .show(ui);
+                                        if next_mode != mode {
+                                            set_i32(setter, &p.reverb_mode, next_mode as i32);
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+
+                                ui.horizontal(|ui| {
+                                    reverb_knob_pct(
+                                        ui,
+                                        "reverb-mix",
+                                        "MIX",
+                                        &p.reverb_mix,
+                                        setter,
+                                        25.0,
+                                    );
+                                    reverb_knob_pct(
+                                        ui,
+                                        "reverb-size",
+                                        "SIZE",
+                                        &p.reverb_size,
+                                        setter,
+                                        55.0,
+                                    );
+                                    reverb_knob(
+                                        ui,
+                                        "reverb-decay",
+                                        "DECAY",
+                                        &p.reverb_decay,
+                                        0.2,
+                                        20.0,
+                                        2.5,
+                                        "s",
+                                        1,
+                                        setter,
+                                    );
+                                    reverb_knob_pct(
+                                        ui,
+                                        "reverb-damp",
+                                        "DAMP",
+                                        &p.reverb_damp,
+                                        setter,
+                                        45.0,
+                                    );
+                                });
+                                ui.add_space(4.0);
+
+                                ui.horizontal(|ui| {
+                                    reverb_knob(
+                                        ui,
+                                        "reverb-predelay",
+                                        "PRE-DLY",
+                                        &p.reverb_predelay,
+                                        0.0,
+                                        200.0,
+                                        20.0,
+                                        "ms",
+                                        0,
+                                        setter,
+                                    );
+                                    reverb_knob_pct(
+                                        ui,
+                                        "reverb-width",
+                                        "WIDTH",
+                                        &p.reverb_width,
+                                        setter,
+                                        90.0,
+                                    );
+                                    reverb_knob_pct(
+                                        ui,
+                                        "reverb-mod",
+                                        "MOD",
+                                        &p.reverb_mod,
+                                        setter,
+                                        35.0,
+                                    );
+                                });
+                            }
                         }
                         ui.add_space(4.0);
                         if chip_button(
@@ -3013,6 +3464,63 @@ impl NoctyraApp {
 // ---------------------------------------------------------------------------
 // Popover sliders
 // ---------------------------------------------------------------------------
+
+fn small_label(ui: &mut Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .font(theme::font_data(6.4))
+            .color(palette::MUTED),
+    );
+}
+
+fn reverb_knob_pct(
+    ui: &mut Ui,
+    id: &'static str,
+    label_text: &'static str,
+    param: &FloatParam,
+    setter: &ParamSetter,
+    default_pct: f32,
+) {
+    let current = param.value() * 100.0;
+    Knob::new(id, &|| current, &mut |value| {
+        set_f32(setter, param, (value / 100.0).clamp(0.0, 1.0));
+    })
+    .range(0.0, 100.0)
+    .default_value(default_pct)
+    .label(label_text)
+    .unit("%")
+    .decimals(0)
+    .size(44.0)
+    .accent(accent::CYAN)
+    .show(ui);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reverb_knob(
+    ui: &mut Ui,
+    id: &'static str,
+    label_text: &'static str,
+    param: &FloatParam,
+    min: f32,
+    max: f32,
+    default: f32,
+    unit: &'static str,
+    decimals: usize,
+    setter: &ParamSetter,
+) {
+    let current = param.value();
+    Knob::new(id, &|| current, &mut |value| {
+        set_f32(setter, param, value);
+    })
+    .range(min, max)
+    .default_value(default)
+    .label(label_text)
+    .unit(unit)
+    .decimals(decimals)
+    .size(44.0)
+    .accent(accent::CYAN)
+    .show(ui);
+}
 
 fn popup_slider(
     ui: &mut Ui,
@@ -3194,6 +3702,8 @@ mod tests {
             Popover::Filter,
             Popover::Glide,
             Popover::Aftertouch,
+            Popover::Arp,
+            Popover::Reverb,
         ] {
             let (mut app, _shared, gui) = app();
             app.popover = Some(kind);
@@ -3311,6 +3821,150 @@ mod tests {
             assert_tessellates(&ctx, &output);
             assert!(app.preset_browser_open);
         }
+    }
+
+    #[test]
+    fn arp_status_text_reflects_power_rate_and_mode() {
+        assert_eq!(arp_status_text(false, 3, 2), "ARP OFF");
+        assert_eq!(arp_status_text(true, 3, 2), "ARP 1/16 UPDN");
+        assert_eq!(arp_status_text(true, 5, 5), "ARP 1/32 ASPL");
+    }
+
+    #[test]
+    fn arp_chip_toggles_power_and_opens_the_popover() {
+        let (mut app, _shared, gui) = app();
+        let setter = gui.param_setter();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let size = vec2(1100.0, 700.0);
+        set_bool(&setter, &app.params.arp_on, true);
+
+        click_at(&ctx, &mut app, &setter, size, pos2(186.0, 36.0));
+        assert!(!app.params.arp_on.value(), "power dot must bypass the arp");
+
+        click_at(&ctx, &mut app, &setter, size, pos2(240.0, 36.0));
+        assert_eq!(app.popover, Some(Popover::Arp));
+    }
+
+    #[test]
+    fn arp_parameters_are_writable_and_the_popover_renders() {
+        let (mut app, _shared, gui) = app();
+        let setter = gui.param_setter();
+        set_bool(&setter, &app.params.arp_on, true);
+        set_i32(&setter, &app.params.arp_mode, 4);
+        set_i32(&setter, &app.params.arp_rate, 5);
+        set_i32(&setter, &app.params.arp_octaves, 3);
+        set_f32(&setter, &app.params.arp_gate, 0.8);
+        set_bool(&setter, &app.params.arp_latch, true);
+        set_f32(&setter, &app.params.arp_swing, 0.3);
+
+        assert!(app.params.arp_on.value());
+        assert_eq!(app.params.arp_mode.value(), 4);
+        assert_eq!(app.params.arp_rate.value(), 5);
+        assert_eq!(app.params.arp_octaves.value(), 3);
+        assert!((app.params.arp_gate.value() - 0.8).abs() < 1.0e-5);
+        assert!(app.params.arp_latch.value());
+        assert!((app.params.arp_swing.value() - 0.3).abs() < 1.0e-5);
+
+        app.popover = Some(Popover::Arp);
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        for size in [vec2(1100.0, 700.0), vec2(700.0, 500.0)] {
+            let output = render_frame(&ctx, &mut app, &setter, base_input(size));
+            assert_no_overflow(&output, size);
+            assert_tessellates(&ctx, &output);
+        }
+    }
+
+    #[test]
+    fn reverb_status_text_reflects_power_mode_and_mix() {
+        assert_eq!(reverb_status_text(false, 1, 0.28), "REVERB OFF");
+        assert_eq!(reverb_status_text(true, 1, 0.28), "HALL 28%");
+        assert_eq!(reverb_status_text(true, 2, 1.0), "GATED 100%");
+        assert_eq!(reverb_status_text(true, 0, 0.2), "PLATE 20%");
+    }
+
+    #[test]
+    fn reverb_chip_toggles_power_and_opens_the_panel() {
+        let (mut app, _shared, gui) = app();
+        let setter = gui.param_setter();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let size = vec2(1100.0, 700.0);
+        set_bool(&setter, &app.params.reverb_on, true);
+
+        click_at(&ctx, &mut app, &setter, size, pos2(186.0, 59.0));
+        assert!(
+            !app.params.reverb_on.value(),
+            "power dot must bypass the reverb"
+        );
+
+        click_at(&ctx, &mut app, &setter, size, pos2(240.0, 59.0));
+        assert_eq!(app.popover, Some(Popover::Reverb));
+    }
+
+    #[test]
+    fn reverb_parameters_are_writable_and_the_panel_renders() {
+        let (mut app, _shared, gui) = app();
+        let setter = gui.param_setter();
+        set_bool(&setter, &app.params.reverb_on, true);
+        set_i32(&setter, &app.params.reverb_mode, 2);
+        set_f32(&setter, &app.params.reverb_mix, 0.4);
+        set_f32(&setter, &app.params.reverb_size, 0.7);
+        set_f32(&setter, &app.params.reverb_decay, 5.5);
+        set_f32(&setter, &app.params.reverb_damp, 0.6);
+        set_f32(&setter, &app.params.reverb_predelay, 45.0);
+        set_f32(&setter, &app.params.reverb_width, 0.8);
+        set_f32(&setter, &app.params.reverb_mod, 0.5);
+
+        assert!(app.params.reverb_on.value());
+        assert_eq!(app.params.reverb_mode.value(), 2);
+        assert!((app.params.reverb_mix.value() - 0.4).abs() < 1.0e-5);
+        assert!((app.params.reverb_size.value() - 0.7).abs() < 1.0e-5);
+        assert!((app.params.reverb_decay.value() - 5.5).abs() < 1.0e-5);
+        assert!((app.params.reverb_damp.value() - 0.6).abs() < 1.0e-5);
+        assert!((app.params.reverb_predelay.value() - 45.0).abs() < 1.0e-4);
+        assert!((app.params.reverb_width.value() - 0.8).abs() < 1.0e-5);
+        assert!((app.params.reverb_mod.value() - 0.5).abs() < 1.0e-5);
+
+        app.popover = Some(Popover::Reverb);
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        for size in [vec2(1100.0, 700.0), vec2(700.0, 500.0)] {
+            let output = render_frame(&ctx, &mut app, &setter, base_input(size));
+            assert_no_overflow(&output, size);
+            assert_tessellates(&ctx, &output);
+        }
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        app: &mut NoctyraApp,
+        setter: &ParamSetter,
+        size: Vec2,
+        pos: Pos2,
+    ) {
+        let mut hover = base_input(size);
+        hover.events.push(egui::Event::PointerMoved(pos));
+        let _ = render_frame(ctx, app, setter, hover);
+
+        let mut press = base_input(size);
+        press.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = render_frame(ctx, app, setter, press);
+
+        let mut release = base_input(size);
+        release.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = render_frame(ctx, app, setter, release);
     }
 
     #[test]
@@ -3542,6 +4196,12 @@ mod tests {
         app.gui = Some(gui.clone());
         let setter = gui.param_setter();
         app.apply_preset(0, &setter);
+        set_bool(&setter, &app.params.arp_on, true);
+        set_i32(&setter, &app.params.arp_rate, 3);
+        set_i32(&setter, &app.params.arp_mode, 0);
+        set_bool(&setter, &app.params.reverb_on, true);
+        set_i32(&setter, &app.params.reverb_mode, 1);
+        set_f32(&setter, &app.params.reverb_mix, 0.28);
         let ctx = egui::Context::default();
         theme::apply_theme(&ctx);
 

@@ -21,9 +21,11 @@ mod editor;
 mod presets;
 pub mod theme;
 
+use dsp::arp::{ArpMode, ArpParams, ArpRate};
 use dsp::engine::{Engine, SharedState};
 use dsp::envelope::EnvSettings;
 use dsp::oscillator::Waveform;
+use dsp::reverb::{ReverbMode, ReverbParams};
 use dsp::voice::{LayerParams, OscParams, SynthParams};
 use editor::NoctyraApp;
 
@@ -81,6 +83,24 @@ fn bool_param(name: &'static str, default: bool) -> BoolParam {
     BoolParam::new(name, default)
 }
 
+fn arp_mode_param() -> IntParam {
+    int_param("Arp Mode", 0, 0, 5).with_value_to_string(Arc::new(|value| {
+        ArpMode::from_index(value).label().to_string()
+    }))
+}
+
+fn arp_rate_param() -> IntParam {
+    int_param("Arp Rate", 1, 0, 5).with_value_to_string(Arc::new(|value| {
+        ArpRate::from_index(value).label().to_string()
+    }))
+}
+
+fn reverb_mode_param() -> IntParam {
+    int_param("Reverb Mode", 0, 0, 2).with_value_to_string(Arc::new(|value| {
+        ReverbMode::from_index(value).label().to_string()
+    }))
+}
+
 // ---------------------------------------------------------------------------
 // Parameters
 // ---------------------------------------------------------------------------
@@ -103,6 +123,20 @@ pub struct NoctyraParams {
     pub layer2_transpose: FloatParam,
     #[id = "split_point"]
     pub split_point: IntParam,
+    #[id = "arp_on"]
+    pub arp_on: BoolParam,
+    #[id = "arp_mode"]
+    pub arp_mode: IntParam,
+    #[id = "arp_rate"]
+    pub arp_rate: IntParam,
+    #[id = "arp_octaves"]
+    pub arp_octaves: IntParam,
+    #[id = "arp_gate"]
+    pub arp_gate: FloatParam,
+    #[id = "arp_latch"]
+    pub arp_latch: BoolParam,
+    #[id = "arp_swing"]
+    pub arp_swing: FloatParam,
     #[id = "ribbon"]
     pub ribbon: FloatParam,
     #[id = "at_cutoff"]
@@ -125,6 +159,26 @@ pub struct NoctyraParams {
     pub tremolo_rate: FloatParam,
     #[id = "tremolo_depth"]
     pub tremolo_depth: FloatParam,
+
+    #[id = "reverb_on"]
+    pub reverb_on: BoolParam,
+    #[id = "reverb_mode"]
+    pub reverb_mode: IntParam,
+    #[id = "reverb_mix"]
+    pub reverb_mix: FloatParam,
+    #[id = "reverb_size"]
+    pub reverb_size: FloatParam,
+    #[id = "reverb_decay"]
+    pub reverb_decay: FloatParam,
+    #[id = "reverb_damp"]
+    pub reverb_damp: FloatParam,
+    #[id = "reverb_predelay"]
+    pub reverb_predelay: FloatParam,
+    #[id = "reverb_width"]
+    pub reverb_width: FloatParam,
+    #[id = "reverb_mod"]
+    pub reverb_mod: FloatParam,
+
     #[id = "oversample"]
     pub oversample: IntParam,
 
@@ -309,6 +363,29 @@ impl Default for NoctyraParams {
             layer1_transpose: unit_param("Layer I Transpose", 0.0, -24.0, 24.0).with_unit(" st"),
             layer2_transpose: unit_param("Layer II Transpose", 0.0, -24.0, 24.0).with_unit(" st"),
             split_point: int_param("Split Point", 60, 0, 127),
+            arp_on: bool_param("Arp On", false),
+            arp_mode: arp_mode_param(),
+            arp_rate: arp_rate_param(),
+            arp_octaves: int_param("Arp Octaves", 1, 1, 4),
+            arp_gate: FloatParam::new(
+                "Arp Gate",
+                0.5,
+                FloatRange::Linear {
+                    min: 0.05,
+                    max: 1.0,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(10.0)),
+            arp_latch: bool_param("Arp Latch", false),
+            arp_swing: FloatParam::new(
+                "Arp Swing",
+                0.0,
+                FloatRange::Linear {
+                    min: 0.0,
+                    max: 0.75,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(10.0)),
             ribbon: FloatParam::new(
                 "Ribbon",
                 0.0,
@@ -329,6 +406,24 @@ impl Default for NoctyraParams {
             chorus_mix: percent_param("Chorus Mix", 0.3),
             tremolo_rate: unit_param("Tremolo Rate", 4.5, 0.05, 12.0).with_unit(" Hz"),
             tremolo_depth: percent_param("Tremolo Depth", 0.0),
+            reverb_on: bool_param("Reverb On", true),
+            reverb_mode: reverb_mode_param(),
+            reverb_mix: percent_param("Reverb Mix", 0.25),
+            reverb_size: percent_param("Reverb Size", 0.55),
+            reverb_decay: FloatParam::new(
+                "Reverb Decay",
+                2.5,
+                FloatRange::Linear {
+                    min: 0.2,
+                    max: 20.0,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(30.0))
+            .with_unit(" s"),
+            reverb_damp: percent_param("Reverb Damping", 0.45),
+            reverb_predelay: time_param("Reverb Pre-Delay", 20.0, 200.0),
+            reverb_width: percent_param("Reverb Width", 0.9),
+            reverb_mod: percent_param("Reverb Modulation", 0.35),
             oversample: int_param("Oversampling", 2, 1, 4),
 
             vco_a_wave: int_param("VCO A Waveform", 0, 0, 3),
@@ -554,6 +649,15 @@ impl NoctyraParams {
             layer1_transpose: self.layer1_transpose.value(),
             layer2_transpose: self.layer2_transpose.value(),
             split_point: self.split_point.value(),
+            arp: ArpParams {
+                on: self.arp_on.value(),
+                mode: ArpMode::from_index(self.arp_mode.value()),
+                rate: ArpRate::from_index(self.arp_rate.value()),
+                octaves: self.arp_octaves.value().clamp(1, 4) as u8,
+                gate: self.arp_gate.value(),
+                latch: self.arp_latch.value(),
+                swing: self.arp_swing.value(),
+            },
             layers: [self.layer_one(), self.layer_two()],
             vibrato_rate: 5.5,
             master_gain: 10.0_f32.powf(self.master_gain.value() / 20.0),
@@ -564,6 +668,21 @@ impl NoctyraParams {
             chorus_mix: self.chorus_mix.value(),
             tremolo_rate: self.tremolo_rate.value(),
             tremolo_depth: self.tremolo_depth.value(),
+        }
+    }
+
+    /// Audio-thread snapshot of the global 80s reverb.
+    pub fn reverb_params(&self) -> ReverbParams {
+        ReverbParams {
+            on: self.reverb_on.value(),
+            mode: ReverbMode::from_index(self.reverb_mode.value()),
+            mix: self.reverb_mix.value(),
+            size: self.reverb_size.value(),
+            decay_s: self.reverb_decay.value(),
+            damp: self.reverb_damp.value(),
+            predelay_ms: self.reverb_predelay.value(),
+            width: self.reverb_width.value(),
+            modulation: self.reverb_mod.value(),
         }
     }
 }
@@ -802,12 +921,12 @@ impl KlyntoneNoctyra {
                 note_id,
             } => self
                 .engine
-                .note_on_channel(note, velocity as f32 / 127.0, channel, note_id),
+                .play_note_on(note, velocity as f32 / 127.0, channel, note_id),
             TimedKind::NoteOff {
                 note,
                 channel,
                 note_id,
-            } => self.engine.note_off_channel(note, channel, note_id),
+            } => self.engine.play_note_off(note, channel, note_id),
             TimedKind::PolyPressure {
                 note,
                 pressure,
@@ -898,6 +1017,7 @@ impl Plugin for KlyntoneNoctyra {
         context: &mut impl ActivateContext<Self>,
     ) -> bool {
         self.engine.set_params(self.params.snapshot());
+        self.engine.set_reverb_params(self.params.reverb_params());
         self.engine.prepare(
             buffer_config.sample_rate,
             buffer_config.max_buffer_size as usize,
@@ -922,6 +1042,10 @@ impl Plugin for KlyntoneNoctyra {
     ) -> ProcessStatus {
         let num_samples = buffer.samples();
         self.engine.set_params(self.params.snapshot());
+        self.engine.set_reverb_params(self.params.reverb_params());
+        // The arpeggiator follows host tempo; 120 BPM when the host does not
+        // report one.
+        self.engine.set_arp_tempo(context.transport().tempo);
         // Safe to call every block: the wrapper only restarts if it changed.
         context.set_latency_samples(self.engine.latency_samples());
         self.engine.drain_ui_commands();
@@ -971,7 +1095,10 @@ impl Plugin for KlyntoneNoctyra {
             self.shared.set_cpu(smoothed);
         }
 
-        if self.engine.active_voice_count() > 0 {
+        if self.engine.active_voice_count() > 0
+            || self.engine.arp_has_pending()
+            || self.engine.reverb_is_active()
+        {
             ProcessStatus::KeepAlive
         } else {
             ProcessStatus::Normal
@@ -1008,6 +1135,13 @@ mod tests {
             "layer1_transpose",
             "layer2_transpose",
             "split_point",
+            "arp_on",
+            "arp_mode",
+            "arp_rate",
+            "arp_octaves",
+            "arp_gate",
+            "arp_latch",
+            "arp_swing",
             "ribbon",
             "at_cutoff",
             "at_vca",
@@ -1019,6 +1153,15 @@ mod tests {
             "chorus_mix",
             "tremolo_rate",
             "tremolo_depth",
+            "reverb_on",
+            "reverb_mode",
+            "reverb_mix",
+            "reverb_size",
+            "reverb_decay",
+            "reverb_damp",
+            "reverb_predelay",
+            "reverb_width",
+            "reverb_mod",
             "oversample",
             "vco_a_wave",
             "vco_a_on",
@@ -1059,6 +1202,87 @@ mod tests {
                 ids.contains(&expected.to_owned()),
                 "missing param {expected}"
             );
+        }
+    }
+
+    #[test]
+    fn arp_params_have_musical_defaults_and_stable_indices() {
+        let params = NoctyraParams::default();
+        assert!(!params.arp_on.value());
+        assert_eq!(params.arp_mode.value(), ArpMode::Up.index());
+        assert_eq!(params.arp_rate.value(), ArpRate::Eighth.index());
+        assert_eq!(params.arp_octaves.value(), 1);
+        assert!((params.arp_gate.value() - 0.5).abs() < 1e-6);
+        assert!(!params.arp_latch.value());
+        assert!((params.arp_swing.value()).abs() < 1e-6);
+
+        let snapshot = params.snapshot();
+        assert!(!snapshot.arp.on);
+        assert_eq!(snapshot.arp.mode, ArpMode::Up);
+        assert_eq!(snapshot.arp.rate, ArpRate::Eighth);
+        assert_eq!(snapshot.arp.octaves, 1);
+        assert!((snapshot.arp.gate - 0.5).abs() < 1e-6);
+
+        // Every enum position maps to the documented name and back.
+        for (index, mode) in [
+            (0, ArpMode::Up),
+            (1, ArpMode::Down),
+            (2, ArpMode::UpDown),
+            (3, ArpMode::DownUp),
+            (4, ArpMode::Random),
+            (5, ArpMode::AsPlayed),
+        ] {
+            assert_eq!(ArpMode::from_index(index), mode);
+            assert_eq!(mode.index(), index);
+        }
+        for (index, rate) in [
+            (0, ArpRate::Quarter),
+            (1, ArpRate::Eighth),
+            (2, ArpRate::EighthTriplet),
+            (3, ArpRate::Sixteenth),
+            (4, ArpRate::SixteenthTriplet),
+            (5, ArpRate::ThirtySecond),
+        ] {
+            assert_eq!(ArpRate::from_index(index), rate);
+            assert_eq!(rate.index(), index);
+        }
+        assert!((ArpRate::Quarter.beats_per_step() - 1.0).abs() < 1e-9);
+        assert!((ArpRate::Eighth.beats_per_step() - 0.5).abs() < 1e-9);
+        assert!((ArpRate::EighthTriplet.beats_per_step() - 1.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reverb_params_have_musical_defaults_and_stable_indices() {
+        let params = NoctyraParams::default();
+        assert!(params.reverb_on.value());
+        assert_eq!(params.reverb_mode.value(), ReverbMode::Plate.index());
+        assert!((params.reverb_mix.value() - 0.25).abs() < 1e-6);
+        assert!((params.reverb_size.value() - 0.55).abs() < 1e-6);
+        assert!((params.reverb_decay.value() - 2.5).abs() < 1e-6);
+        assert!((params.reverb_damp.value() - 0.45).abs() < 1e-6);
+        assert!((params.reverb_predelay.value() - 20.0).abs() < 1e-6);
+        assert!((params.reverb_width.value() - 0.9).abs() < 1e-6);
+        assert!((params.reverb_mod.value() - 0.35).abs() < 1e-6);
+
+        let snapshot = params.reverb_params();
+        assert!(snapshot.on);
+        assert_eq!(snapshot.mode, ReverbMode::Plate);
+        assert!((snapshot.mix - 0.25).abs() < 1e-6);
+        assert!((snapshot.size - 0.55).abs() < 1e-6);
+        assert!((snapshot.decay_s - 2.5).abs() < 1e-6);
+        assert!((snapshot.damp - 0.45).abs() < 1e-6);
+        assert!((snapshot.predelay_ms - 20.0).abs() < 1e-6);
+        assert!((snapshot.width - 0.9).abs() < 1e-6);
+        assert!((snapshot.modulation - 0.35).abs() < 1e-6);
+
+        for (index, mode) in [
+            (0, ReverbMode::Plate),
+            (1, ReverbMode::Hall),
+            (2, ReverbMode::Gated),
+        ] {
+            assert_eq!(ReverbMode::from_index(index), mode);
+            assert_eq!(mode.index(), index);
+            assert!(!mode.label().is_empty());
         }
     }
 

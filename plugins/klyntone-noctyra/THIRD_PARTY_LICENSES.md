@@ -27,8 +27,8 @@ salvo las fuentes indicadas.
 
 - **serde / serde_json** — **MIT OR Apache-2.0**. Parseo del banco de presets
   embebido (`presets/presets.json`).
-- **Presets:** los 28 presets del banco son originales de Klyntone, con valores
-  nativos sobre 92 IDs estables. No se incluyen presets de terceros.
+- **Presets:** los 40 presets del banco son originales de Klyntone, con 108
+  valores nativos sobre IDs estables. No se incluyen presets de terceros.
 
 ## Tipografías
 

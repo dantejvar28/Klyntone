@@ -6,6 +6,7 @@
 //! MIDI channel and note ID so MPE events can be routed per note even when the
 //! same key is played twice on different channels.
 
+use crate::dsp::arp::ArpParams;
 use crate::dsp::envelope::{Adsr, EnvSettings};
 use crate::dsp::filter::{FilterMode, OnePole, Svf};
 use crate::dsp::oscillator::{Drift, Noise, Oscillator, Waveform, midi_to_hz};
@@ -116,6 +117,8 @@ pub struct SynthParams {
     pub layer2_transpose: f32,
     pub split_point: i32,
 
+    pub arp: ArpParams,
+
     pub layers: [LayerParams; 2],
 
     pub vibrato_rate: f32,
@@ -143,6 +146,7 @@ impl Default for SynthParams {
             layer1_transpose: 0.0,
             layer2_transpose: 0.0,
             split_point: 60,
+            arp: ArpParams::default(),
             layers: [LayerParams::default(), LayerParams::default()],
             vibrato_rate: 5.5,
             master_gain: 0.5,
