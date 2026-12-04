@@ -2,8 +2,9 @@
 //!
 //! The DSP core lives in [`dsp`] and is completely independent from the plugin
 //! wrapper: two PolyBLEP VCOs per voice, sub oscillator, noise, ring modulator,
-//! 12 dB/octave HPF and LPF, filter and VCA envelopes, poly aftertouch, glide
-//! and a basic stereo chorus/tremolo/brilliance section.
+//! HPF and switchable 12/24 dB LPF, filter and VCA envelopes, poly aftertouch,
+//! glide, unison, per-voice LFOs, a post-filter tone chain and a basic stereo
+//! chorus/tremolo/brilliance section.
 //!
 //! The editor is a minimal shell over the approved synthwave mockup; the final
 //! visual polish is a separate milestone.
@@ -24,6 +25,7 @@ pub mod theme;
 use dsp::arp::{ArpMode, ArpParams, ArpRate};
 use dsp::engine::{Engine, SharedState};
 use dsp::envelope::EnvSettings;
+use dsp::lfo::LfoShape;
 use dsp::oscillator::Waveform;
 use dsp::reverb::{ReverbMode, ReverbParams};
 use dsp::voice::{LayerParams, OscParams, SynthParams};
@@ -101,6 +103,35 @@ fn reverb_mode_param() -> IntParam {
     }))
 }
 
+fn lpf_slope_param() -> IntParam {
+    int_param("LPF Slope", 12, 12, 24).with_value_to_string(Arc::new(|value| {
+        crate::dsp::filter::FilterSlope::from_db(value)
+            .label()
+            .to_string()
+    }))
+}
+
+fn lfo_shape_param() -> IntParam {
+    int_param("LFO Shape", 0, 0, 2).with_value_to_string(Arc::new(|value| {
+        crate::dsp::lfo::LfoShape::from_index(value)
+            .label()
+            .to_string()
+    }))
+}
+
+fn eq_db_param(name: &'static str, default: f32) -> FloatParam {
+    FloatParam::new(
+        name,
+        default,
+        FloatRange::Linear {
+            min: -12.0,
+            max: 12.0,
+        },
+    )
+    .with_smoother(SmoothingStyle::Linear(20.0))
+    .with_unit(" dB")
+}
+
 // ---------------------------------------------------------------------------
 // Parameters
 // ---------------------------------------------------------------------------
@@ -159,6 +190,55 @@ pub struct NoctyraParams {
     pub tremolo_rate: FloatParam,
     #[id = "tremolo_depth"]
     pub tremolo_depth: FloatParam,
+
+    #[id = "unison_voices"]
+    pub unison_voices: IntParam,
+    #[id = "unison_detune"]
+    pub unison_detune: FloatParam,
+    #[id = "unison_spread"]
+    pub unison_spread: FloatParam,
+    #[id = "unison_phase"]
+    pub unison_phase: FloatParam,
+    #[id = "lpf_slope"]
+    pub lpf_slope: IntParam,
+    #[id = "lfo_pitch_rate"]
+    pub lfo_pitch_rate: FloatParam,
+    #[id = "lfo_pitch_depth"]
+    pub lfo_pitch_depth: FloatParam,
+    #[id = "lfo_filter_rate"]
+    pub lfo_filter_rate: FloatParam,
+    #[id = "lfo_filter_depth"]
+    pub lfo_filter_depth: FloatParam,
+    #[id = "lfo_shape"]
+    pub lfo_shape: IntParam,
+    #[id = "random_pitch"]
+    pub random_pitch: FloatParam,
+    #[id = "random_filter"]
+    pub random_filter: FloatParam,
+    #[id = "slow_mod_rate"]
+    pub slow_mod_rate: FloatParam,
+    #[id = "slow_mod_depth"]
+    pub slow_mod_depth: FloatParam,
+    #[id = "note_phase_random"]
+    pub note_phase_random: FloatParam,
+    #[id = "attack_variation"]
+    pub attack_variation: FloatParam,
+    #[id = "pitch_drift"]
+    pub pitch_drift: FloatParam,
+    #[id = "velocity_brightness"]
+    pub velocity_brightness: FloatParam,
+    #[id = "sat_amount"]
+    pub sat_amount: FloatParam,
+    #[id = "dist_amount"]
+    pub dist_amount: FloatParam,
+    #[id = "eq_low_db"]
+    pub eq_low_db: FloatParam,
+    #[id = "eq_mid_db"]
+    pub eq_mid_db: FloatParam,
+    #[id = "eq_high_db"]
+    pub eq_high_db: FloatParam,
+    #[id = "stereo_width"]
+    pub stereo_width: FloatParam,
 
     #[id = "reverb_on"]
     pub reverb_on: BoolParam,
@@ -406,6 +486,44 @@ impl Default for NoctyraParams {
             chorus_mix: percent_param("Chorus Mix", 0.3),
             tremolo_rate: unit_param("Tremolo Rate", 4.5, 0.05, 12.0).with_unit(" Hz"),
             tremolo_depth: percent_param("Tremolo Depth", 0.0),
+            unison_voices: int_param("Unison Voices", 1, 1, 5),
+            unison_detune: FloatParam::new(
+                "Unison Detune",
+                12.0,
+                FloatRange::Linear {
+                    min: 0.0,
+                    max: 50.0,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0))
+            .with_unit(" ct"),
+            unison_spread: percent_param("Unison Spread", 0.6),
+            unison_phase: percent_param("Unison Phase", 0.5),
+            lpf_slope: lpf_slope_param(),
+            lfo_pitch_rate: unit_param("Pitch LFO Rate", 5.2, 0.01, 20.0).with_unit(" Hz"),
+            lfo_pitch_depth: percent_param("Pitch LFO Depth", 0.0),
+            lfo_filter_rate: unit_param("Filter LFO Rate", 0.6, 0.01, 20.0).with_unit(" Hz"),
+            lfo_filter_depth: percent_param("Filter LFO Depth", 0.0),
+            lfo_shape: lfo_shape_param(),
+            random_pitch: percent_param("Random Pitch", 0.0),
+            random_filter: percent_param("Random Filter", 0.0),
+            slow_mod_rate: unit_param("Slow Mod Rate", 0.12, 0.01, 2.0).with_unit(" Hz"),
+            slow_mod_depth: percent_param("Slow Mod Depth", 0.0),
+            note_phase_random: percent_param("Note Phase Random", 0.5),
+            attack_variation: percent_param("Attack Variation", 0.0),
+            pitch_drift: percent_param("Pitch Drift", 0.2),
+            velocity_brightness: percent_param("Velocity Brightness", 0.0),
+            sat_amount: percent_param("Saturation", 0.0),
+            dist_amount: percent_param("Distortion", 0.0),
+            eq_low_db: eq_db_param("EQ Low", 0.0),
+            eq_mid_db: eq_db_param("EQ Mid", 0.0),
+            eq_high_db: eq_db_param("EQ High", 0.0),
+            stereo_width: FloatParam::new(
+                "Stereo Width",
+                1.0,
+                FloatRange::Linear { min: 0.0, max: 2.0 },
+            )
+            .with_smoother(SmoothingStyle::Linear(20.0)),
             reverb_on: bool_param("Reverb On", true),
             reverb_mode: reverb_mode_param(),
             reverb_mix: percent_param("Reverb Mix", 0.25),
@@ -660,6 +778,30 @@ impl NoctyraParams {
             },
             layers: [self.layer_one(), self.layer_two()],
             vibrato_rate: 5.5,
+            unison_voices: self.unison_voices.value().clamp(1, 5),
+            unison_detune: self.unison_detune.value(),
+            unison_spread: self.unison_spread.value(),
+            unison_phase: self.unison_phase.value(),
+            lpf_slope: self.lpf_slope.value(),
+            lfo_pitch_rate: self.lfo_pitch_rate.value(),
+            lfo_pitch_depth: self.lfo_pitch_depth.value(),
+            lfo_filter_rate: self.lfo_filter_rate.value(),
+            lfo_filter_depth: self.lfo_filter_depth.value(),
+            lfo_shape: LfoShape::from_index(self.lfo_shape.value()),
+            random_pitch: self.random_pitch.value(),
+            random_filter: self.random_filter.value(),
+            slow_mod_rate: self.slow_mod_rate.value(),
+            slow_mod_depth: self.slow_mod_depth.value(),
+            note_phase_random: self.note_phase_random.value(),
+            attack_variation: self.attack_variation.value(),
+            pitch_drift: self.pitch_drift.value(),
+            velocity_brightness: self.velocity_brightness.value(),
+            sat_amount: self.sat_amount.value(),
+            dist_amount: self.dist_amount.value(),
+            eq_low_db: self.eq_low_db.value(),
+            eq_mid_db: self.eq_mid_db.value(),
+            eq_high_db: self.eq_high_db.value(),
+            stereo_width: self.stereo_width.value(),
             master_gain: 10.0_f32.powf(self.master_gain.value() / 20.0),
             oversample: self.oversample.value(),
             brilliance: self.brilliance.value(),
@@ -1153,6 +1295,30 @@ mod tests {
             "chorus_mix",
             "tremolo_rate",
             "tremolo_depth",
+            "unison_voices",
+            "unison_detune",
+            "unison_spread",
+            "unison_phase",
+            "lpf_slope",
+            "lfo_pitch_rate",
+            "lfo_pitch_depth",
+            "lfo_filter_rate",
+            "lfo_filter_depth",
+            "lfo_shape",
+            "random_pitch",
+            "random_filter",
+            "slow_mod_rate",
+            "slow_mod_depth",
+            "note_phase_random",
+            "attack_variation",
+            "pitch_drift",
+            "velocity_brightness",
+            "sat_amount",
+            "dist_amount",
+            "eq_low_db",
+            "eq_mid_db",
+            "eq_high_db",
+            "stereo_width",
             "reverb_on",
             "reverb_mode",
             "reverb_mix",
@@ -1316,6 +1482,62 @@ mod tests {
         assert!((snapshot.layers[1].vco[0].level - 0.9).abs() < 1e-4);
         assert!((snapshot.layers[0].lpf_cutoff - 900.0).abs() < 1.0);
         assert!((snapshot.layers[1].lpf_cutoff - 7_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn atomic_brass_parameters_snapshot_into_the_engine() {
+        let mut params = NoctyraParams::default();
+        params.unison_voices = int_param("Unison Voices", 5, 1, 5);
+        params.unison_detune = unit_param("Unison Detune", 37.0, 0.0, 50.0);
+        params.unison_spread = percent_param("Unison Spread", 0.9);
+        params.unison_phase = percent_param("Unison Phase", 0.8);
+        params.lpf_slope = int_param("LPF Slope", 24, 12, 24);
+        params.lfo_pitch_rate = unit_param("Pitch LFO Rate", 6.0, 0.01, 20.0);
+        params.lfo_pitch_depth = percent_param("Pitch LFO Depth", 0.3);
+        params.lfo_filter_rate = unit_param("Filter LFO Rate", 0.8, 0.01, 20.0);
+        params.lfo_filter_depth = percent_param("Filter LFO Depth", 0.4);
+        params.lfo_shape = int_param("LFO Shape", 2, 0, 2);
+        params.random_pitch = percent_param("Random Pitch", 0.2);
+        params.random_filter = percent_param("Random Filter", 0.25);
+        params.slow_mod_rate = unit_param("Slow Mod Rate", 0.15, 0.01, 2.0);
+        params.slow_mod_depth = percent_param("Slow Mod Depth", 0.35);
+        params.note_phase_random = percent_param("Note Phase Random", 0.7);
+        params.attack_variation = percent_param("Attack Variation", 0.5);
+        params.pitch_drift = percent_param("Pitch Drift", 0.4);
+        params.velocity_brightness = percent_param("Velocity Brightness", 0.6);
+        params.sat_amount = percent_param("Saturation", 0.45);
+        params.dist_amount = percent_param("Distortion", 0.2);
+        params.eq_low_db = eq_db_param("EQ Low", 4.0);
+        params.eq_mid_db = eq_db_param("EQ Mid", -3.0);
+        params.eq_high_db = eq_db_param("EQ High", 5.0);
+        params.stereo_width = FloatParam::new(
+            "Stereo Width",
+            1.5,
+            FloatRange::Linear { min: 0.0, max: 2.0 },
+        );
+
+        let snapshot = params.snapshot();
+        assert_eq!(snapshot.unison_voices, 5);
+        assert!((snapshot.unison_detune - 37.0).abs() < 1e-6);
+        assert!((snapshot.unison_spread - 0.9).abs() < 1e-6);
+        assert!((snapshot.unison_phase - 0.8).abs() < 1e-6);
+        assert_eq!(snapshot.lpf_slope, 24);
+        assert_eq!(snapshot.lfo_shape, LfoShape::Random);
+        assert!((snapshot.lfo_pitch_depth - 0.3).abs() < 1e-6);
+        assert!((snapshot.lfo_filter_depth - 0.4).abs() < 1e-6);
+        assert!((snapshot.random_pitch - 0.2).abs() < 1e-6);
+        assert!((snapshot.random_filter - 0.25).abs() < 1e-6);
+        assert!((snapshot.slow_mod_depth - 0.35).abs() < 1e-6);
+        assert!((snapshot.note_phase_random - 0.7).abs() < 1e-6);
+        assert!((snapshot.attack_variation - 0.5).abs() < 1e-6);
+        assert!((snapshot.pitch_drift - 0.4).abs() < 1e-6);
+        assert!((snapshot.velocity_brightness - 0.6).abs() < 1e-6);
+        assert!((snapshot.sat_amount - 0.45).abs() < 1e-6);
+        assert!((snapshot.dist_amount - 0.2).abs() < 1e-6);
+        assert!((snapshot.eq_low_db - 4.0).abs() < 1e-6);
+        assert!((snapshot.eq_mid_db + 3.0).abs() < 1e-6);
+        assert!((snapshot.eq_high_db - 5.0).abs() < 1e-6);
+        assert!((snapshot.stereo_width - 1.5).abs() < 1e-6);
     }
 
     #[test]

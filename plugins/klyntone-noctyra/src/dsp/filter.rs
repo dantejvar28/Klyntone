@@ -1,4 +1,5 @@
-//! Topology-preserving state-variable filter (TPT SVF), 12 dB/octave.
+//! Topology-preserving state-variable filter (TPT SVF), 12 dB/octave, plus a
+//! two-stage 24 dB cascade.
 //!
 //! The structure is unconditionally stable for any cutoff and resonance and
 //! uses a tanh stage in front of the integrators to model the soft saturation
@@ -10,6 +11,42 @@ pub enum FilterMode {
     LowPass,
     HighPass,
     BandPass,
+}
+
+/// Switchable low-pass slope. `from_db()` snaps the stored integer parameter
+/// (12..24) to the two supported positions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterSlope {
+    Db12,
+    Db24,
+}
+
+impl FilterSlope {
+    pub fn from_db(value: i32) -> Self {
+        if value >= 18 {
+            FilterSlope::Db24
+        } else {
+            FilterSlope::Db12
+        }
+    }
+
+    pub fn from_index(index: i32) -> Self {
+        Self::from_db(index)
+    }
+
+    pub fn db(self) -> i32 {
+        match self {
+            FilterSlope::Db12 => 12,
+            FilterSlope::Db24 => 24,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FilterSlope::Db12 => "12 dB",
+            FilterSlope::Db24 => "24 dB",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -90,6 +127,49 @@ impl Svf {
         };
 
         if out.is_finite() { out } else { 0.0 }
+    }
+}
+
+/// One or two cascaded TPT low-pass stages. The second stage uses a slightly
+/// lower resonance so the 24 dB mode does not turn into a double peak.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LowPassBank {
+    first: Svf,
+    second: Svf,
+}
+
+impl LowPassBank {
+    pub fn reset(&mut self) {
+        self.first.reset();
+        self.second.reset();
+    }
+
+    #[inline]
+    pub fn process(
+        &mut self,
+        input: f32,
+        cutoff_hz: f32,
+        resonance: f32,
+        sample_rate: f32,
+        slope: FilterSlope,
+    ) -> f32 {
+        let out = self.first.process(
+            input,
+            cutoff_hz,
+            resonance,
+            sample_rate,
+            FilterMode::LowPass,
+        );
+        match slope {
+            FilterSlope::Db12 => out,
+            FilterSlope::Db24 => self.second.process(
+                out,
+                cutoff_hz,
+                resonance * 0.65,
+                sample_rate,
+                FilterMode::LowPass,
+            ),
+        }
     }
 }
 
@@ -200,6 +280,74 @@ mod tests {
             assert!(out.is_finite());
             assert!(out.abs() < 100.0);
         }
+    }
+
+    #[test]
+    fn twenty_four_db_slope_attenuates_more_than_twelve_db() {
+        fn run(slope: FilterSlope) -> f32 {
+            let sample_rate = 48_000.0;
+            let mut filter = LowPassBank::default();
+            let mut osc = crate::dsp::oscillator::Oscillator::new(0.0);
+            let mut sum_sq = 0.0;
+            let n = 24_000;
+            for i in 0..n {
+                let input = osc.next(
+                    4_000.0,
+                    sample_rate,
+                    crate::dsp::oscillator::Waveform::Saw,
+                    0.5,
+                );
+                let out = filter.process(input, 500.0, 0.0, sample_rate, slope);
+                assert!(out.is_finite());
+                if i > n / 2 {
+                    sum_sq += out * out;
+                }
+            }
+            (sum_sq / (n / 2) as f32).sqrt()
+        }
+
+        let twelve = run(FilterSlope::Db12);
+        let twenty_four = run(FilterSlope::Db24);
+        assert!(twelve > 0.0);
+        assert!(
+            twenty_four < twelve * 0.35,
+            "24 dB should roll off much faster: 12 dB {twelve}, 24 dB {twenty_four}"
+        );
+    }
+
+    #[test]
+    fn twenty_four_db_high_resonance_stays_bounded() {
+        let sample_rate = 48_000.0;
+        let mut filter = LowPassBank::default();
+        let mut osc = crate::dsp::oscillator::Oscillator::new(0.0);
+        let mut peak = 0.0_f32;
+        for _ in 0..48_000 {
+            let input = osc.next(
+                440.0,
+                sample_rate,
+                crate::dsp::oscillator::Waveform::Saw,
+                0.5,
+            );
+            let out = filter.process(input, 440.0, 0.98, sample_rate, FilterSlope::Db24);
+            assert!(out.is_finite());
+            peak = peak.max(out.abs());
+        }
+        assert!(peak < 80.0, "24 dB resonance peak {peak}");
+    }
+
+    #[test]
+    fn filter_slope_parameter_snaps_to_12_or_24() {
+        for (value, expected) in [
+            (12, FilterSlope::Db12),
+            (17, FilterSlope::Db12),
+            (18, FilterSlope::Db24),
+            (24, FilterSlope::Db24),
+        ] {
+            assert_eq!(FilterSlope::from_db(value), expected);
+            assert_eq!(FilterSlope::from_index(value), expected);
+        }
+        assert_eq!(FilterSlope::Db12.db(), 12);
+        assert_eq!(FilterSlope::Db24.db(), 24);
     }
 
     #[test]

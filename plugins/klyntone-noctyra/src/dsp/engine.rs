@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::dsp::arp::{ArpStep, Arpeggiator};
+use crate::dsp::chain::StereoChain;
 use crate::dsp::modfx::{Brilliance, Chorus, Tremolo};
 use crate::dsp::oscillator::midi_to_hz;
 use crate::dsp::oversample::Decimator;
@@ -247,12 +248,14 @@ pub struct Engine {
     brilliance: Brilliance,
     reverb: Reverb,
     reverb_params: ReverbParams,
+    chain: StereoChain,
     master_gain: f32,
     master_smooth: f32,
     meter_left: f32,
     meter_right: f32,
     over_sample: usize,
     decimator: Decimator,
+    decimator_right: Decimator,
     /// Last MPE expression value per channel, so bend/pressure/timbre sent
     /// before the note-on still applies to the new voice.
     channel_bend: [f32; 16],
@@ -268,6 +271,8 @@ impl Engine {
         let over_sample = 2;
         let mut decimator = Decimator::new();
         decimator.set_factor(over_sample);
+        let mut decimator_right = Decimator::new();
+        decimator_right.set_factor(over_sample);
         // Reverb is part of the plugin's default patch, but the engine starts
         // bypassed so offline engine tests that only provide `SynthParams` keep
         // their previous dry behaviour. The wrapper calls `set_reverb_params()`
@@ -291,12 +296,14 @@ impl Engine {
             brilliance: Brilliance::default(),
             reverb: Reverb::default(),
             reverb_params,
+            chain: StereoChain::default(),
             master_gain: 1.0,
             master_smooth: 1.0,
             meter_left: 0.0,
             meter_right: 0.0,
             over_sample,
             decimator,
+            decimator_right,
             channel_bend: [0.0; 16],
             channel_pressure: [0.0; 16],
             channel_timbre: [0.5; 16],
@@ -310,6 +317,8 @@ impl Engine {
         self.over_sample = normalize_oversample(self.params.oversample);
         self.decimator.prepare(self.sample_rate);
         self.decimator.set_factor(self.over_sample);
+        self.decimator_right.prepare(self.sample_rate);
+        self.decimator_right.set_factor(self.over_sample);
         for voice in &mut self.voices {
             voice.set_sample_rate(self.sample_rate * self.over_sample as f32);
             voice.set_params(&self.params);
@@ -318,6 +327,8 @@ impl Engine {
         self.brilliance.prepare(self.sample_rate);
         self.reverb.prepare(self.sample_rate);
         self.reverb.set_params(self.reverb_params);
+        self.chain.prepare(self.sample_rate);
+        self.update_chain_params();
         self.reset();
     }
 
@@ -327,10 +338,12 @@ impl Engine {
         }
         self.arp.reset();
         self.decimator.reset();
+        self.decimator_right.reset();
         self.chorus.reset();
         self.tremolo.reset();
         self.brilliance.reset();
         self.reverb.reset();
+        self.chain.reset();
         self.meter_left = 0.0;
         self.meter_right = 0.0;
         self.master_smooth = self.master_gain;
@@ -381,14 +394,28 @@ impl Engine {
         if over_sample != self.over_sample {
             self.over_sample = over_sample;
             self.decimator.set_factor(over_sample);
+            self.decimator_right.set_factor(over_sample);
             for voice in &mut self.voices {
                 voice.set_sample_rate(self.sample_rate * over_sample as f32);
             }
         }
 
+        self.update_chain_params();
         for voice in &mut self.voices {
             voice.set_params(&self.params);
         }
+    }
+
+    fn update_chain_params(&mut self) {
+        let params = self.params;
+        self.chain.set_params(
+            params.sat_amount,
+            params.dist_amount,
+            params.eq_low_db,
+            params.eq_mid_db,
+            params.eq_high_db,
+            params.stereo_width,
+        );
     }
 
     /// Updates the global reverb. Kept separate from [`Engine::set_params`]
@@ -924,27 +951,35 @@ impl Engine {
                 self.trigger_note_on_channel(step.note, step.velocity, step.channel, step.note_id);
             }
 
-            let mono = if over_sample <= 1 {
-                let mut sum = 0.0_f32;
+            let (raw_l, raw_r) = if over_sample <= 1 {
+                let mut sum_l = 0.0_f32;
+                let mut sum_r = 0.0_f32;
                 for voice in &mut self.voices {
-                    sum += voice.render();
+                    let (l, r) = voice.render_stereo();
+                    sum_l += l;
+                    sum_r += r;
                 }
-                sum
+                (sum_l, sum_r)
             } else {
                 for _ in 0..over_sample {
-                    let mut sum = 0.0_f32;
+                    let mut sum_l = 0.0_f32;
+                    let mut sum_r = 0.0_f32;
                     for voice in &mut self.voices {
-                        sum += voice.render();
+                        let (l, r) = voice.render_stereo();
+                        sum_l += l;
+                        sum_r += r;
                     }
-                    self.decimator.push(sum);
+                    self.decimator.push(sum_l);
+                    self.decimator_right.push(sum_r);
                 }
-                self.decimator.output()
+                (self.decimator.output(), self.decimator_right.output())
             };
 
             // Headroom for eight voices plus the sub/ring path.
-            let mut l = mono * 0.35;
-            let mut r = l;
+            let mut l = raw_l * 0.35;
+            let mut r = raw_r * 0.35;
 
+            (l, r) = self.chain.process(l, r);
             (l, r) = self
                 .chorus
                 .process(l, r, chorus_rate, chorus_depth, chorus_mix, sr);
@@ -1894,5 +1929,167 @@ mod tests {
             }
         }
         assert!(tail_peak > 1e-4, "reverb tail is silent: {tail_peak}");
+    }
+
+    // -----------------------------------------------------------------------
+    // Unison, stereo chain and Atomic Brass stress
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn unison_still_uses_eight_physical_voices() {
+        let (mut engine, _shared) = engine();
+        let params = SynthParams {
+            unison_voices: 5,
+            unison_detune: 30.0,
+            unison_spread: 0.8,
+            unison_phase: 0.7,
+            ..steady_patch(2)
+        };
+        engine.set_params(params);
+        for note in 60..68 {
+            engine.note_on(note, 0.8);
+        }
+        assert_eq!(engine.active_voice_count(), 8);
+        for index in 0..8 {
+            assert_eq!(engine.voices[index].unison_count(), 5);
+        }
+        engine.note_on(68, 0.8);
+        assert_eq!(engine.active_voice_count(), 8);
+        let notes: Vec<u8> = (0..8).filter_map(|i| engine.voice_note(i)).collect();
+        assert!(
+            !notes.contains(&60),
+            "oldest unison note not stolen: {notes:?}"
+        );
+    }
+
+    #[test]
+    fn stereo_width_collapses_and_expands_the_unison_field() {
+        let mono_params = SynthParams {
+            unison_voices: 5,
+            unison_detune: 35.0,
+            unison_spread: 1.0,
+            stereo_width: 0.0,
+            chorus_mix: 0.0,
+            tremolo_depth: 0.0,
+            brilliance: 0.0,
+            master_gain: 1.0,
+            ..SynthParams::default()
+        };
+        let (mut mono_engine, _shared) = engine();
+        mono_engine.set_params(mono_params);
+        mono_engine.note_on(60, 0.9);
+        let mut max_difference = 0.0_f32;
+        for _ in 0..8 {
+            let (left, right) = render_block(&mut mono_engine, 512);
+            for (l, r) in left.iter().zip(right.iter()) {
+                max_difference = max_difference.max((l - r).abs());
+            }
+        }
+        assert!(
+            max_difference < 1e-6,
+            "width 0 leaked side: {max_difference}"
+        );
+
+        let wide_params = SynthParams {
+            stereo_width: 2.0,
+            ..mono_params
+        };
+        let (mut wide_engine, _shared) = engine();
+        wide_engine.set_params(wide_params);
+        wide_engine.note_on(60, 0.9);
+        let mut side_energy = 0.0_f32;
+        for _ in 0..8 {
+            let (left, right) = render_block(&mut wide_engine, 512);
+            for (l, r) in left.iter().zip(right.iter()) {
+                side_energy += ((l - r) * 0.5).powi(2);
+            }
+        }
+        assert!(
+            side_energy > 1e-6,
+            "width 2 produced no side: {side_energy}"
+        );
+    }
+
+    #[test]
+    fn atomic_brass_extremes_stay_finite() {
+        let mut params = steady_patch(2);
+        params.unison_voices = 5;
+        params.unison_detune = 50.0;
+        params.unison_spread = 1.0;
+        params.unison_phase = 1.0;
+        params.lpf_slope = 24;
+        params.lfo_pitch_depth = 1.0;
+        params.lfo_filter_depth = 1.0;
+        params.lfo_shape = crate::dsp::lfo::LfoShape::Random;
+        params.random_pitch = 1.0;
+        params.random_filter = 1.0;
+        params.slow_mod_depth = 1.0;
+        params.attack_variation = 1.0;
+        params.pitch_drift = 1.0;
+        params.velocity_brightness = 1.0;
+        params.sat_amount = 1.0;
+        params.dist_amount = 1.0;
+        params.eq_low_db = 12.0;
+        params.eq_mid_db = 12.0;
+        params.eq_high_db = 12.0;
+        params.stereo_width = 2.0;
+        params.layers[0].lpf_res = 0.98;
+        params.layers[0].hpf_res = 0.98;
+        params.layers[0].filter_drive = 1.0;
+        params.layers[0].noise_level = 1.0;
+        params.layers[0].ring_level = 1.0;
+        let (mut engine, _shared) = engine();
+        engine.set_params(params);
+        for note in [48, 52, 55, 59, 60, 64, 67, 71] {
+            engine.note_on(note, 1.0);
+        }
+        for _ in 0..64 {
+            let (left, right) = render_block(&mut engine, 512);
+            for sample in left.iter().chain(right.iter()) {
+                assert!(sample.is_finite(), "non-finite Atomic Brass sample");
+                assert!(sample.abs() < 64.0, "runaway Atomic Brass sample {sample}");
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_profile_atomic_brass_unison_five_at_2x() {
+        let mut params = steady_patch(2);
+        params.unison_voices = 5;
+        params.unison_detune = 38.0;
+        params.unison_spread = 0.9;
+        params.unison_phase = 0.8;
+        params.lpf_slope = 24;
+        params.lfo_pitch_depth = 0.25;
+        params.lfo_filter_depth = 0.4;
+        params.random_pitch = 0.25;
+        params.random_filter = 0.35;
+        params.slow_mod_depth = 0.2;
+        params.pitch_drift = 0.6;
+        params.sat_amount = 0.35;
+        params.dist_amount = 0.15;
+        params.eq_low_db = 3.0;
+        params.eq_mid_db = -2.0;
+        params.eq_high_db = 4.0;
+        params.stereo_width = 1.4;
+        let (mut engine, _shared) = engine();
+        engine.set_params(params);
+        for note in [48, 52, 55, 59, 60, 64, 67, 71] {
+            engine.note_on(note, 0.9);
+        }
+        let frames = 48_000usize;
+        let started = Instant::now();
+        let mut rendered = 0;
+        while rendered < frames {
+            let block = (frames - rendered).min(512);
+            let (left, right) = render_block(&mut engine, block);
+            for sample in left.iter().chain(right.iter()) {
+                assert!(sample.is_finite());
+            }
+            rendered += block;
+        }
+        let cpu = started.elapsed().as_secs_f32() * 100.0;
+        println!("Atomic Brass: 8 notes x 5 unison @48k, 2x, 24 dB: {cpu:.2}% of one core");
+        assert!(cpu < 100.0, "Atomic Brass is not realtime: {cpu:.2}%");
     }
 }

@@ -52,6 +52,9 @@ enum Popover {
     Aftertouch,
     Arp,
     Reverb,
+    Unison,
+    Mod,
+    DriveEq,
 }
 
 pub struct NoctyraApp {
@@ -2095,20 +2098,45 @@ impl NoctyraApp {
         let rect = c.rect(x, 80.0, 224.0, 178.0);
         let mut open_filter = false;
         card(ui, c, rect, palette::CYAN, title, None, true, |ui| {
-            if chip_button(
-                ui,
-                c.rect(x + 156.0, 91.0, 54.0, 16.0),
-                "12 dB",
-                false,
-                true,
-                accent::CYAN,
-                6.0,
-                ("filter-meta", hpf),
-            )
-            .on_hover_text("Filter drive, envelope amount and key tracking")
-            .clicked()
-            {
-                open_filter = true;
+            if hpf {
+                if chip_button(
+                    ui,
+                    c.rect(x + 156.0, 91.0, 54.0, 16.0),
+                    "12 dB",
+                    false,
+                    true,
+                    accent::CYAN,
+                    6.0,
+                    "filter-meta",
+                )
+                .on_hover_text("Filter drive, envelope amount and key tracking")
+                .clicked()
+                {
+                    open_filter = true;
+                }
+            } else {
+                let slope = self.params.lpf_slope.value();
+                let selected = usize::from(slope >= 24);
+                let mut next = selected;
+                at(ui, c.rect(x + 136.0, 90.0, 72.0, 18.0), |ui| {
+                    Segmented::new(
+                        "lpf-slope-selector",
+                        &["12 dB", "24 dB"],
+                        &|| selected,
+                        &mut |index| next = index,
+                    )
+                    .width(72.0)
+                    .height(18.0)
+                    .accent(accent::CYAN)
+                    .show(ui);
+                });
+                if next != selected {
+                    set_i32(
+                        setter,
+                        &self.params.lpf_slope,
+                        if next == 1 { 24 } else { 12 },
+                    );
+                }
             }
 
             let cutoff_norm = log_norm(cutoff.value(), min, max);
@@ -2327,6 +2355,7 @@ impl NoctyraApp {
     fn fx_card(&mut self, ui: &mut Ui, c: Canvas, setter: &ParamSetter) {
         let rect = c.rect(836.0, 80.0, 248.0, 142.0);
         let p = &self.params;
+        let mut open_panel = None;
         card(
             ui,
             c,
@@ -2389,8 +2418,68 @@ impl NoctyraApp {
                         palette::TEXT_BRIGHT,
                     );
                 }
+
+                paint::horizontal_gradient(
+                    ui.painter(),
+                    c.rect(852.0, 190.0, 216.0, 1.0),
+                    &[
+                        (0.0, Color32::TRANSPARENT),
+                        (0.5, theme::with_alpha(palette::LINE, 190)),
+                        (1.0, Color32::TRANSPARENT),
+                    ],
+                );
+                let unison_label = format!("UNI {}", p.unison_voices.value().clamp(1, 5));
+                if chip_button(
+                    ui,
+                    c.rect(852.0, 197.0, 64.0, 18.0),
+                    &unison_label,
+                    false,
+                    true,
+                    accent::MAGENTA,
+                    5.8,
+                    "open-unison",
+                )
+                .on_hover_text("Unison voices, detune, spread and phase")
+                .clicked()
+                {
+                    open_panel = Some(Popover::Unison);
+                }
+                if chip_button(
+                    ui,
+                    c.rect(924.0, 197.0, 48.0, 18.0),
+                    "MOD",
+                    false,
+                    true,
+                    accent::CYAN,
+                    5.8,
+                    "open-mod",
+                )
+                .on_hover_text("LFOs, random, slow mod and organic drift")
+                .clicked()
+                {
+                    open_panel = Some(Popover::Mod);
+                }
+                if chip_button(
+                    ui,
+                    c.rect(980.0, 197.0, 76.0, 18.0),
+                    "DRIVE/EQ",
+                    false,
+                    true,
+                    accent::AMBER,
+                    5.8,
+                    "open-drive-eq",
+                )
+                .on_hover_text("Saturation, distortion, EQ and stereo width")
+                .clicked()
+                {
+                    open_panel = Some(Popover::DriveEq);
+                }
             },
         );
+        if let Some(panel) = open_panel {
+            self.preset_browser_open = false;
+            self.popover = Some(panel);
+        }
     }
 
     fn brilliance_card(&mut self, ui: &mut Ui, c: Canvas, setter: &ParamSetter) {
@@ -3003,10 +3092,34 @@ impl NoctyraApp {
                 "PLATE · HALL · GATED",
                 348.0,
             ),
+            Popover::Unison => (
+                pos2(160.0, 70.0),
+                palette::MAGENTA,
+                "UNISON",
+                "CINEMATIC BRASS",
+                250.0,
+            ),
+            Popover::Mod => (
+                pos2(110.0, 60.0),
+                palette::MAGENTA,
+                "MODULATION",
+                "LFO · RANDOM · DRIFT",
+                390.0,
+            ),
+            Popover::DriveEq => (
+                pos2(130.0, 80.0),
+                palette::AMBER,
+                "DRIVE / EQ",
+                "SAT · TONE · WIDTH",
+                280.0,
+            ),
         };
         let width = match kind {
             Popover::Arp => 300.0,
             Popover::Reverb => 380.0,
+            Popover::Unison => 300.0,
+            Popover::Mod => 400.0,
+            Popover::DriveEq => 420.0,
             _ => 268.0,
         };
 
@@ -3437,6 +3550,336 @@ impl NoctyraApp {
                                     );
                                 });
                             }
+                            Popover::Unison => {
+                                let p = &self.params;
+                                small_label(ui, "VOICES");
+                                let voices = p.unison_voices.value().clamp(1, 5);
+                                let selected = (voices - 1) as usize;
+                                let mut next_voice = selected;
+                                Segmented::new(
+                                    "unison-voices",
+                                    &["1", "2", "3", "4", "5"],
+                                    &|| selected,
+                                    &mut |index| next_voice = index,
+                                )
+                                .width(260.0)
+                                .height(24.0)
+                                .accent(accent::MAGENTA)
+                                .show(ui);
+                                if next_voice != selected {
+                                    set_i32(setter, &p.unison_voices, next_voice as i32 + 1);
+                                }
+                                ui.add_space(4.0);
+
+                                ui.horizontal(|ui| {
+                                    value_knob(
+                                        ui,
+                                        "unison-detune",
+                                        "DETUNE",
+                                        &p.unison_detune,
+                                        0.0,
+                                        50.0,
+                                        12.0,
+                                        "ct",
+                                        0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                        setter,
+                                    );
+                                    ui.add_space(10.0);
+                                    percent_knob(
+                                        ui,
+                                        "unison-spread",
+                                        "SPREAD",
+                                        &p.unison_spread,
+                                        setter,
+                                        60.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                    ui.add_space(10.0);
+                                    percent_knob(
+                                        ui,
+                                        "unison-phase",
+                                        "PHASE",
+                                        &p.unison_phase,
+                                        setter,
+                                        50.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                });
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} VOICES · {:.0} ct · {:.0}% SPREAD",
+                                        next_voice + 1,
+                                        p.unison_detune.value(),
+                                        p.unison_spread.value() * 100.0
+                                    ))
+                                    .font(theme::font_data(6.4))
+                                    .color(palette::MUTED),
+                                );
+                            }
+                            Popover::Mod => {
+                                let p = &self.params;
+
+                                small_label(ui, "LFO SHAPE");
+                                let shape = p.lfo_shape.value().clamp(0, 2) as usize;
+                                let mut next_shape = shape;
+                                Segmented::new(
+                                    "mod-shape",
+                                    &["SINE", "TRIANGLE", "RANDOM"],
+                                    &|| shape,
+                                    &mut |index| next_shape = index,
+                                )
+                                .width(260.0)
+                                .height(24.0)
+                                .accent(accent::MAGENTA)
+                                .show(ui);
+                                if next_shape != shape {
+                                    set_i32(setter, &p.lfo_shape, next_shape as i32);
+                                }
+                                ui.add_space(4.0);
+
+                                ui.horizontal(|ui| {
+                                    value_knob(
+                                        ui,
+                                        "mod-pitch-rate",
+                                        "PITCH RATE",
+                                        &p.lfo_pitch_rate,
+                                        0.01,
+                                        20.0,
+                                        5.2,
+                                        "Hz",
+                                        2,
+                                        accent::MAGENTA,
+                                        46.0,
+                                        setter,
+                                    );
+                                    ui.add_space(8.0);
+                                    percent_knob(
+                                        ui,
+                                        "mod-pitch-depth",
+                                        "PITCH DEP",
+                                        &p.lfo_pitch_depth,
+                                        setter,
+                                        0.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                    ui.add_space(8.0);
+                                    value_knob(
+                                        ui,
+                                        "mod-filter-rate",
+                                        "FILTER RATE",
+                                        &p.lfo_filter_rate,
+                                        0.01,
+                                        20.0,
+                                        0.6,
+                                        "Hz",
+                                        2,
+                                        accent::MAGENTA,
+                                        46.0,
+                                        setter,
+                                    );
+                                    ui.add_space(8.0);
+                                    percent_knob(
+                                        ui,
+                                        "mod-filter-depth",
+                                        "FILTER DEP",
+                                        &p.lfo_filter_depth,
+                                        setter,
+                                        0.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                });
+                                ui.add_space(4.0);
+
+                                ui.horizontal(|ui| {
+                                    percent_knob(
+                                        ui,
+                                        "mod-random-pitch",
+                                        "RND PITCH",
+                                        &p.random_pitch,
+                                        setter,
+                                        0.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                    ui.add_space(8.0);
+                                    percent_knob(
+                                        ui,
+                                        "mod-random-filter",
+                                        "RND FILTER",
+                                        &p.random_filter,
+                                        setter,
+                                        0.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                    ui.add_space(8.0);
+                                    value_knob(
+                                        ui,
+                                        "mod-slow-rate",
+                                        "SLOW RATE",
+                                        &p.slow_mod_rate,
+                                        0.01,
+                                        2.0,
+                                        0.12,
+                                        "Hz",
+                                        2,
+                                        accent::MAGENTA,
+                                        46.0,
+                                        setter,
+                                    );
+                                    ui.add_space(8.0);
+                                    percent_knob(
+                                        ui,
+                                        "mod-slow-depth",
+                                        "SLOW DEP",
+                                        &p.slow_mod_depth,
+                                        setter,
+                                        0.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                });
+                                ui.add_space(4.0);
+
+                                ui.horizontal(|ui| {
+                                    percent_knob(
+                                        ui,
+                                        "mod-note-phase",
+                                        "NOTE PHASE",
+                                        &p.note_phase_random,
+                                        setter,
+                                        50.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                    ui.add_space(8.0);
+                                    percent_knob(
+                                        ui,
+                                        "mod-attack-var",
+                                        "ATTACK VAR",
+                                        &p.attack_variation,
+                                        setter,
+                                        0.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                    ui.add_space(8.0);
+                                    percent_knob(
+                                        ui,
+                                        "mod-pitch-drift",
+                                        "PITCH DRIFT",
+                                        &p.pitch_drift,
+                                        setter,
+                                        20.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                    ui.add_space(8.0);
+                                    percent_knob(
+                                        ui,
+                                        "mod-velocity-bright",
+                                        "VEL BRIGHT",
+                                        &p.velocity_brightness,
+                                        setter,
+                                        0.0,
+                                        accent::MAGENTA,
+                                        46.0,
+                                    );
+                                });
+                            }
+                            Popover::DriveEq => {
+                                let p = &self.params;
+
+                                ui.horizontal(|ui| {
+                                    percent_knob(
+                                        ui,
+                                        "drive-sat",
+                                        "SAT",
+                                        &p.sat_amount,
+                                        setter,
+                                        0.0,
+                                        accent::AMBER,
+                                        46.0,
+                                    );
+                                    ui.add_space(12.0);
+                                    percent_knob(
+                                        ui,
+                                        "drive-dist",
+                                        "DIST",
+                                        &p.dist_amount,
+                                        setter,
+                                        0.0,
+                                        accent::AMBER,
+                                        46.0,
+                                    );
+                                    ui.add_space(12.0);
+                                    value_knob(
+                                        ui,
+                                        "drive-eq-low",
+                                        "EQ LOW",
+                                        &p.eq_low_db,
+                                        -12.0,
+                                        12.0,
+                                        0.0,
+                                        "dB",
+                                        1,
+                                        accent::AMBER,
+                                        46.0,
+                                        setter,
+                                    );
+                                    ui.add_space(12.0);
+                                    value_knob(
+                                        ui,
+                                        "drive-eq-mid",
+                                        "EQ MID",
+                                        &p.eq_mid_db,
+                                        -12.0,
+                                        12.0,
+                                        0.0,
+                                        "dB",
+                                        1,
+                                        accent::AMBER,
+                                        46.0,
+                                        setter,
+                                    );
+                                });
+                                ui.add_space(4.0);
+
+                                ui.horizontal(|ui| {
+                                    value_knob(
+                                        ui,
+                                        "drive-eq-high",
+                                        "EQ HIGH",
+                                        &p.eq_high_db,
+                                        -12.0,
+                                        12.0,
+                                        0.0,
+                                        "dB",
+                                        1,
+                                        accent::AMBER,
+                                        46.0,
+                                        setter,
+                                    );
+                                    ui.add_space(12.0);
+                                    percent_knob_scaled(
+                                        ui,
+                                        "drive-width",
+                                        "WIDTH",
+                                        &p.stereo_width,
+                                        setter,
+                                        100.0,
+                                        200.0,
+                                        accent::AMBER,
+                                        46.0,
+                                    );
+                                });
+                            }
                         }
                         ui.add_space(4.0);
                         if chip_button(
@@ -3473,6 +3916,85 @@ fn small_label(ui: &mut Ui, text: &str) {
     );
 }
 
+fn percent_knob(
+    ui: &mut Ui,
+    id: &'static str,
+    label_text: &'static str,
+    param: &FloatParam,
+    setter: &ParamSetter,
+    default_pct: f32,
+    accent_color: Accent,
+    size: f32,
+) {
+    percent_knob_scaled(
+        ui,
+        id,
+        label_text,
+        param,
+        setter,
+        default_pct,
+        100.0,
+        accent_color,
+        size,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn percent_knob_scaled(
+    ui: &mut Ui,
+    id: &'static str,
+    label_text: &'static str,
+    param: &FloatParam,
+    setter: &ParamSetter,
+    default_pct: f32,
+    max_pct: f32,
+    accent_color: Accent,
+    size: f32,
+) {
+    let current = param.value() * 100.0;
+    let max_value = (max_pct / 100.0).max(0.001);
+    Knob::new(id, &|| current, &mut |value| {
+        set_f32(setter, param, (value / 100.0).clamp(0.0, max_value));
+    })
+    .range(0.0, max_pct)
+    .default_value(default_pct)
+    .label(label_text)
+    .unit("%")
+    .decimals(0)
+    .size(size)
+    .accent(accent_color)
+    .show(ui);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn value_knob(
+    ui: &mut Ui,
+    id: &'static str,
+    label_text: &'static str,
+    param: &FloatParam,
+    min: f32,
+    max: f32,
+    default: f32,
+    unit: &'static str,
+    decimals: usize,
+    accent_color: Accent,
+    size: f32,
+    setter: &ParamSetter,
+) {
+    let current = param.value();
+    Knob::new(id, &|| current, &mut |value| {
+        set_f32(setter, param, value);
+    })
+    .range(min, max)
+    .default_value(default)
+    .label(label_text)
+    .unit(unit)
+    .decimals(decimals)
+    .size(size)
+    .accent(accent_color)
+    .show(ui);
+}
+
 fn reverb_knob_pct(
     ui: &mut Ui,
     id: &'static str,
@@ -3481,18 +4003,16 @@ fn reverb_knob_pct(
     setter: &ParamSetter,
     default_pct: f32,
 ) {
-    let current = param.value() * 100.0;
-    Knob::new(id, &|| current, &mut |value| {
-        set_f32(setter, param, (value / 100.0).clamp(0.0, 1.0));
-    })
-    .range(0.0, 100.0)
-    .default_value(default_pct)
-    .label(label_text)
-    .unit("%")
-    .decimals(0)
-    .size(44.0)
-    .accent(accent::CYAN)
-    .show(ui);
+    percent_knob(
+        ui,
+        id,
+        label_text,
+        param,
+        setter,
+        default_pct,
+        accent::CYAN,
+        44.0,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3508,18 +4028,20 @@ fn reverb_knob(
     decimals: usize,
     setter: &ParamSetter,
 ) {
-    let current = param.value();
-    Knob::new(id, &|| current, &mut |value| {
-        set_f32(setter, param, value);
-    })
-    .range(min, max)
-    .default_value(default)
-    .label(label_text)
-    .unit(unit)
-    .decimals(decimals)
-    .size(44.0)
-    .accent(accent::CYAN)
-    .show(ui);
+    value_knob(
+        ui,
+        id,
+        label_text,
+        param,
+        min,
+        max,
+        default,
+        unit,
+        decimals,
+        accent::CYAN,
+        44.0,
+        setter,
+    );
 }
 
 fn popup_slider(
@@ -3704,6 +4226,9 @@ mod tests {
             Popover::Aftertouch,
             Popover::Arp,
             Popover::Reverb,
+            Popover::Unison,
+            Popover::Mod,
+            Popover::DriveEq,
         ] {
             let (mut app, _shared, gui) = app();
             app.popover = Some(kind);
@@ -3935,6 +4460,98 @@ mod tests {
             assert_no_overflow(&output, size);
             assert_tessellates(&ctx, &output);
         }
+    }
+
+    #[test]
+    fn v05_parameters_are_writable_and_new_panels_render() {
+        let (mut app, _shared, gui) = app();
+        let setter = gui.param_setter();
+
+        set_i32(&setter, &app.params.unison_voices, 5);
+        set_f32(&setter, &app.params.unison_detune, 22.0);
+        set_f32(&setter, &app.params.unison_spread, 0.7);
+        set_f32(&setter, &app.params.unison_phase, 0.3);
+        set_i32(&setter, &app.params.lpf_slope, 24);
+        set_f32(&setter, &app.params.lfo_pitch_rate, 6.5);
+        set_f32(&setter, &app.params.lfo_pitch_depth, 0.4);
+        set_f32(&setter, &app.params.lfo_filter_rate, 1.2);
+        set_f32(&setter, &app.params.lfo_filter_depth, 0.6);
+        set_i32(&setter, &app.params.lfo_shape, 2);
+        set_f32(&setter, &app.params.random_pitch, 0.3);
+        set_f32(&setter, &app.params.random_filter, 0.2);
+        set_f32(&setter, &app.params.slow_mod_rate, 0.5);
+        set_f32(&setter, &app.params.slow_mod_depth, 0.4);
+        set_f32(&setter, &app.params.note_phase_random, 0.7);
+        set_f32(&setter, &app.params.attack_variation, 0.3);
+        set_f32(&setter, &app.params.pitch_drift, 0.5);
+        set_f32(&setter, &app.params.velocity_brightness, 0.6);
+        set_f32(&setter, &app.params.sat_amount, 0.4);
+        set_f32(&setter, &app.params.dist_amount, 0.2);
+        set_f32(&setter, &app.params.eq_low_db, 3.5);
+        set_f32(&setter, &app.params.eq_mid_db, -2.0);
+        set_f32(&setter, &app.params.eq_high_db, 1.5);
+        set_f32(&setter, &app.params.stereo_width, 1.4);
+
+        assert_eq!(app.params.unison_voices.value(), 5);
+        assert!((app.params.unison_detune.value() - 22.0).abs() < 1.0e-5);
+        assert!((app.params.unison_spread.value() - 0.7).abs() < 1.0e-5);
+        assert!((app.params.unison_phase.value() - 0.3).abs() < 1.0e-5);
+        assert_eq!(app.params.lpf_slope.value(), 24);
+        assert!((app.params.lfo_pitch_rate.value() - 6.5).abs() < 1.0e-5);
+        assert!((app.params.lfo_pitch_depth.value() - 0.4).abs() < 1.0e-5);
+        assert!((app.params.lfo_filter_rate.value() - 1.2).abs() < 1.0e-5);
+        assert!((app.params.lfo_filter_depth.value() - 0.6).abs() < 1.0e-5);
+        assert_eq!(app.params.lfo_shape.value(), 2);
+        assert!((app.params.random_pitch.value() - 0.3).abs() < 1.0e-5);
+        assert!((app.params.random_filter.value() - 0.2).abs() < 1.0e-5);
+        assert!((app.params.slow_mod_rate.value() - 0.5).abs() < 1.0e-5);
+        assert!((app.params.slow_mod_depth.value() - 0.4).abs() < 1.0e-5);
+        assert!((app.params.note_phase_random.value() - 0.7).abs() < 1.0e-5);
+        assert!((app.params.attack_variation.value() - 0.3).abs() < 1.0e-5);
+        assert!((app.params.pitch_drift.value() - 0.5).abs() < 1.0e-5);
+        assert!((app.params.velocity_brightness.value() - 0.6).abs() < 1.0e-5);
+        assert!((app.params.sat_amount.value() - 0.4).abs() < 1.0e-5);
+        assert!((app.params.dist_amount.value() - 0.2).abs() < 1.0e-5);
+        assert!((app.params.eq_low_db.value() - 3.5).abs() < 1.0e-5);
+        assert!((app.params.eq_mid_db.value() + 2.0).abs() < 1.0e-5);
+        assert!((app.params.eq_high_db.value() - 1.5).abs() < 1.0e-5);
+        assert!((app.params.stereo_width.value() - 1.4).abs() < 1.0e-5);
+
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        for (panel, size) in [
+            (Popover::Unison, vec2(1100.0, 700.0)),
+            (Popover::Unison, vec2(700.0, 500.0)),
+            (Popover::Mod, vec2(1100.0, 700.0)),
+            (Popover::Mod, vec2(700.0, 500.0)),
+            (Popover::DriveEq, vec2(1100.0, 700.0)),
+            (Popover::DriveEq, vec2(700.0, 500.0)),
+        ] {
+            app.popover = Some(panel);
+            let output = render_frame(&ctx, &mut app, &setter, base_input(size));
+            assert_no_overflow(&output, size);
+            assert_tessellates(&ctx, &output);
+        }
+    }
+
+    #[test]
+    fn new_sections_open_from_the_fx_card_and_the_lpf_selector() {
+        let (mut app, _shared, gui) = app();
+        let setter = gui.param_setter();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let size = vec2(1100.0, 700.0);
+
+        assert_eq!(app.params.lpf_slope.value(), 12);
+        click_at(&ctx, &mut app, &setter, size, pos2(780.0, 99.0));
+        assert_eq!(app.params.lpf_slope.value(), 24);
+
+        click_at(&ctx, &mut app, &setter, size, pos2(880.0, 206.0));
+        assert_eq!(app.popover, Some(Popover::Unison));
+        click_at(&ctx, &mut app, &setter, size, pos2(944.0, 206.0));
+        assert_eq!(app.popover, Some(Popover::Mod));
+        click_at(&ctx, &mut app, &setter, size, pos2(1_010.0, 206.0));
+        assert_eq!(app.popover, Some(Popover::DriveEq));
     }
 
     fn click_at(
@@ -4202,6 +4819,12 @@ mod tests {
         set_bool(&setter, &app.params.reverb_on, true);
         set_i32(&setter, &app.params.reverb_mode, 1);
         set_f32(&setter, &app.params.reverb_mix, 0.28);
+        set_i32(&setter, &app.params.unison_voices, 5);
+        set_f32(&setter, &app.params.unison_detune, 18.0);
+        set_i32(&setter, &app.params.lpf_slope, 24);
+        set_f32(&setter, &app.params.sat_amount, 0.18);
+        set_f32(&setter, &app.params.eq_high_db, 1.5);
+        set_f32(&setter, &app.params.stereo_width, 1.15);
         let ctx = egui::Context::default();
         theme::apply_theme(&ctx);
 

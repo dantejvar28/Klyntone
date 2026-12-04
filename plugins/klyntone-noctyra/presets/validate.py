@@ -4,16 +4,19 @@
 The script parses `src/lib.rs` (never hardcodes the parameter list) and checks:
 
   * every value key is a real, stable parameter ID;
-  * every preset carries the full 108-parameter set (54 global/Layer I +
-    38 Layer II + 7 arp + 9 reverb);
+  * every preset carries the full 132-parameter set (59 global +
+    oversample + 34 Layer I + 38 Layer II);
   * values are inside the ranges declared in `NoctyraParams::default()`;
   * integers and booleans have the right JSON type;
   * Layer II is silent in single presets and audible in dual/split presets;
   * arp latch and reverb on/off are coherent with their mix;
+  * unison, LPF slope, LFO, saturation/distortion, EQ and width are coherent;
+  * the 10-preset cinematic pack exists and `Atomic Brass` meets its design
+    contract (5 voices, 12-18 cents, 24 dB LPF, slow envelopes, hall reverb);
   * names are unique and free of third-party/film references;
-  * categories are valid and balanced (>= 6 Pad, 4 Brass, 4 Strings,
-    4 Keys, 4 Lead, 6 Arp, 4 FX);
-  * the bank has 38-42 presets and no preset duplicates another;
+  * categories are valid and balanced (>= 10 Pad, 8 Brass, 5 Strings,
+    4 Keys, 4 Lead, 6 Arp, 6 FX);
+  * the bank has exactly 50 presets and no preset duplicates another;
   * no audio or sample files slipped into `presets/`.
 
 Usage:
@@ -36,20 +39,36 @@ DEFAULT_PRESETS = HERE / "presets.json"
 LIB_RS = HERE.parent / "src" / "lib.rs"
 
 SCHEMA = "klyntone.noctyra.presets"
-SCHEMA_VERSION = 3
-EXPECTED_PARAM_COUNT = 108
+SCHEMA_VERSION = 4
+EXPECTED_PARAM_COUNT = 132
+EXPECTED_PRESETS = 50
 CATEGORIES = ["Pad", "Brass", "Strings", "Keys", "Lead", "Arp", "FX"]
 MIN_PER_CATEGORY = {
-    "Pad": 6,
-    "Brass": 4,
-    "Strings": 4,
+    "Pad": 10,
+    "Brass": 8,
+    "Strings": 5,
     "Keys": 4,
     "Lead": 4,
     "Arp": 6,
-    "FX": 4,
+    "FX": 6,
 }
-MIN_PRESETS, MAX_PRESETS = 38, 42
+MIN_PRESETS = EXPECTED_PRESETS
+MAX_PRESETS = EXPECTED_PRESETS
 AUDIO_SUFFIXES = {".wav", ".wave", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".opus", ".mid", ".midi", ".sf2", ".sfz"}
+
+# The v0.5 cinematic pack: original names, no film or brand references.
+CINEMATIC_PACK = {
+    "Atomic Brass": "Brass",
+    "Basalt Brass": "Brass",
+    "Carbon Fanfare": "Brass",
+    "Iron Crown": "Brass",
+    "Aether Bloom": "Pad",
+    "Obsidian Choir": "Pad",
+    "Meridian Dust": "Pad",
+    "Slow Orbit": "Pad",
+    "Signal Ash": "FX",
+    "Terminal Glow": "FX",
+}
 
 # Originality guard: these strings must not appear in preset names.
 FORBIDDEN_NAME_PARTS = [
@@ -64,6 +83,21 @@ FORBIDDEN_NAME_PARTS = [
     "tyrell",
     "replicant",
     "spinner",
+    "star wars",
+    "jedi",
+    "sith",
+    "mandalorian",
+    "dune",
+    "arrakis",
+    "interstellar",
+    "inception",
+    "tenet",
+    "oppenheimer",
+    "hans zimmer",
+    "john williams",
+    "tron",
+    "stranger things",
+    "halo",
 ]
 
 
@@ -170,6 +204,10 @@ def _parse_expr(expr: str) -> dict:
     if m:
         return {"kind": "float", "min": -1.0, "max": 1.0, "default": float(m.group(1))}
 
+    m = re.search(r'\beq_db_param\("[^"]*", (-?[\d.]+)\)', e)
+    if m:
+        return {"kind": "float", "min": -12.0, "max": 12.0, "default": float(m.group(1))}
+
     m = re.search(r'\btime_param\("[^"]*", (-?[\d.]+), (-?[\d.]+)\)', e)
     if m:
         default, hi = (float(x) for x in m.groups())
@@ -196,6 +234,12 @@ def _parse_expr(expr: str) -> dict:
         return {"kind": "int", "min": 0, "max": 5, "default": 1}
 
     if re.fullmatch(r"reverb_mode_param\(\)", e):
+        return {"kind": "int", "min": 0, "max": 2, "default": 0}
+
+    if re.fullmatch(r"lpf_slope_param\(\)", e):
+        return {"kind": "int", "min": 12, "max": 24, "default": 12}
+
+    if re.fullmatch(r"lfo_shape_param\(\)", e):
         return {"kind": "int", "min": 0, "max": 2, "default": 0}
 
     m = re.search(
@@ -297,6 +341,10 @@ def validate(doc, specs: dict[str, dict], presets_dir: Path) -> tuple[list[str],
     if doc.get("value_format") != "native":
         fail(errors, "value_format must be 'native'")
 
+    engine = doc.get("engine")
+    if not isinstance(engine, str) or "0.5.0" not in engine or "132" not in engine:
+        fail(errors, f"engine must reference NOCTYRA 0.5.0 and 132 parameters, got {engine!r}")
+
     categories = doc.get("categories")
     if categories != CATEGORIES:
         fail(errors, f"categories must be exactly {CATEGORIES}, got {categories!r}")
@@ -306,7 +354,10 @@ def validate(doc, specs: dict[str, dict], presets_dir: Path) -> tuple[list[str],
         raise ValidationError("`presets` must be an array")
 
     count = len(presets)
-    if not MIN_PRESETS <= count <= MAX_PRESETS:
+    if MIN_PRESETS == MAX_PRESETS:
+        if count != MIN_PRESETS:
+            fail(errors, f"expected exactly {MIN_PRESETS} presets, found {count}")
+    elif not MIN_PRESETS <= count <= MAX_PRESETS:
         fail(errors, f"expected {MIN_PRESETS}-{MAX_PRESETS} presets, found {count}")
 
     expected_ids = set(specs)
@@ -316,6 +367,12 @@ def validate(doc, specs: dict[str, dict], presets_dir: Path) -> tuple[list[str],
     layer_mode_counts: Counter[int] = Counter()
     arp_on_count = 0
     reverb_on_count = 0
+    multi_unison_count = 0
+    lpf24_count = 0
+    saturation_count = 0
+    distortion_count = 0
+    eq_shaped_count = 0
+    wide_count = 0
 
     for index, preset in enumerate(presets):
         label = f"presets[{index}]"
@@ -479,10 +536,108 @@ def validate(doc, specs: dict[str, dict], presets_dir: Path) -> tuple[list[str],
                             errors,
                             f"{label} ({name}): reverb_on is true but reverb_mix is 0",
                         )
+                    if reverb_mix > 0.7:
+                        fail(
+                            errors,
+                            f"{label} ({name}): reverb_mix above 0.7 leaves no dry signal",
+                        )
+                    if float(values["reverb_width"]) <= 0.0:
+                        fail(
+                            errors,
+                            f"{label} ({name}): reverb_on needs reverb_width > 0",
+                        )
+                    if int(values["reverb_mode"]) == 1 and float(values["reverb_decay"]) < 1.0:
+                        fail(
+                            errors,
+                            f"{label} ({name}): Hall reverb needs reverb_decay >= 1 s",
+                        )
                 elif reverb_mix != 0.0:
                     fail(
                         errors,
                         f"{label} ({name}): reverb_on is false but reverb_mix is not 0",
+                    )
+            except (KeyError, TypeError, ValueError):
+                # Type/range errors are already reported above.
+                pass
+
+        # v0.5 unison, filter, modulation and tone-chain coherence.
+        if not unknown and not missing:
+            try:
+                voices = int(values["unison_voices"])
+                detune = float(values["unison_detune"])
+                spread = float(values["unison_spread"])
+                if voices == 1:
+                    if detune != 0.0 or spread != 0.0:
+                        fail(
+                            errors,
+                            f"{label} ({name}): one unison voice requires "
+                            "unison_detune=0 and unison_spread=0",
+                        )
+                else:
+                    multi_unison_count += 1
+                    if detune <= 0.0:
+                        fail(
+                            errors,
+                            f"{label} ({name}): {voices} unison voices need unison_detune > 0",
+                        )
+                    if spread <= 0.0:
+                        fail(
+                            errors,
+                            f"{label} ({name}): {voices} unison voices need unison_spread > 0",
+                        )
+                    if voices >= 4 and float(values["master_gain"]) > -8.0:
+                        fail(
+                            errors,
+                            f"{label} ({name}): {voices} unison voices need master_gain <= -8 dB",
+                        )
+
+                slope = int(values["lpf_slope"])
+                if slope not in (12, 24):
+                    fail(
+                        errors,
+                        f"{label} ({name}): lpf_slope must be 12 or 24 dB/oct, got {slope}",
+                    )
+                elif slope == 24:
+                    lpf24_count += 1
+
+                sat = float(values["sat_amount"])
+                dist = float(values["dist_amount"])
+                if sat > 0.0:
+                    saturation_count += 1
+                if dist > 0.0:
+                    distortion_count += 1
+                    if int(values["oversample"]) < 2:
+                        fail(
+                            errors,
+                            f"{label} ({name}): dist_amount > 0 requires oversample >= 2",
+                        )
+                if sat + dist > 0.9:
+                    fail(
+                        errors,
+                        f"{label} ({name}): sat_amount + dist_amount must be <= 0.9",
+                    )
+                if any(
+                    float(values[key]) != 0.0
+                    for key in ("eq_low_db", "eq_mid_db", "eq_high_db")
+                ):
+                    eq_shaped_count += 1
+                if float(values["stereo_width"]) > 1.25:
+                    wide_count += 1
+
+                if float(values["lfo_pitch_depth"]) > 0.0 and float(values["lfo_pitch_rate"]) > 12.0:
+                    fail(
+                        errors,
+                        f"{label} ({name}): pitch LFO above 12 Hz is not a musical vibrato",
+                    )
+                if float(values["lfo_filter_depth"]) > 0.0 and float(values["lfo_filter_rate"]) > 12.0:
+                    fail(
+                        errors,
+                        f"{label} ({name}): filter LFO above 12 Hz is not a musical sweep",
+                    )
+                if float(values["slow_mod_depth"]) > 0.0 and float(values["slow_mod_rate"]) > 1.0:
+                    fail(
+                        errors,
+                        f"{label} ({name}): slow modulation should stay at or below 1 Hz",
                     )
             except (KeyError, TypeError, ValueError):
                 # Type/range errors are already reported above.
@@ -496,6 +651,102 @@ def validate(doc, specs: dict[str, dict], presets_dir: Path) -> tuple[list[str],
                 f"category {category!r} has {category_counts[category]} presets, minimum {minimum}",
             )
 
+    # The v0.5 cinematic pack must be present with its declared categories.
+    by_name = {preset.get("name"): preset for preset in presets if isinstance(preset, dict)}
+    for pack_name, pack_category in CINEMATIC_PACK.items():
+        preset = by_name.get(pack_name)
+        if preset is None:
+            fail(errors, f"missing cinematic preset {pack_name!r}")
+        elif preset.get("category") != pack_category:
+            fail(
+                errors,
+                f"cinematic preset {pack_name!r} must be {pack_category!r}, "
+                f"got {preset.get('category')!r}",
+            )
+
+    # Design contract for the flagship preset.
+    star = by_name.get("Atomic Brass")
+    if star is not None:
+        try:
+            star_values = star["values"]
+
+            def star_check(condition: bool, message: str) -> None:
+                if not condition:
+                    fail(errors, f"Atomic Brass: {message}")
+
+            star_check(star.get("category") == "Brass", "category must be Brass")
+            star_check(int(star_values["unison_voices"]) == 5, "unison_voices must be 5")
+            star_check(
+                12.0 <= float(star_values["unison_detune"]) <= 18.0,
+                "unison_detune must stay between 12 and 18 cents",
+            )
+            star_check(
+                float(star_values["unison_spread"]) >= 0.8,
+                "unison_spread must be wide (>= 0.8)",
+            )
+            star_check(
+                float(star_values["unison_phase"]) >= 0.8,
+                "unison_phase must be near-random (>= 0.8)",
+            )
+            star_check(int(star_values["lpf_slope"]) == 24, "lpf_slope must be 24 dB/oct")
+            star_check(
+                1500.0 <= float(star_values["lpf_cutoff"]) <= 4500.0,
+                "lpf_cutoff must be moderately closed (1.5-4.5 kHz)",
+            )
+            star_check(
+                int(star_values["vco_a_wave"]) == 0 and int(star_values["vco_b_wave"]) == 3,
+                "oscillators must be saw + triangle",
+            )
+            star_check(
+                800.0 <= float(star_values["aenv_a"]) <= 1500.0,
+                "amp attack must be 0.8-1.5 s",
+            )
+            star_check(
+                3000.0 <= float(star_values["aenv_r"]) <= 6000.0,
+                "amp release must be 3-6 s",
+            )
+            star_check(
+                800.0 <= float(star_values["fenv_a"]) <= 3000.0,
+                "filter attack must be slow (0.8-3 s)",
+            )
+            star_check(
+                0.2 <= float(star_values["sat_amount"]) <= 0.6,
+                "saturation must be moderate (0.2-0.6)",
+            )
+            star_check(
+                0.05 <= float(star_values["dist_amount"]) <= 0.25,
+                "distortion must be soft (0.05-0.25)",
+            )
+            star_check(
+                star_values["reverb_on"] is True and int(star_values["reverb_mode"]) == 1,
+                "reverb must be Hall",
+            )
+            star_check(
+                float(star_values["reverb_mix"]) >= 0.3
+                and float(star_values["reverb_size"]) >= 0.8
+                and float(star_values["reverb_width"]) >= 0.8,
+                "Hall must be wide and audible (mix >= 0.3, size/width >= 0.8)",
+            )
+            star_check(float(star_values["chorus_mix"]) > 0.0, "chorus must be audible")
+            star_check(
+                any(
+                    float(star_values[key]) != 0.0
+                    for key in ("eq_low_db", "eq_mid_db", "eq_high_db")
+                ),
+                "at least one EQ band must be active",
+            )
+            star_check(
+                float(star_values["slow_mod_depth"]) > 0.0
+                and (
+                    float(star_values["random_pitch"]) > 0.0
+                    or float(star_values["random_filter"]) > 0.0
+                ),
+                "slow modulation and per-note random must be present",
+            )
+        except (KeyError, TypeError, ValueError):
+            # Missing/wrong types are already reported in the main loop.
+            pass
+
     # No audio assets belong in this directory.
     for path in sorted(presets_dir.rglob("*")):
         if path.is_file() and path.suffix.casefold() in AUDIO_SUFFIXES:
@@ -507,6 +758,12 @@ def validate(doc, specs: dict[str, dict], presets_dir: Path) -> tuple[list[str],
         "layer_modes": dict(layer_mode_counts),
         "arp_on": arp_on_count,
         "reverb_on": reverb_on_count,
+        "multi_unison": multi_unison_count,
+        "lpf_24": lpf24_count,
+        "saturation": saturation_count,
+        "distortion": distortion_count,
+        "eq_shaped": eq_shaped_count,
+        "wide": wide_count,
         "parameters": len(specs),
         "warnings": warnings,
     }
@@ -550,7 +807,7 @@ def main() -> int:
     print("OK: Klyntone NOCTYRA presets are valid")
     print(f"  file       : {args.json}")
     print(f"  schema     : {SCHEMA} v{SCHEMA_VERSION}")
-    print(f"  presets    : {summary['count']} ({MIN_PRESETS}-{MAX_PRESETS} allowed)")
+    print(f"  presets    : {summary['count']} (exactly {EXPECTED_PRESETS} required)")
     print(f"  parameters : {summary['parameters']} stable IDs, complete in every preset")
     modes = summary["layer_modes"]
     print(
@@ -559,8 +816,13 @@ def main() -> int:
     )
     print(f"  arp on     : {summary['arp_on']} presets")
     print(f"  reverb on  : {summary['reverb_on']} presets")
+    print(f"  unison     : {summary['multi_unison']} multi-voice presets")
+    print(f"  LPF 24 dB  : {summary['lpf_24']} presets")
+    print(f"  drive      : {summary['saturation']} saturated, {summary['distortion']} distorted")
+    print(f"  tone       : {summary['eq_shaped']} EQ-shaped, {summary['wide']} wide")
     for category in CATEGORIES:
         print(f"  {category:<10} : {summary['categories'][category]}")
+    print("  cinematic  : 10 presets, Atomic Brass contract satisfied")
     print("  assets     : no audio/sample files")
     return 0
 

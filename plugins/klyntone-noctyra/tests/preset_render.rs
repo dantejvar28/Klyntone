@@ -1,4 +1,4 @@
-//! Offline render QA for the embedded 40-preset bank.
+//! Offline render QA for the embedded 50-preset bank.
 //!
 //! The test parses `presets/presets.json` exactly like `src/presets.rs` and
 //! applies the native values through `NoctyraParams::param_map()`, mirroring
@@ -145,17 +145,17 @@ fn render(engine: &mut Engine, seconds: f32) -> Metrics {
 }
 
 #[test]
-fn bank_contains_40_complete_and_mappable_presets() {
+fn bank_contains_50_complete_and_mappable_presets() {
     let presets = load_presets();
-    assert_eq!(presets.len(), 40, "the bank must ship 40 presets");
+    assert_eq!(presets.len(), 50, "the bank must ship 50 presets");
 
     let params = NoctyraParams::default();
     let map = params.param_map();
     for preset in &presets {
         assert_eq!(
             preset.values.len(),
-            108,
-            "{} must carry all 108 native values",
+            132,
+            "{} must carry all 132 native values",
             preset.name
         );
         for id in preset.values.keys() {

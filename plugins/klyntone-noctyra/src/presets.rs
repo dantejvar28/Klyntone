@@ -1,11 +1,11 @@
 //! Preset bank for Klyntone NOCTYRA.
 //!
-//! The 40 original presets live in `presets/presets.json` and store **native**
+//! The 50 original presets live in `presets/presets.json` and store **native**
 //! parameter values keyed by the stable parameter IDs from `lib.rs`. The bank is
 //! embedded with `include_str!` and parsed once on first use.
 //!
 //! The loader is deliberately tolerant while the preset file is being extended
-//! (the current bank has 108 IDs):
+//! (the current bank has 132 IDs):
 //!
 //! - unknown parameter IDs are kept in the preset but ignored by the applier;
 //! - missing IDs leave the current/parameter default untouched;
@@ -208,9 +208,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_bank_has_40_presets_and_the_expected_schema() {
+    fn embedded_bank_has_50_presets_and_the_expected_schema() {
         let bank = bank();
-        assert_eq!(bank.presets.len(), 40);
+        assert_eq!(bank.presets.len(), 50);
         assert_eq!(bank.schema, SCHEMA);
         assert!(bank.version >= 1);
         for category in ["Pad", "Brass", "Strings", "Keys", "Lead", "FX"] {
@@ -228,7 +228,7 @@ mod tests {
             assert!(!preset.category.is_empty());
             assert!(!preset.description.is_empty(), "{}", preset.name);
             assert!(
-                preset.values.len() >= 108,
+                preset.values.len() >= 132,
                 "{} only has {} values; the bank may be stale",
                 preset.name,
                 preset.values.len()

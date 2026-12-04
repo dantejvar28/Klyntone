@@ -216,7 +216,7 @@ Mockup aprobado; el núcleo DSP se implementó y validó en v0.2.0 (ver §11).
 
 ## 11. Estado de ejecución
 
-**Versión validada:** `klyntone-noctyra` **0.4.0** (workspace independiente en
+**Versión validada:** `klyntone-noctyra` **0.5.0** (workspace independiente en
 `plugins/klyntone-noctyra/`). Fecha de la corrida: 2026-12-04.
 
 ### 11.1 Evidencia automatizada
@@ -224,23 +224,44 @@ Mockup aprobado; el núcleo DSP se implementó y validó en v0.2.0 (ver §11).
 | Comando | Resultado |
 | --- | --- |
 | `cargo fmt --all -- --check` | ✅ sin diferencias |
-| `cargo test --release` | ✅ **112 tests unitarios + 3 de integración**, 0 fallos, 1 ignorado (`render_design_snapshot`) |
+| `cargo test --release` | ✅ **137 tests unitarios + 3 de integración**, 0 fallos; 3 QA ignorados por defecto (`render_design_snapshot`, `render_audition_wavs`, `cpu_profile_atomic_brass_eight_notes`) |
 | `cargo build --release --locked` | ✅ `libklyntone_noctyra.so` |
-| `./scripts/bundle-linux.sh` | ✅ `Klyntone Noctyra.vst3` (9.2 MiB) |
-| `klyntone-vst3-probe` | ✅ `0.4.0`, `Instrument|Synth`, 0 in / 2 out, MIDI, editor 1100×700 |
+| `./scripts/bundle-linux.sh` | ✅ `Klyntone Noctyra.vst3` (bundle v0.5.0) |
+| `klyntone-vst3-probe` | ✅ `0.5.0`, `Instrument|Synth`, 0 in / 2 out, MIDI, editor 1100×700 |
 
-### 11.2 Render por preset
+Los tests de CPU son sensibles a la carga de la máquina; las cifras de §11.4 se
+midieron en una corrida aislada.
 
-`tests/preset_render.rs` carga el banco real, aplica los **108 valores nativos**
-por el mismo camino que el editor, toca C3/E3/G3/C4 y renderiza 2 s estéreo a
+### 11.2 Render por preset y audiciones
+
+`tests/preset_render.rs` carga el banco real, aplica los **132 valores nativos**
+por el mismo camino que el editor (`preview_normalized` +
+`_internal_set_normalized_value`), toca C3/E3/G3/C4 y renderiza 2 s estéreo a
 48 kHz por preset.
 
-- **40/40 presets** renderizan audio finito y sin clipping.
-- **108/108 IDs** de cada preset existen en `NoctyraParams::param_map()`.
-- **6 presets de arpegio** (`arp_on=true`) y **10 con reverb 80s**
+- **50/50 presets** con **132/132 IDs** cada uno, todos mapeados a
+  `NoctyraParams::param_map()`.
+- **50/50** renderizan audio finito, audible y sin clipping (peak ≤ 1.0).
+- **6 presets de arpegio** (`arp_on=true`) y **20 con reverb 80s**
   (`reverb_on=true`).
-- Capas: 36 single, 3 dual, 1 split.
-- Categorías: 9 Pad · 6 Brass · 6 Strings · 5 Keys · 4 Lead · 6 Arp · 4 FX.
+- Capas: 46 single, 3 dual, 1 split.
+- Categorías: 13 Pad · 10 Brass · 6 Strings · 5 Keys · 4 Lead · 6 Arp · 6 FX.
+
+`tests/render_presets.rs` genera además **seis audiciones de 15 s** en
+`renders/` (WAV PCM 16-bit, 48 kHz, estéreo, sin samples):
+
+| Render | Preset | Peak | RMS |
+| --- | --- | ---: | ---: |
+| `41_atomic_brass.wav` | Atomic Brass | −6.96 dBFS (0.449) | −20.30 dBFS |
+| `42_basalt_brass.wav` | Basalt Brass | −8.45 dBFS (0.378) | −20.86 dBFS |
+| `43_carbon_fanfare.wav` | Carbon Fanfare | −8.36 dBFS (0.382) | −19.14 dBFS |
+| `45_aether_bloom.wav` | Aether Bloom | −11.74 dBFS (0.259) | −26.15 dBFS |
+| `49_signal_ash.wav` | Signal Ash | −8.89 dBFS (0.359) | −22.85 dBFS |
+| `31_circuit_ladder_arp.wav` | Circuit Ladder (arp) | −14.34 dBFS (0.192) | −25.72 dBFS |
+
+Los seis tienen peak ≤ 1.0 y cero samples no finitos. El detalle, la tabla
+completa y las instrucciones de escucha están en
+`plugins/klyntone-noctyra/renders/README.md`.
 
 ### 11.3 Arpegiador y reverb
 
@@ -251,17 +272,24 @@ por el mismo camino que el editor, toca C3/E3/G3/C4 y renderiza 2 s estéreo a
 - UI: chip/popover `ARP` y `REVERB 80s`, panel responsive y captura en
   `plugins/klyntone-noctyra/design/editor-real.png`.
 
-### 11.4 CPU (8 voces + reverb, 48 kHz, un núcleo)
+### 11.4 CPU (Atomic Brass, 8 notas × 5 unison, 2×, LPF24)
 
-| Oversampling | CPU medida |
-| --- | --- |
-| 1× | **6.18 %** |
-| 2× (default) | **≈18.0 %** |
-| 4× | **23.19 %** (sin reverb) / offline |
+Medición aislada a 48 kHz, bloque 512, una sesión de 5 s por pasada, tres
+pasadas, contando un núcleo como 100 %:
+
+| Métrica | CPU |
+| --- | ---: |
+| Mejor pasada | **47.38 %** |
+| Mediana | **47.76 %** |
+| Peor pasada | **49.37 %** |
+
+Queda por debajo del umbral de riesgo del 90 %. El caso sigue siendo realtime
+(< 100 %). La cifra anterior de ≈84 % correspondía a un parche de estrés con
+más modulación y no al preset Atomic Brass real.
 
 ### 11.5 Empaquetado
 
-- `scripts/bundle-linux.sh` genera el VST3 y valida los símbolos.
+- `scripts/bundle-linux.sh` genera el VST3 v0.5.0 y valida los símbolos.
 - `PKGBUILD` instala Orchestra y NOCTYRA en `/usr/lib/vst3/`.
 - `packaging/build-appimage.sh` incluye ambos bundles y `install-vst3.sh`.
 - `scripts/install-user.sh` instala ambos en `~/.vst3`.
@@ -274,9 +302,9 @@ por el mismo camino que el editor, toca C3/E3/G3/C4 y renderiza 2 s estéreo a
 2. **`makepkg` completo:** falta generar el `.pkg.tar.zst` final en un entorno
    con dependencias/red.
 3. **QA manual en DAW:** cargar NOCTYRA en Klyntone, Reaper y Ardour; revisar
-   MPE/aftertouch real, guardado de estado y los 40 presets a oído.
-4. **Estrés de 30 s por preset:** el test actual cubre 2 s; ampliarlo es una
-   regresión opcional más lenta.
+   MPE/aftertouch real, guardado de estado y los 50 presets a oído.
+4. **Escucha de los renders:** los seis WAV de `renders/` están listos; falta
+   la confirmación auditiva humana del pack cinematográfico y del arp.
 5. **Commit:** los cambios siguen sin commit.
 
 No se hizo commit de estos cambios.
