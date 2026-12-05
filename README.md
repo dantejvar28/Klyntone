@@ -59,11 +59,14 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
 - **MIDI/VSTi**: pistas de instrumento, clips MIDI, piano roll dockeable o
   flotante con geometría persistida, entrada ALSA, grabación y cuantización,
   playback VST2/VST3 en tiempo real y bounce/export offline con ZynAddSubFX.
-- **Plugins incluidos**: Klyntone Orchestra (sampler VST3 basado en sfizz) y
+- **Plugins incluidos**: Klyntone Orchestra (sampler VST3 basado en sfizz),
   Klyntone NOCTYRA v0.5.0 (sintetizador VST3 de 8 voces inspirado en el carácter
   del CS-80, sin samples, con 50 presets originales —incluido el pack
   cinematográfico y **Atomic Brass**—, arpegiador, reverb 80s, unison, LPF
-  12/24 dB, LFOs/orgánico y cadena de saturación/distorsión/EQ).
+  12/24 dB, LFOs/orgánico y cadena de saturación/distorsión/EQ) y Klyntone
+  Fracture v0.2.1 (sintetizador cinematográfico autónomo de 16 voces, 100 % DSP
+  y sin samples, con 133 parámetros, 11 presets, renders QA, matriz de sample
+  rates y perfil de CPU documentados en `plugins/klyntone-fracture/README.md`).
 - **Proyecto**: JSON versionado, autosave cada 30 s, recuperación de autosave,
   export por CLI.
 - **Empaquetado**: PKGBUILD validado (`.pkg.tar.zst`), AppDir y script de
@@ -105,7 +108,9 @@ editado y grabaciones vive en `<proyecto>.cache/`.
 
 Klyntone escanea `~/.vst3`, `~/.vst`, `~/.clap`, `/usr/lib/{vst,vst3,clap,lv2}`
 y las carpetas de yabridge (`~/.vst3/yabridge`, `~/.vst/yabridge`,
-`~/.clap/yabridge`).
+`~/.clap/yabridge`). El scanner clasifica Klyntone Fracture como instrumento
+por nombre, sin cargar el plugin; `crates/klyntone-plugin/tests/discovery.rs`
+cubre ese caso.
 
 Para plugins de Windows:
 
@@ -161,12 +166,13 @@ makepkg -si
 ```
 
 El `PKGBUILD` está en la raíz y compila con `cargo build --release --locked`.
-También compila los plugins **Klyntone Orchestra** y **Klyntone NOCTYRA** y los
-instala en `/usr/lib/vst3/Klyntone Orchestra.vst3` y
-`/usr/lib/vst3/Klyntone Noctyra.vst3`. Orchestra requiere `sfizz-lib` y
-`pugixml`; NOCTYRA no tiene dependencias de audio externas.
+También compila los plugins **Klyntone Orchestra**, **Klyntone NOCTYRA** y
+**Klyntone Fracture** y los instala en `/usr/lib/vst3/Klyntone Orchestra.vst3`,
+`/usr/lib/vst3/Klyntone Noctyra.vst3` y
+`/usr/lib/vst3/Klyntone Fracture.vst3`. Orchestra requiere `sfizz-lib` y
+`pugixml`; NOCTYRA y Fracture no tienen dependencias de audio externas.
 
-Instalación sin sudo (app + ambos plugins en `~/.local/bin` y `~/.vst3`):
+Instalación sin sudo (app + los tres plugins en `~/.local/bin` y `~/.vst3`):
 
 ```bash
 ./scripts/install-user.sh
@@ -179,9 +185,9 @@ AppImage/AppDir:
 ```
 
 Crea `packaging/Klyntone.AppDir`; si `appimagetool` está instalado, genera el
-`.AppImage`. El AppDir incluye los bundles VST3 de Orchestra y NOCTYRA en
-`usr/lib/klyntone/plugins/` y el helper
-`usr/lib/klyntone/plugins/install-vst3.sh`, que copia ambos a `~/.vst3`. El
+`.AppImage`. El AppDir incluye los bundles VST3 de Orchestra, NOCTYRA y Fracture
+en `usr/lib/klyntone/plugins/` y el helper
+`usr/lib/klyntone/plugins/install-vst3.sh`, que copia los tres a `~/.vst3`. El
 AppDir todavía no bundlea todas las bibliotecas del sistema.
 
 Los iconos de la app (Linux, Windows, macOS y favicon) se generan desde

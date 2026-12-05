@@ -1,0 +1,4 @@
+# QA WAVs are regenerable 16-bit artifacts (~1.9 MB each), not product content.
+# Keep metrics.csv and README.md tracked; regenerate the WAVs with:
+#   cargo test --release --test render_presets -- --ignored --nocapture
+*.wav

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Instala Klyntone en el perfil del usuario para que aparezca en los lanzadores
-# y deja los plugins Klyntone Orchestra y Klyntone NOCTYRA en ~/.vst3.
-# No requiere sudo. Uso: ./scripts/install-user.sh
+# y deja los plugins Klyntone Orchestra, Klyntone NOCTYRA y Klyntone Fracture en
+# ~/.vst3. No requiere sudo. Uso: ./scripts/install-user.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,7 +23,7 @@ for size in 16 22 24 32 48 64 96 128 256 512; do
         "$icon_root/${size}x${size}/apps/klyntone.png"
 done
 
-# --- Plugins VST3: Klyntone Orchestra + Klyntone NOCTYRA ---------------------
+# --- Plugins VST3: Klyntone Orchestra + Klyntone NOCTYRA + Klyntone Fracture --
 # Cada plugin es un workspace Cargo independiente. Si existe el checkout se
 # compila y se empaqueta; si no, se reutiliza el bundle que dejó el AppDir.
 install_vst3_bundle() {
@@ -51,6 +51,7 @@ install_vst3_bundle() {
 
 install_vst3_bundle klyntone-orchestra "Klyntone Orchestra"
 install_vst3_bundle klyntone-noctyra "Klyntone Noctyra"
+install_vst3_bundle klyntone-fracture "Klyntone Fracture"
 
 # --- Librería de samples: Sonatina ------------------------------------------
 sonatina="${XDG_DATA_HOME:-$HOME/.local/share}/klyntone/orchestra/sonatina"

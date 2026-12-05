@@ -1,0 +1,92 @@
+name: Plugin workspaces
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+# Independent jobs on purpose: the root CI only sees the DAW workspace. These
+# jobs make klyntone-synth-core and klyntone-fracture visible in every PR
+# without adding them to the root Cargo.toml.
+jobs:
+  synth-core:
+    name: klyntone-synth-core
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+
+    steps:
+      - name: Install system dependencies
+        working-directory: /
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git rust
+
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            plugins/klyntone-synth-core/target
+          key: ${{ runner.os }}-cargo-synth-core-${{ hashFiles('plugins/klyntone-synth-core/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-synth-core-
+
+      - name: Format
+        working-directory: plugins/klyntone-synth-core
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        working-directory: plugins/klyntone-synth-core
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        working-directory: plugins/klyntone-synth-core
+        run: cargo test --release
+
+      - name: Build
+        working-directory: plugins/klyntone-synth-core
+        run: cargo build --release --locked
+
+  fracture:
+    name: klyntone-fracture
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+
+    steps:
+      - name: Install system dependencies
+        working-directory: /
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git rust pkgconf clang \
+            alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader
+
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            plugins/klyntone-fracture/target
+          key: ${{ runner.os }}-cargo-fracture-${{ hashFiles('plugins/klyntone-fracture/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-fracture-
+
+      - name: Format
+        working-directory: plugins/klyntone-fracture
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        working-directory: plugins/klyntone-fracture
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        working-directory: plugins/klyntone-fracture
+        run: cargo test --release
+
+      - name: Build
+        working-directory: plugins/klyntone-fracture
+        run: cargo build --release --locked

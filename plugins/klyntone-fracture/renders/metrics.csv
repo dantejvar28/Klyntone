@@ -1,0 +1,11 @@
+index,preset,category,profile,file,seconds,peak_dbfs,rms_dbfs,max_abs_diff,dc_dbfs,out_of_range,lufs_i,true_peak_dbfs,correlation,mono_delta_db,mono_peak_dbfs
+1,First Fracture,Impact,Strike,01-first-fracture.wav,10,-12.70,-22.24,0.1919,-70.73,0,-18.0,-12.7,0.956,-0.10,-13.01
+2,Obsidian Choir,Drone,Swell,02-obsidian-choir.wav,10,-4.32,-20.11,0.0463,-96.56,0,-18.0,-4.3,0.775,-0.52,-6.14
+3,Chronos Bloom,Pulse,Pulse,03-chronos-bloom.wav,10,-9.43,-20.38,0.2192,-87.00,0,-18.0,-9.4,0.877,-0.28,-10.56
+4,Glass Cathedral,Glass,Halo,04-glass-cathedral.wav,10,-6.99,-20.18,0.0737,-86.33,0,-18.0,-7.0,0.548,-1.12,-8.28
+5,Signal Requiem,Noir,Sparse,05-signal-requiem.wav,10,-6.73,-24.75,0.1427,-82.50,0,-18.0,-6.7,0.898,-0.31,-7.90
+6,Orbital Dust,Cosmic,Drone,06-orbital-dust.wav,10,-8.64,-19.81,0.0415,-96.64,0,-18.0,-8.6,0.652,-0.83,-9.34
+7,Temporal Rip,Collapse,Strike,07-temporal-rip.wav,10,-8.60,-21.51,0.1738,-90.20,0,-18.0,-8.6,0.389,-1.58,-9.73
+8,Carbon Aria,Hybrid,Sustain,08-carbon-aria.wav,10,-7.12,-20.43,0.1644,-66.49,0,-18.0,-7.1,0.715,-0.67,-10.22
+9,Event Horizon,Drone,Drone,09-event-horizon.wav,10,-10.42,-21.13,0.0616,-82.71,0,-20.0,-10.4,0.886,-0.27,-11.58
+10,Last Light,Noir,Sparse,10-last-light.wav,10,-9.43,-20.33,0.0362,-96.43,0,-18.0,-9.4,0.819,-0.43,-10.73

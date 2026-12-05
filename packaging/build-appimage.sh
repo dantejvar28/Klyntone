@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds an AppDir and an AppImage when appimagetool is available.
 #
-# The AppDir also carries the Klyntone Orchestra and Klyntone NOCTYRA VST3
-# bundles. A host does not load plugins from inside an AppImage, so the bundles
-# are installed on demand:
+# The AppDir also carries the Klyntone Orchestra, Klyntone NOCTYRA and
+# Klyntone Fracture VST3 bundles. A host does not load plugins from inside an
+# AppImage, so the bundles are installed on demand:
 #
 #   ./usr/lib/klyntone/plugins/install-vst3.sh
 #
@@ -37,6 +37,8 @@ install -Dm644 plugins/klyntone-orchestra/THIRD_PARTY_LICENSES.md \
   "$APPDIR/usr/share/licenses/klyntone/Klyntone-Orchestra-THIRD_PARTY_LICENSES.md"
 install -Dm644 plugins/klyntone-noctyra/THIRD_PARTY_LICENSES.md \
   "$APPDIR/usr/share/licenses/klyntone/Klyntone-Noctyra-THIRD_PARTY_LICENSES.md"
+install -Dm644 plugins/klyntone-fracture/THIRD_PARTY_LICENSES.md \
+  "$APPDIR/usr/share/licenses/klyntone/Klyntone-Fracture-THIRD_PARTY_LICENSES.md"
 
 # --- Klyntone VST3 bundles ---------------------------------------------------
 plugin_dest="$APPDIR/usr/lib/klyntone/plugins"
@@ -61,6 +63,17 @@ if [ -f "$NOCTYRA_DIR/Cargo.toml" ]; then
   installed_plugins+=("$NOCTYRA_BUNDLE")
 else
   echo "Aviso: se omite Klyntone NOCTYRA (no se encontró el checkout)." >&2
+fi
+
+# Klyntone Fracture (DSP propio, sin dependencias de audio externas).
+FRACTURE_DIR="$ROOT/plugins/klyntone-fracture"
+FRACTURE_BUNDLE="Klyntone Fracture.vst3"
+if [ -f "$FRACTURE_DIR/Cargo.toml" ]; then
+  "$FRACTURE_DIR/scripts/bundle-linux.sh"
+  cp -a "$FRACTURE_DIR/target/bundles/${FRACTURE_BUNDLE}" "$plugin_dest/"
+  installed_plugins+=("$FRACTURE_BUNDLE")
+else
+  echo "Aviso: se omite Klyntone Fracture (no se encontró el checkout)." >&2
 fi
 
 if [ "${#installed_plugins[@]}" -gt 0 ]; then

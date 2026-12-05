@@ -1,0 +1,18 @@
+[package]
+name = "klyntone-synth-core"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Reusable, allocation-free DSP primitives for Klyntone synthesizers"
+repository = "https://github.com/dantejvar28/Klyntone"
+
+# Independent workspace on purpose: the synth primitives must be consumable by
+# plugins without pulling in the Klyntone DAW workspace.
+[workspace]
+
+[dependencies]
+# Intentionally empty. No audio, UI, egui, logging or async dependencies.
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

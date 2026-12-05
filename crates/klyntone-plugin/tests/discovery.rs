@@ -200,6 +200,24 @@ fn deduplicates_plugins_reachable_from_multiple_roots() {
 }
 
 #[test]
+fn fracture_bundle_is_classified_as_an_instrument() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let vst3 = root.join("vst3");
+    make_vst3(&vst3, "Klyntone Fracture");
+
+    let scanner = scanner_for(Vec::new(), vec![vst3], Vec::new(), Vec::new());
+    let plugins = scanner.scan();
+
+    let fracture = find(&plugins, "Klyntone Fracture");
+    assert_eq!(fracture.format, PluginFormat::Vst3);
+    assert!(
+        fracture.is_instrument,
+        "Klyntone Fracture must be discovered as an instrument, not an effect"
+    );
+}
+
+#[test]
 fn does_not_follow_symlink_loops() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();

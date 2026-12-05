@@ -51,9 +51,11 @@ sha256sums=()
 build() {
   cd "$startdir"
   cargo build --release --locked
-  # Klyntone Orchestra y Klyntone NOCTYRA son workspaces Cargo independientes.
+  # Klyntone Orchestra, Klyntone NOCTYRA y Klyntone Fracture son workspaces
+  # Cargo independientes.
   ( cd plugins/klyntone-orchestra && cargo build --release --locked )
   ( cd plugins/klyntone-noctyra && cargo build --release --locked )
+  ( cd plugins/klyntone-fracture && cargo build --release --locked )
 }
 
 package() {
@@ -74,6 +76,8 @@ package() {
     "$pkgdir/usr/share/licenses/$pkgname/Klyntone-Orchestra-THIRD_PARTY_LICENSES.md"
   install -Dm644 plugins/klyntone-noctyra/THIRD_PARTY_LICENSES.md \
     "$pkgdir/usr/share/licenses/$pkgname/Klyntone-Noctyra-THIRD_PARTY_LICENSES.md"
+  install -Dm644 plugins/klyntone-fracture/THIRD_PARTY_LICENSES.md \
+    "$pkgdir/usr/share/licenses/$pkgname/Klyntone-Fracture-THIRD_PARTY_LICENSES.md"
 
   # Bundles VST3 (solo necesitan Contents/x86_64-linux/<name>.so).
   local orchestra_bundle="$pkgdir/usr/lib/vst3/Klyntone Orchestra.vst3"
@@ -85,6 +89,11 @@ package() {
   install -d "$noctyra_bundle/Contents/x86_64-linux"
   install -Dm755 plugins/klyntone-noctyra/target/release/libklyntone_noctyra.so \
     "$noctyra_bundle/Contents/x86_64-linux/Klyntone Noctyra.so"
+
+  local fracture_bundle="$pkgdir/usr/lib/vst3/Klyntone Fracture.vst3"
+  install -d "$fracture_bundle/Contents/x86_64-linux"
+  install -Dm755 plugins/klyntone-fracture/target/release/libklyntone_fracture.so \
+    "$fracture_bundle/Contents/x86_64-linux/Klyntone Fracture.so"
 
   install -Dm755 scripts/install_orchestra.sh \
     "$pkgdir/usr/share/klyntone/scripts/install_orchestra.sh"
