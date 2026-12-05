@@ -44,6 +44,12 @@ use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 use crate::plugin_instances::{SharedPlugin, SharedVst2, SharedVst3};
 
 const EDITOR_IDLE_INTERVAL: Duration = Duration::from_millis(30);
+/// After the host resizes a plugin view because its window changed, ignore
+/// resize requests coming from the plugin for this long.  Editors built on
+/// egui-baseview answer a physical resize by changing their zoom, and the
+/// zoom change makes egui-baseview ask the host for another window size; that
+/// feedback is what turns maximize/restore into a never-ending resize loop.
+const PLUGIN_RESIZE_SETTLE: Duration = Duration::from_millis(750);
 const HYPRLAND_CLASS: &str = "klyntone-plugin-editor";
 
 // EWMH `_NET_WM_STATE` actions.
@@ -121,6 +127,51 @@ fn valid_editor_size((width, height): (i32, i32)) -> bool {
     width > 0 && height > 0
 }
 
+/// Whether a plugin resize request is just a uniform rescale of the window it
+/// already has.
+///
+/// `egui-baseview` implements a zoom-factor change by resizing the window to
+/// `logical_size * new_zoom`.  When the editor also derives its zoom from the
+/// window size (fit-to-window), each host resize produces a resize request that
+/// scales the window uniformly.  Following it changes the physical size, which
+/// changes the computed zoom, which produces another request: an endless
+/// shrink/grow cascade.  Scaling the *content* is fine; scaling the whole
+/// window again is not, so these echoes are ignored.
+fn is_zoom_echo(current: (i32, i32), request: (i32, i32)) -> bool {
+    if !valid_editor_size(current) || !valid_editor_size(request) || current == request {
+        return false;
+    }
+    let scale_x = request.0 as f64 / current.0 as f64;
+    let scale_y = request.1 as f64 / current.1 as f64;
+    let scale = (scale_x + scale_y) * 0.5;
+    if !(0.2..=5.0).contains(&scale) || (scale - 1.0).abs() <= 0.02 {
+        return false;
+    }
+    // Integer ViewRects lose a fraction of a pixel on every axis; allow both
+    // rounding and the small difference between the two axis scales.
+    let expected_width = current.0 as f64 * scale;
+    let expected_height = current.1 as f64 * scale;
+    (request.0 as f64 - expected_width).abs() <= 2.5
+        && (request.1 as f64 - expected_height).abs() <= 2.5
+}
+
+/// Whether a resize the plugin is asking for must be dropped instead of being
+/// forwarded to its view.
+fn should_ignore_plugin_resize(
+    now: Instant,
+    settle_until: Option<Instant>,
+    current: (i32, i32),
+    request: (i32, i32),
+) -> bool {
+    if !valid_editor_size(request) {
+        return false;
+    }
+    if settle_until.is_some_and(|until| now < until) {
+        return true;
+    }
+    is_zoom_echo(current, request)
+}
+
 /// Resize bookkeeping shared by the X11 parent and the plugin view.
 ///
 /// The host owns the X11 parent window while the plugin owns the child view.
@@ -163,10 +214,21 @@ impl EditorResizeState {
         size == self.initial || self.stale_plugin == Some(size)
     }
 
-    /// Whether a plugin resize request must be ignored: either the size is
-    /// already applied, or it is an echo of pre-resize/opening geometry.
-    fn is_ignored_plugin_request(&self, size: (i32, i32)) -> bool {
-        Some(size) == self.applied || self.is_stale_plugin_request(size)
+    fn applied(&self) -> Option<(i32, i32)> {
+        self.applied
+    }
+
+    /// Marks the view as out of sync after a plugin resize was dropped.
+    ///
+    /// `egui-baseview` resizes its own child window *before* telling the host
+    /// through `IPlugFrame::resizeView`.  Dropping that request without forcing
+    /// the view back would leave the editor drawing at a different size than
+    /// the parent window (clipped or letterboxed).
+    fn invalidate_applied(&mut self) {
+        self.applied = None;
+        // Force one more attempt even for a fixed-size plugin: the view and the
+        // parent must agree after a dropped request.
+        self.rejected_parent = None;
     }
 
     /// Decides whether the plugin needs to be told about a size change.
@@ -181,7 +243,8 @@ impl EditorResizeState {
         plugin: Option<(i32, i32)>,
     ) -> Option<EditorResizePlan> {
         if let Some(size) = plugin.filter(|size| valid_editor_size(*size))
-            && !self.is_ignored_plugin_request(size)
+            && Some(size) != self.applied
+            && !self.is_stale_plugin_request(size)
         {
             return Some(EditorResizePlan {
                 size,
@@ -431,6 +494,9 @@ struct Vst3EditorWindow {
     x11: X11ParentWindow,
     close_requested: bool,
     resize: EditorResizeState,
+    /// Plugin-initiated resize requests are dropped until this instant after
+    /// the host resized the view (see [`PLUGIN_RESIZE_SETTLE`]).
+    settle_until: Option<Instant>,
     /// Last observed state of the plugin view, used only for diagnostics.
     view_open: bool,
 }
@@ -476,19 +542,23 @@ impl Vst3EditorWindow {
                 return Err(format!("No se pudo abrir el editor VST3: {error}"));
             }
         };
-        let view_size = attached.unwrap_or((width, height));
+        let child_size = x11.plugin_view_size();
+        let view_size = child_size.or(attached).unwrap_or((width, height));
         x11.resize(view_size.0, view_size.1);
         editor_trace(format_args!(
-            "opened VST3 editor 0x{:x} at {:?} (requested {:?})",
+            "opened VST3 editor 0x{:x} at {:?} (requested {:?}, attached {:?}, child {:?})",
             x11.window,
             view_size,
-            (width, height)
+            (width, height),
+            attached,
+            child_size
         ));
         Ok(Self {
             shared: Arc::clone(shared),
             x11,
             close_requested: false,
             resize: EditorResizeState::new(view_size),
+            settle_until: None,
             view_open,
         })
     }
@@ -503,6 +573,7 @@ impl Vst3EditorWindow {
         // tiling).  The plugin view only follows when it is told, so read the
         // latest parent geometry even when no X event was acted on.
         let parent = Some(self.x11.size());
+        let now = Instant::now();
         let Ok(mut plugin) = self.shared.plugin.try_lock() else {
             return event;
         };
@@ -516,12 +587,35 @@ impl Vst3EditorWindow {
             ));
         }
         self.view_open = view_open;
-        let plugin_request = plugin.take_editor_resize_request();
+        let mut plugin_request = plugin.take_editor_resize_request();
         if let Some(request) = plugin_request {
-            if self.resize.is_ignored_plugin_request(request) {
+            let current = self.x11.size();
+            let already = self.resize.applied() == Some(request);
+            let stale = self.resize.is_stale_plugin_request(request);
+            let ignored = should_ignore_plugin_resize(now, self.settle_until, current, request);
+            if valid_editor_size(request) && (ignored || stale) {
+                let reason = if self.settle_until.is_some_and(|until| now < until) {
+                    "during settle"
+                } else if ignored {
+                    "zoom echo"
+                } else {
+                    "stale"
+                };
                 editor_trace(format_args!(
-                    "ignoring stale plugin resize request {request:?}"
+                    "ignoring plugin resize request {request:?} ({reason}, window {current:?})"
                 ));
+                if !already {
+                    // baseview resized its own child window before notifying
+                    // the host; force it back to the parent size so the editor
+                    // keeps filling the window.
+                    self.resize.invalidate_applied();
+                }
+                plugin_request = None;
+            } else if already {
+                editor_trace(format_args!(
+                    "plugin resize request {request:?} already applied"
+                ));
+                plugin_request = None;
             } else {
                 editor_trace(format_args!("plugin resize request {request:?}"));
             }
@@ -538,6 +632,9 @@ impl Vst3EditorWindow {
                     plan.size,
                     accepted
                 ));
+                if !plan.from_plugin {
+                    self.settle_until = Some(now + PLUGIN_RESIZE_SETTLE);
+                }
                 drop(plugin);
                 // A fixed-size plugin may accept something else than the WM
                 // asked for: keep the parent in sync so no blank area remains.
@@ -550,6 +647,9 @@ impl Vst3EditorWindow {
                     plan.size,
                     if plan.from_plugin { "plugin" } else { "parent" }
                 ));
+                if !plan.from_plugin {
+                    self.settle_until = Some(now + PLUGIN_RESIZE_SETTLE);
+                }
             }
         }
         event
@@ -1115,6 +1215,22 @@ impl X11ParentWindow {
         self.size
     }
 
+    /// Geometry of the plugin-owned child window, if it already exists.
+    ///
+    /// This is the only size that is guaranteed to be physical pixels: the
+    /// editor can report a logical size through `IPlugView::getSize` while the
+    /// X11 child it created is scaled (KDE at 1.25 reports 1100x700 for a
+    /// 1375x875 child).  Using the child geometry avoids leaving the view
+    /// clipped inside a smaller parent.
+    fn plugin_view_size(&self) -> Option<(i32, i32)> {
+        let tree = self.connection.query_tree(self.window).ok()?.reply().ok()?;
+        tree.children.iter().find_map(|child| {
+            let geometry = self.connection.get_geometry(*child).ok()?.reply().ok()?;
+            (geometry.width > 0 && geometry.height > 0)
+                .then_some((geometry.width as i32, geometry.height as i32))
+        })
+    }
+
     /// Resizes the parent and records the new client size immediately, so the
     /// next `poll` does not treat our own `ConfigureNotify` as a new request.
     fn resize(&mut self, width: i32, height: i32) {
@@ -1459,6 +1575,107 @@ mod tests {
         assert_eq!(plan.size, (1440, 900));
         state.note_applied(plan, (1440, 900));
         assert_eq!(state.plan(Some((1440, 900)), None), None);
+    }
+
+    #[test]
+    fn noctyra_zoom_cascade_does_not_start_a_resize_loop() {
+        // Real harness sequence with Noctyra 0.5.0:
+        // open 1100x700, maximize to 1920x1003, then baseview asks for
+        // 1920x1200, the WM clamps to 1920x1012 and the editor starts
+        // requesting 1619x853 -> 1365x719 -> 1151x606 -> ...
+        let mut state = EditorResizeState::new((1100, 700));
+        let now = Instant::now();
+        let plan = state
+            .plan(Some((1920, 1003)), None)
+            .expect("maximize is forwarded");
+        state.note_applied(plan, (1920, 1003));
+        let settle_until = Some(now + PLUGIN_RESIZE_SETTLE);
+
+        // Right after the host resize, all plugin requests are ignored.  This
+        // is the request that resized the window to 1920x1200 and triggered
+        // the cascade in the harness.
+        assert!(should_ignore_plugin_resize(
+            now,
+            settle_until,
+            (1920, 1003),
+            (1920, 1200)
+        ));
+        assert_eq!(state.plan(Some((1920, 1003)), None), None);
+        assert_eq!(state.applied, Some((1920, 1003)));
+
+        // Dropping the request must re-assert the window size on the view,
+        // because baseview already resized its own child window.
+        state.invalidate_applied();
+        let resync = state
+            .plan(Some((1920, 1003)), None)
+            .expect("view must be resynced to the parent");
+        assert!(!resync.from_plugin);
+        assert_eq!(resync.size, (1920, 1003));
+        state.note_applied(resync, (1920, 1003));
+        assert_eq!(state.plan(Some((1920, 1003)), None), None);
+
+        // Even after the settle window, the decaying egui zoom echoes are
+        // uniform rescales of the window and must not resize it again.
+        let later = now + PLUGIN_RESIZE_SETTLE + Duration::from_secs(1);
+        for (current, echo) in [
+            ((1920, 1012), (1619, 853)),
+            ((1619, 853), (1365, 719)),
+            ((1365, 719), (1151, 606)),
+        ] {
+            assert!(is_zoom_echo(current, echo), "{current:?} -> {echo:?}");
+            assert!(should_ignore_plugin_resize(
+                later,
+                settle_until,
+                current,
+                echo
+            ));
+        }
+
+        // A genuinely different plugin request (different aspect) is not an
+        // echo and still resizes the window.
+        assert!(!should_ignore_plugin_resize(
+            later,
+            settle_until,
+            (1920, 1012),
+            (1500, 900)
+        ));
+        let plan = state
+            .plan(Some((1920, 1012)), Some((1500, 900)))
+            .expect("legit plugin resize");
+        assert!(plan.from_plugin);
+        assert_eq!(plan.size, (1500, 900));
+    }
+
+    #[test]
+    fn zoom_echo_detection_requires_uniform_scaling() {
+        assert!(is_zoom_echo((1920, 1012), (1619, 853)));
+        assert!(is_zoom_echo((1100, 700), (1375, 875)));
+        // Growing only in one axis is a real layout request, not a zoom echo.
+        assert!(!is_zoom_echo((1920, 1003), (1920, 1200)));
+        assert!(!is_zoom_echo((1920, 1003), (1500, 900)));
+        // Same size and degenerate sizes are handled elsewhere.
+        assert!(!is_zoom_echo((1920, 1003), (1920, 1003)));
+        assert!(!is_zoom_echo((0, 0), (1619, 853)));
+        assert!(!is_zoom_echo((1920, 1003), (0, 0)));
+    }
+
+    #[test]
+    fn settle_window_ignores_plugin_requests_but_not_forever() {
+        let now = Instant::now();
+        let settle_until = Some(now + PLUGIN_RESIZE_SETTLE);
+        assert!(should_ignore_plugin_resize(
+            now,
+            settle_until,
+            (1100, 700),
+            (1500, 900)
+        ));
+        let after = now + PLUGIN_RESIZE_SETTLE + Duration::from_millis(1);
+        assert!(!should_ignore_plugin_resize(
+            after,
+            settle_until,
+            (1100, 700),
+            (1500, 900)
+        ));
     }
 
     #[test]

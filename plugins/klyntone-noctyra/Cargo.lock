@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "klyntone-noctyra"
-version = "0.5.0"
+version = "0.5.2"
 dependencies = [
  "egui",
  "klyntone-plugin-common",

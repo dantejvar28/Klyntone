@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use egui::emath::TSTransform;
 use egui::{
-    Align, Align2, Color32, CornerRadius, Id, Layout, Mesh, Pos2, Rect, Response, Sense, Shape,
-    Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, accesskit::Role, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, Id, LayerId, Layout, Mesh, Order, Pos2, Rect, Response,
+    Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, accesskit::Role, pos2, vec2,
 };
 use nice_plug::context::gui::GuiContext;
 use nice_plug::params::internals::ParamPtr;
@@ -39,6 +40,22 @@ use crate::theme::{self, Accent, accent, palette, radius};
 
 const DESIGN_W: f32 = 1100.0;
 const DESIGN_H: f32 = 700.0;
+
+fn canvas_layer_id() -> LayerId {
+    LayerId::new(Order::Middle, Id::unique("noctyra-canvas"))
+}
+
+/// Maps the fixed 1100 × 700 design canvas into the viewport, scaled uniformly
+/// and centered (letterboxed). This is purely visual; it never requests a host
+/// resize or changes egui's zoom factor.
+fn canvas_transform(viewport: Rect) -> TSTransform {
+    let scale = (viewport.width() / DESIGN_W)
+        .min(viewport.height() / DESIGN_H)
+        .clamp(0.05, 4.0);
+    let scaled = vec2(DESIGN_W * scale, DESIGN_H * scale);
+    let origin = viewport.center() - scaled * 0.5;
+    TSTransform::new(origin.to_vec2(), scale)
+}
 
 const FALLBACK_PRESET_NAME: &str = "Init";
 
@@ -68,7 +85,6 @@ pub struct NoctyraApp {
     pitch_wheel: f32,
     mod_wheel: f32,
     popover: Option<Popover>,
-    last_physical: Option<Vec2>,
 }
 
 impl NoctyraApp {
@@ -84,7 +100,6 @@ impl NoctyraApp {
             pitch_wheel: 0.5,
             mod_wheel: 0.0,
             popover: None,
-            last_physical: None,
         }
     }
 
@@ -1427,37 +1442,35 @@ fn draw_envelope(
 impl NoctyraApp {
     fn draw(&mut self, ui: &mut Ui, setter: &ParamSetter) {
         ui.ctx().request_repaint_after(Duration::from_millis(33));
-        self.update_zoom(ui.ctx());
-        let ctx = ui.ctx().clone();
 
         let compact = {
-            let scale = ui.ctx().pixels_per_point();
-            let screen = ui.ctx().input(|input| input.viewport_rect().size()) * scale;
+            let screen = ui.ctx().input(|input| input.viewport_rect().size());
             screen.x < 1_000.0 || screen.y < 620.0
         };
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(palette::BG))
             .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                egui::ScrollArea::both()
-                    .id_salt("noctyra-canvas-scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let available = ui.available_size();
-                        let content = vec2(available.x.max(DESIGN_W), available.y.max(DESIGN_H));
-                        let (content_rect, _) = ui.allocate_exact_size(content, Sense::hover());
-                        let origin = pos2(
-                            content_rect.left()
-                                + ((content_rect.width() - DESIGN_W) * 0.5).max(0.0),
-                            content_rect.top()
-                                + ((content_rect.height() - DESIGN_H) * 0.5).max(0.0),
-                        );
-                        let c = Canvas { origin };
-                        let canvas = c.rect(0.0, 0.0, DESIGN_W, DESIGN_H);
+                let viewport = ui.max_rect();
+                let transform = canvas_transform(viewport);
+                let layer_id = canvas_layer_id();
+
+                // Both graphics and hit-testing use this layer transform. This is
+                // purely local to egui: it never asks baseview/the host to resize.
+                ui.ctx().set_transform_layer(layer_id, transform);
+
+                let canvas_rect = Rect::from_min_size(Pos2::ZERO, vec2(DESIGN_W, DESIGN_H));
+                let c = Canvas { origin: Pos2::ZERO };
+
+                ui.scope_builder(
+                    UiBuilder::new()
+                        .layer_id(layer_id)
+                        .max_rect(canvas_rect)
+                        .layout(Layout::top_down(Align::Min)),
+                    |ui| {
+                        ui.set_clip_rect(canvas_rect);
                         ui.painter()
-                            .with_clip_rect(canvas.intersect(ui.clip_rect()))
-                            .rect_filled(canvas, CornerRadius::ZERO, palette::BG);
+                            .rect_filled(canvas_rect, CornerRadius::ZERO, palette::BG);
 
                         self.scene(ui, c, compact);
                         self.header(ui, c, setter);
@@ -1474,43 +1487,14 @@ impl NoctyraApp {
                         self.ribbon_strip(ui, c, setter);
                         self.aftertouch_strip(ui, c);
                         self.keyboard_strip(ui, c);
-                    });
+
+                        // Popovers live in the same transformed layer so their
+                        // graphics and hit-testing follow the canvas scale.
+                        self.preset_browser(ui, c, setter);
+                        self.popover_overlay(ui, c, setter);
+                    },
+                );
             });
-
-        self.popover_overlay(&ctx, setter);
-        self.preset_browser(&ctx, setter);
-    }
-
-    fn update_zoom(&mut self, ctx: &egui::Context) {
-        // Headless tests and unknown hosts keep the logical canvas at 1:1.
-        let Some(native) = ctx.native_pixels_per_point() else {
-            return;
-        };
-        if native <= 0.0 {
-            return;
-        }
-        let physical = ctx.input(|input| input.viewport_rect().size()) * ctx.pixels_per_point();
-        if let Some(previous) = self.last_physical {
-            if (previous - physical).length() < 1.0 {
-                return;
-            }
-        }
-        self.last_physical = Some(physical);
-
-        let logical_height = physical.y / native;
-        let fit_width = physical.x / (DESIGN_W * native);
-        let desired = if logical_height < 620.0 {
-            // Short windows keep 1:1 legibility and scroll vertically instead of
-            // shrinking the whole panel below the reference size.
-            1.0
-        } else {
-            fit_width
-                .min(physical.y / (DESIGN_H * native))
-                .clamp(0.25, 3.0)
-        };
-        if (desired - ctx.zoom_factor()).abs() > 0.015 {
-            ctx.set_zoom_factor(desired);
-        }
     }
 
     fn scene(&self, ui: &mut Ui, c: Canvas, compact: bool) {
@@ -2858,11 +2842,11 @@ impl NoctyraApp {
         });
     }
 
-    fn preset_browser(&mut self, ctx: &egui::Context, setter: &ParamSetter) {
+    fn preset_browser(&mut self, ui: &mut Ui, c: Canvas, setter: &ParamSetter) {
         if !self.preset_browser_open {
             return;
         }
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) {
             self.preset_browser_open = false;
             return;
         }
@@ -2874,161 +2858,149 @@ impl NoctyraApp {
         let mut select = None;
         let mut close = false;
 
-        let screen = ctx.input(|input| input.viewport_rect());
-        let width = (screen.width() - 32.0).clamp(320.0, 560.0);
-        let height = (screen.height() - 32.0).clamp(300.0, 430.0);
-        let list_height = (height - 150.0).clamp(90.0, 280.0);
-        let position = pos2(
-            screen.center().x - width * 0.5,
-            (screen.top() + 62.0)
-                .min(screen.bottom() - height - 8.0)
-                .max(screen.top() + 8.0),
-        );
+        let width = 560.0;
+        let height = 430.0;
+        let list_height = 280.0;
+        let panel = c.rect(270.0, 62.0, width, height);
 
-        egui::Area::new(Id::unique("noctyra-preset-browser"))
-            .fixed_pos(position)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.set_width(width);
-                GlowPanel::new(palette::MAGENTA)
-                    .size(vec2(width, height))
-                    .title("PRESET BROWSER")
-                    .meta(&format!("{} PRESETS", bank.presets.len()))
-                    .halo(true)
-                    .show(ui, |ui| {
-                        let search_rect =
-                            Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 24.0));
-                        ui.add_sized(
-                            search_rect.size(),
-                            egui::TextEdit::singleline(&mut search)
-                                .hint_text("Search name, category, description or tag"),
-                        );
-                        ui.add_space(4.0);
+        at_clip(ui, panel, panel.expand(12.0), |ui| {
+            GlowPanel::new(palette::MAGENTA)
+                .size(vec2(width, height))
+                .title("PRESET BROWSER")
+                .meta(&format!("{} PRESETS", bank.presets.len()))
+                .halo(true)
+                .show(ui, |ui| {
+                    let search_rect =
+                        Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 24.0));
+                    ui.add_sized(
+                        search_rect.size(),
+                        egui::TextEdit::singleline(&mut search)
+                            .hint_text("Search name, category, description or tag"),
+                    );
+                    ui.add_space(4.0);
 
-                        ui.horizontal_wrapped(|ui| {
-                            if NeonButton::new("preset-filter-all", "ALL")
-                                .selected(filter.is_none())
-                                .accent(accent::CYAN)
+                    ui.horizontal_wrapped(|ui| {
+                        if NeonButton::new("preset-filter-all", "ALL")
+                            .selected(filter.is_none())
+                            .accent(accent::CYAN)
+                            .size(vec2(58.0, 20.0))
+                            .show(ui)
+                            .clicked()
+                        {
+                            filter = None;
+                        }
+                        for (index, category) in bank.categories.iter().enumerate() {
+                            let label = category.to_uppercase();
+                            if NeonButton::new(("preset-filter", index), &label)
+                                .selected(filter == Some(index))
+                                .accent(category_accent(category))
                                 .size(vec2(58.0, 20.0))
                                 .show(ui)
                                 .clicked()
                             {
-                                filter = None;
+                                filter = Some(index);
                             }
-                            for (index, category) in bank.categories.iter().enumerate() {
-                                let label = category.to_uppercase();
-                                if NeonButton::new(("preset-filter", index), &label)
-                                    .selected(filter == Some(index))
-                                    .accent(category_accent(category))
-                                    .size(vec2(58.0, 20.0))
-                                    .show(ui)
-                                    .clicked()
-                                {
-                                    filter = Some(index);
-                                }
-                            }
-                        });
-                        ui.add_space(4.0);
-
-                        let query = search.trim().to_lowercase();
-                        let matches = |preset: &Preset| {
-                            let category_ok = filter
-                                .and_then(|index| bank.categories.get(index))
-                                .is_none_or(|category| {
-                                    category.eq_ignore_ascii_case(&preset.category)
-                                });
-                            let text_ok = query.is_empty()
-                                || preset.name.to_lowercase().contains(&query)
-                                || preset.category.to_lowercase().contains(&query)
-                                || preset.description.to_lowercase().contains(&query)
-                                || preset
-                                    .tags
-                                    .iter()
-                                    .any(|tag| tag.to_lowercase().contains(&query));
-                            category_ok && text_ok
-                        };
-
-                        let mut groups: Vec<String> = bank.categories.clone();
-                        for preset in &bank.presets {
-                            if !groups
-                                .iter()
-                                .any(|category| category.eq_ignore_ascii_case(&preset.category))
-                            {
-                                groups.push(preset.category.clone());
-                            }
-                        }
-
-                        let mut shown = 0usize;
-                        egui::ScrollArea::vertical()
-                            .id_salt("preset-list")
-                            .max_height(list_height)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                for category in &groups {
-                                    let rows: Vec<usize> = bank
-                                        .presets
-                                        .iter()
-                                        .enumerate()
-                                        .filter(|(_, preset)| {
-                                            preset.category.eq_ignore_ascii_case(category)
-                                                && matches(preset)
-                                        })
-                                        .map(|(index, _)| index)
-                                        .collect();
-                                    if rows.is_empty() {
-                                        continue;
-                                    }
-
-                                    let accent_bundle = category_accent(category);
-                                    let heading = category.to_uppercase();
-                                    SectionHeader::new(&heading)
-                                        .accent(accent_bundle.base)
-                                        .show(ui);
-                                    for index in rows {
-                                        let preset = &bank.presets[index];
-                                        let label = format!("{:02}   {}", index + 1, preset.name);
-                                        let row_width = ui.available_width().max(120.0);
-                                        if NeonButton::new(("preset-row", index), &label)
-                                            .selected(index == current_index)
-                                            .accent(accent_bundle)
-                                            .size(vec2(row_width, 24.0))
-                                            .show(ui)
-                                            .on_hover_text(&preset.description)
-                                            .clicked()
-                                        {
-                                            select = Some(index);
-                                        }
-                                        shown += 1;
-                                    }
-                                    ui.add_space(2.0);
-                                }
-                            });
-
-                        if shown == 0 {
-                            ui.label(
-                                egui::RichText::new("No presets match this search.")
-                                    .font(theme::font_data(8.0))
-                                    .color(palette::MUTED),
-                            );
-                        }
-
-                        ui.add_space(4.0);
-                        if chip_button(
-                            ui,
-                            Rect::from_min_size(ui.cursor().min, vec2(54.0, 18.0)),
-                            "CLOSE",
-                            false,
-                            true,
-                            accent::CYAN,
-                            6.0,
-                            "preset-browser-close",
-                        )
-                        .clicked()
-                        {
-                            close = true;
                         }
                     });
-            });
+                    ui.add_space(4.0);
+
+                    let query = search.trim().to_lowercase();
+                    let matches = |preset: &Preset| {
+                        let category_ok = filter
+                            .and_then(|index| bank.categories.get(index))
+                            .is_none_or(|category| category.eq_ignore_ascii_case(&preset.category));
+                        let text_ok = query.is_empty()
+                            || preset.name.to_lowercase().contains(&query)
+                            || preset.category.to_lowercase().contains(&query)
+                            || preset.description.to_lowercase().contains(&query)
+                            || preset
+                                .tags
+                                .iter()
+                                .any(|tag| tag.to_lowercase().contains(&query));
+                        category_ok && text_ok
+                    };
+
+                    let mut groups: Vec<String> = bank.categories.clone();
+                    for preset in &bank.presets {
+                        if !groups
+                            .iter()
+                            .any(|category| category.eq_ignore_ascii_case(&preset.category))
+                        {
+                            groups.push(preset.category.clone());
+                        }
+                    }
+
+                    let mut shown = 0usize;
+                    egui::ScrollArea::vertical()
+                        .id_salt("preset-list")
+                        .max_height(list_height)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            for category in &groups {
+                                let rows: Vec<usize> = bank
+                                    .presets
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, preset)| {
+                                        preset.category.eq_ignore_ascii_case(category)
+                                            && matches(preset)
+                                    })
+                                    .map(|(index, _)| index)
+                                    .collect();
+                                if rows.is_empty() {
+                                    continue;
+                                }
+
+                                let accent_bundle = category_accent(category);
+                                let heading = category.to_uppercase();
+                                SectionHeader::new(&heading)
+                                    .accent(accent_bundle.base)
+                                    .show(ui);
+                                for index in rows {
+                                    let preset = &bank.presets[index];
+                                    let label = format!("{:02}   {}", index + 1, preset.name);
+                                    let row_width = ui.available_width().max(120.0);
+                                    if NeonButton::new(("preset-row", index), &label)
+                                        .selected(index == current_index)
+                                        .accent(accent_bundle)
+                                        .size(vec2(row_width, 24.0))
+                                        .show(ui)
+                                        .on_hover_text(&preset.description)
+                                        .clicked()
+                                    {
+                                        select = Some(index);
+                                    }
+                                    shown += 1;
+                                }
+                                ui.add_space(2.0);
+                            }
+                        });
+
+                    if shown == 0 {
+                        ui.label(
+                            egui::RichText::new("No presets match this search.")
+                                .font(theme::font_data(8.0))
+                                .color(palette::MUTED),
+                        );
+                    }
+
+                    ui.add_space(4.0);
+                    if chip_button(
+                        ui,
+                        Rect::from_min_size(ui.cursor().min, vec2(54.0, 18.0)),
+                        "CLOSE",
+                        false,
+                        true,
+                        accent::CYAN,
+                        6.0,
+                        "preset-browser-close",
+                    )
+                    .clicked()
+                    {
+                        close = true;
+                    }
+                });
+        });
 
         self.preset_search = search;
         self.preset_filter = filter;
@@ -3040,11 +3012,11 @@ impl NoctyraApp {
         }
     }
 
-    fn popover_overlay(&mut self, ctx: &egui::Context, setter: &ParamSetter) {
+    fn popover_overlay(&mut self, ui: &mut Ui, c: Canvas, setter: &ParamSetter) {
         let Some(kind) = self.popover else {
             return;
         };
-        if ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        if ui.ctx().input(|input| input.key_pressed(egui::Key::Escape)) {
             self.popover = None;
             return;
         }
@@ -3125,779 +3097,772 @@ impl NoctyraApp {
 
         let mut close = false;
         let active_layer = self.layer();
-        egui::Area::new(Id::unique("noctyra-popover"))
-            .fixed_pos(position)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                ui.set_width(width);
-                GlowPanel::new(accent_color)
-                    .size(vec2(width, height))
-                    .title(title)
-                    .meta(meta)
-                    .halo(true)
-                    .show(ui, |ui| {
-                        match kind {
-                            Popover::Layer => {
-                                popup_slider_pct(
-                                    ui,
-                                    "pop-balance",
-                                    "BALANCE",
-                                    &self.params.layer_balance,
-                                    50.0,
-                                    setter,
-                                    accent::MAGENTA,
-                                );
-                                popup_slider(
-                                    ui,
-                                    "pop-transpose-1",
-                                    "TRANSPOSE I",
-                                    &self.params.layer1_transpose,
-                                    -24.0,
-                                    24.0,
-                                    0.0,
-                                    "st",
-                                    setter,
-                                    accent::MAGENTA,
-                                );
-                                popup_slider(
-                                    ui,
-                                    "pop-transpose-2",
-                                    "TRANSPOSE II",
-                                    &self.params.layer2_transpose,
-                                    -24.0,
-                                    24.0,
-                                    0.0,
-                                    "st",
-                                    setter,
-                                    accent::MAGENTA,
-                                );
-                                let split = self.params.split_point.value() as f32;
-                                popup_slider_value(
-                                    ui,
-                                    "pop-split",
-                                    "SPLIT NOTE",
-                                    split,
-                                    0.0,
-                                    127.0,
-                                    60.0,
-                                    "",
-                                    |value| {
-                                        set_i32(
-                                            setter,
-                                            &self.params.split_point,
-                                            value.round() as i32,
-                                        )
-                                    },
-                                    accent::MAGENTA,
-                                );
-                                popup_slider(
-                                    ui,
-                                    "pop-glide",
-                                    "PORTAMENTO",
-                                    &self.params.portamento_ms,
-                                    0.0,
-                                    2_000.0,
-                                    0.0,
-                                    "ms",
-                                    setter,
-                                    accent::MAGENTA,
-                                );
-                                popup_slider(
-                                    ui,
-                                    "pop-bend",
-                                    "BEND RANGE",
-                                    &self.params.pitch_bend_range,
-                                    0.0,
-                                    24.0,
-                                    2.0,
-                                    "st",
-                                    setter,
-                                    accent::MAGENTA,
-                                );
+        let panel = c.rect(position.x, position.y, width, height);
+        at_clip(ui, panel, panel.expand(12.0), |ui| {
+            GlowPanel::new(accent_color)
+                .size(vec2(width, height))
+                .title(title)
+                .meta(meta)
+                .halo(true)
+                .show(ui, |ui| {
+                    match kind {
+                        Popover::Layer => {
+                            popup_slider_pct(
+                                ui,
+                                "pop-balance",
+                                "BALANCE",
+                                &self.params.layer_balance,
+                                50.0,
+                                setter,
+                                accent::MAGENTA,
+                            );
+                            popup_slider(
+                                ui,
+                                "pop-transpose-1",
+                                "TRANSPOSE I",
+                                &self.params.layer1_transpose,
+                                -24.0,
+                                24.0,
+                                0.0,
+                                "st",
+                                setter,
+                                accent::MAGENTA,
+                            );
+                            popup_slider(
+                                ui,
+                                "pop-transpose-2",
+                                "TRANSPOSE II",
+                                &self.params.layer2_transpose,
+                                -24.0,
+                                24.0,
+                                0.0,
+                                "st",
+                                setter,
+                                accent::MAGENTA,
+                            );
+                            let split = self.params.split_point.value() as f32;
+                            popup_slider_value(
+                                ui,
+                                "pop-split",
+                                "SPLIT NOTE",
+                                split,
+                                0.0,
+                                127.0,
+                                60.0,
+                                "",
+                                |value| {
+                                    set_i32(setter, &self.params.split_point, value.round() as i32)
+                                },
+                                accent::MAGENTA,
+                            );
+                            popup_slider(
+                                ui,
+                                "pop-glide",
+                                "PORTAMENTO",
+                                &self.params.portamento_ms,
+                                0.0,
+                                2_000.0,
+                                0.0,
+                                "ms",
+                                setter,
+                                accent::MAGENTA,
+                            );
+                            popup_slider(
+                                ui,
+                                "pop-bend",
+                                "BEND RANGE",
+                                &self.params.pitch_bend_range,
+                                0.0,
+                                24.0,
+                                2.0,
+                                "st",
+                                setter,
+                                accent::MAGENTA,
+                            );
+                        }
+                        Popover::Filter => {
+                            popup_slider_pct(
+                                ui,
+                                "pop-drive",
+                                "DRIVE",
+                                active_layer.filter_drive(),
+                                25.0,
+                                setter,
+                                accent::CYAN,
+                            );
+                            popup_slider_pct(
+                                ui,
+                                "pop-env",
+                                "ENV AMOUNT",
+                                active_layer.filter_env_amount(),
+                                45.0,
+                                setter,
+                                accent::CYAN,
+                            );
+                            popup_slider_pct(
+                                ui,
+                                "pop-kbd",
+                                "KEY TRACK",
+                                active_layer.filter_kbd_track(),
+                                30.0,
+                                setter,
+                                accent::CYAN,
+                            );
+                        }
+                        Popover::Glide => {
+                            popup_slider(
+                                ui,
+                                "pop-glide",
+                                "PORTAMENTO",
+                                &self.params.portamento_ms,
+                                0.0,
+                                2_000.0,
+                                0.0,
+                                "ms",
+                                setter,
+                                accent::CYAN,
+                            );
+                            popup_slider(
+                                ui,
+                                "pop-bend",
+                                "BEND RANGE",
+                                &self.params.pitch_bend_range,
+                                0.0,
+                                24.0,
+                                2.0,
+                                "st",
+                                setter,
+                                accent::CYAN,
+                            );
+                        }
+                        Popover::Aftertouch => {
+                            popup_slider_pct(
+                                ui,
+                                "pop-at-cut",
+                                "TO CUTOFF",
+                                active_layer.at_cutoff(),
+                                38.0,
+                                setter,
+                                accent::AMBER,
+                            );
+                            popup_slider_pct(
+                                ui,
+                                "pop-at-vca",
+                                "TO VCA",
+                                active_layer.at_vca(),
+                                22.0,
+                                setter,
+                                accent::AMBER,
+                            );
+                            popup_slider_pct(
+                                ui,
+                                "pop-at-vib",
+                                "TO VIBRATO",
+                                active_layer.at_vibrato(),
+                                12.0,
+                                setter,
+                                accent::AMBER,
+                            );
+                        }
+                        Popover::Arp => {
+                            let p = &self.params;
+
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    small_label(ui, "POWER");
+                                    let current = usize::from(p.arp_on.value());
+                                    let mut next = current;
+                                    Segmented::new(
+                                        "arp-power",
+                                        &["OFF", "ON"],
+                                        &|| current,
+                                        &mut |index| next = index,
+                                    )
+                                    .width(116.0)
+                                    .height(22.0)
+                                    .accent(accent::MAGENTA)
+                                    .show(ui);
+                                    if next != current {
+                                        set_bool(setter, &p.arp_on, next == 1);
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    small_label(ui, "LATCH");
+                                    let current = usize::from(p.arp_latch.value());
+                                    let mut next = current;
+                                    Segmented::new(
+                                        "arp-latch",
+                                        &["OFF", "ON"],
+                                        &|| current,
+                                        &mut |index| next = index,
+                                    )
+                                    .width(116.0)
+                                    .height(22.0)
+                                    .accent(accent::MAGENTA)
+                                    .show(ui);
+                                    if next != current {
+                                        set_bool(setter, &p.arp_latch, next == 1);
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+
+                            small_label(ui, "MODE");
+                            let mode = p.arp_mode.value().clamp(0, 5) as usize;
+                            let mut next_mode = mode;
+                            Segmented::new(
+                                "arp-mode",
+                                &["UP", "DOWN", "UPDN", "DNUP", "RND", "ASPL"],
+                                &|| mode,
+                                &mut |index| next_mode = index,
+                            )
+                            .width(264.0)
+                            .height(24.0)
+                            .accent(accent::MAGENTA)
+                            .show(ui);
+                            if next_mode != mode {
+                                set_i32(setter, &p.arp_mode, next_mode as i32);
                             }
-                            Popover::Filter => {
-                                popup_slider_pct(
+                            ui.add_space(4.0);
+
+                            small_label(ui, "RATE");
+                            let rate = p.arp_rate.value().clamp(0, 5) as usize;
+                            let mut next_rate = rate;
+                            Segmented::new(
+                                "arp-rate",
+                                &["1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"],
+                                &|| rate,
+                                &mut |index| next_rate = index,
+                            )
+                            .width(264.0)
+                            .height(24.0)
+                            .accent(accent::MAGENTA)
+                            .show(ui);
+                            if next_rate != rate {
+                                set_i32(setter, &p.arp_rate, next_rate as i32);
+                            }
+                            ui.add_space(4.0);
+
+                            small_label(ui, "OCTAVES");
+                            let octaves = p.arp_octaves.value().clamp(1, 4);
+                            let selected_octave = (octaves - 1) as usize;
+                            let mut next_octave = selected_octave;
+                            Segmented::new(
+                                "arp-octaves",
+                                &["1", "2", "3", "4"],
+                                &|| selected_octave,
+                                &mut |index| next_octave = index,
+                            )
+                            .width(176.0)
+                            .height(22.0)
+                            .accent(accent::MAGENTA)
+                            .show(ui);
+                            if next_octave != selected_octave {
+                                set_i32(setter, &p.arp_octaves, next_octave as i32 + 1);
+                            }
+                            ui.add_space(4.0);
+
+                            let gate = p.arp_gate.value() * 100.0;
+                            NeonSlider::new("arp-gate", &|| gate, &mut |value| {
+                                set_f32(setter, &p.arp_gate, (value / 100.0).clamp(0.05, 1.0));
+                            })
+                            .range(5.0, 100.0)
+                            .default_value(50.0)
+                            .label("GATE")
+                            .unit("%")
+                            .decimals(0)
+                            .width(264.0)
+                            .accent(accent::MAGENTA)
+                            .show(ui);
+
+                            let swing = p.arp_swing.value() * 100.0;
+                            NeonSlider::new("arp-swing", &|| swing, &mut |value| {
+                                set_f32(setter, &p.arp_swing, (value / 100.0).clamp(0.0, 0.75));
+                            })
+                            .range(0.0, 75.0)
+                            .default_value(0.0)
+                            .label("SWING")
+                            .unit("%")
+                            .decimals(0)
+                            .width(264.0)
+                            .accent(accent::MAGENTA)
+                            .show(ui);
+
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} · {} · {} OCT",
+                                    ArpMode::from_index(next_mode as i32).label(),
+                                    ArpRate::from_index(next_rate as i32).label(),
+                                    next_octave + 1
+                                ))
+                                .font(theme::font_data(6.4))
+                                .color(palette::MUTED),
+                            );
+                        }
+                        Popover::Reverb => {
+                            let p = &self.params;
+
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    small_label(ui, "POWER");
+                                    let current = usize::from(p.reverb_on.value());
+                                    let mut next = current;
+                                    Segmented::new(
+                                        "reverb-power",
+                                        &["OFF", "ON"],
+                                        &|| current,
+                                        &mut |index| next = index,
+                                    )
+                                    .width(112.0)
+                                    .height(22.0)
+                                    .accent(accent::CYAN)
+                                    .show(ui);
+                                    if next != current {
+                                        set_bool(setter, &p.reverb_on, next == 1);
+                                    }
+                                });
+                                ui.add_space(4.0);
+                                ui.vertical(|ui| {
+                                    small_label(ui, "MODE");
+                                    let mode = p.reverb_mode.value().clamp(0, 2) as usize;
+                                    let mut next_mode = mode;
+                                    Segmented::new(
+                                        "reverb-mode",
+                                        &["PLATE", "HALL", "GATED"],
+                                        &|| mode,
+                                        &mut |index| next_mode = index,
+                                    )
+                                    .width(228.0)
+                                    .height(22.0)
+                                    .accent(accent::CYAN)
+                                    .show(ui);
+                                    if next_mode != mode {
+                                        set_i32(setter, &p.reverb_mode, next_mode as i32);
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+
+                            ui.horizontal(|ui| {
+                                reverb_knob_pct(
                                     ui,
-                                    "pop-drive",
-                                    "DRIVE",
-                                    active_layer.filter_drive(),
+                                    "reverb-mix",
+                                    "MIX",
+                                    &p.reverb_mix,
+                                    setter,
                                     25.0,
-                                    setter,
-                                    accent::CYAN,
                                 );
-                                popup_slider_pct(
+                                reverb_knob_pct(
                                     ui,
-                                    "pop-env",
-                                    "ENV AMOUNT",
-                                    active_layer.filter_env_amount(),
+                                    "reverb-size",
+                                    "SIZE",
+                                    &p.reverb_size,
+                                    setter,
+                                    55.0,
+                                );
+                                reverb_knob(
+                                    ui,
+                                    "reverb-decay",
+                                    "DECAY",
+                                    &p.reverb_decay,
+                                    0.2,
+                                    20.0,
+                                    2.5,
+                                    "s",
+                                    1,
+                                    setter,
+                                );
+                                reverb_knob_pct(
+                                    ui,
+                                    "reverb-damp",
+                                    "DAMP",
+                                    &p.reverb_damp,
+                                    setter,
                                     45.0,
-                                    setter,
-                                    accent::CYAN,
                                 );
-                                popup_slider_pct(
+                            });
+                            ui.add_space(4.0);
+
+                            ui.horizontal(|ui| {
+                                reverb_knob(
                                     ui,
-                                    "pop-kbd",
-                                    "KEY TRACK",
-                                    active_layer.filter_kbd_track(),
-                                    30.0,
-                                    setter,
-                                    accent::CYAN,
-                                );
-                            }
-                            Popover::Glide => {
-                                popup_slider(
-                                    ui,
-                                    "pop-glide",
-                                    "PORTAMENTO",
-                                    &self.params.portamento_ms,
+                                    "reverb-predelay",
+                                    "PRE-DLY",
+                                    &p.reverb_predelay,
                                     0.0,
-                                    2_000.0,
-                                    0.0,
+                                    200.0,
+                                    20.0,
                                     "ms",
+                                    0,
                                     setter,
-                                    accent::CYAN,
                                 );
-                                popup_slider(
+                                reverb_knob_pct(
                                     ui,
-                                    "pop-bend",
-                                    "BEND RANGE",
-                                    &self.params.pitch_bend_range,
+                                    "reverb-width",
+                                    "WIDTH",
+                                    &p.reverb_width,
+                                    setter,
+                                    90.0,
+                                );
+                                reverb_knob_pct(
+                                    ui,
+                                    "reverb-mod",
+                                    "MOD",
+                                    &p.reverb_mod,
+                                    setter,
+                                    35.0,
+                                );
+                            });
+                        }
+                        Popover::Unison => {
+                            let p = &self.params;
+                            small_label(ui, "VOICES");
+                            let voices = p.unison_voices.value().clamp(1, 5);
+                            let selected = (voices - 1) as usize;
+                            let mut next_voice = selected;
+                            Segmented::new(
+                                "unison-voices",
+                                &["1", "2", "3", "4", "5"],
+                                &|| selected,
+                                &mut |index| next_voice = index,
+                            )
+                            .width(260.0)
+                            .height(24.0)
+                            .accent(accent::MAGENTA)
+                            .show(ui);
+                            if next_voice != selected {
+                                set_i32(setter, &p.unison_voices, next_voice as i32 + 1);
+                            }
+                            ui.add_space(4.0);
+
+                            ui.horizontal(|ui| {
+                                value_knob(
+                                    ui,
+                                    "unison-detune",
+                                    "DETUNE",
+                                    &p.unison_detune,
                                     0.0,
-                                    24.0,
-                                    2.0,
-                                    "st",
-                                    setter,
-                                    accent::CYAN,
-                                );
-                            }
-                            Popover::Aftertouch => {
-                                popup_slider_pct(
-                                    ui,
-                                    "pop-at-cut",
-                                    "TO CUTOFF",
-                                    active_layer.at_cutoff(),
-                                    38.0,
-                                    setter,
-                                    accent::AMBER,
-                                );
-                                popup_slider_pct(
-                                    ui,
-                                    "pop-at-vca",
-                                    "TO VCA",
-                                    active_layer.at_vca(),
-                                    22.0,
-                                    setter,
-                                    accent::AMBER,
-                                );
-                                popup_slider_pct(
-                                    ui,
-                                    "pop-at-vib",
-                                    "TO VIBRATO",
-                                    active_layer.at_vibrato(),
+                                    50.0,
                                     12.0,
+                                    "ct",
+                                    0,
+                                    accent::MAGENTA,
+                                    46.0,
                                     setter,
+                                );
+                                ui.add_space(10.0);
+                                percent_knob(
+                                    ui,
+                                    "unison-spread",
+                                    "SPREAD",
+                                    &p.unison_spread,
+                                    setter,
+                                    60.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                                ui.add_space(10.0);
+                                percent_knob(
+                                    ui,
+                                    "unison-phase",
+                                    "PHASE",
+                                    &p.unison_phase,
+                                    setter,
+                                    50.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                            });
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} VOICES · {:.0} ct · {:.0}% SPREAD",
+                                    next_voice + 1,
+                                    p.unison_detune.value(),
+                                    p.unison_spread.value() * 100.0
+                                ))
+                                .font(theme::font_data(6.4))
+                                .color(palette::MUTED),
+                            );
+                        }
+                        Popover::Mod => {
+                            let p = &self.params;
+
+                            small_label(ui, "LFO SHAPE");
+                            let shape = p.lfo_shape.value().clamp(0, 2) as usize;
+                            let mut next_shape = shape;
+                            Segmented::new(
+                                "mod-shape",
+                                &["SINE", "TRIANGLE", "RANDOM"],
+                                &|| shape,
+                                &mut |index| next_shape = index,
+                            )
+                            .width(260.0)
+                            .height(24.0)
+                            .accent(accent::MAGENTA)
+                            .show(ui);
+                            if next_shape != shape {
+                                set_i32(setter, &p.lfo_shape, next_shape as i32);
+                            }
+                            ui.add_space(4.0);
+
+                            ui.horizontal(|ui| {
+                                value_knob(
+                                    ui,
+                                    "mod-pitch-rate",
+                                    "PITCH RATE",
+                                    &p.lfo_pitch_rate,
+                                    0.01,
+                                    20.0,
+                                    5.2,
+                                    "Hz",
+                                    2,
+                                    accent::MAGENTA,
+                                    46.0,
+                                    setter,
+                                );
+                                ui.add_space(8.0);
+                                percent_knob(
+                                    ui,
+                                    "mod-pitch-depth",
+                                    "PITCH DEP",
+                                    &p.lfo_pitch_depth,
+                                    setter,
+                                    0.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                                ui.add_space(8.0);
+                                value_knob(
+                                    ui,
+                                    "mod-filter-rate",
+                                    "FILTER RATE",
+                                    &p.lfo_filter_rate,
+                                    0.01,
+                                    20.0,
+                                    0.6,
+                                    "Hz",
+                                    2,
+                                    accent::MAGENTA,
+                                    46.0,
+                                    setter,
+                                );
+                                ui.add_space(8.0);
+                                percent_knob(
+                                    ui,
+                                    "mod-filter-depth",
+                                    "FILTER DEP",
+                                    &p.lfo_filter_depth,
+                                    setter,
+                                    0.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                            });
+                            ui.add_space(4.0);
+
+                            ui.horizontal(|ui| {
+                                percent_knob(
+                                    ui,
+                                    "mod-random-pitch",
+                                    "RND PITCH",
+                                    &p.random_pitch,
+                                    setter,
+                                    0.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                                ui.add_space(8.0);
+                                percent_knob(
+                                    ui,
+                                    "mod-random-filter",
+                                    "RND FILTER",
+                                    &p.random_filter,
+                                    setter,
+                                    0.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                                ui.add_space(8.0);
+                                value_knob(
+                                    ui,
+                                    "mod-slow-rate",
+                                    "SLOW RATE",
+                                    &p.slow_mod_rate,
+                                    0.01,
+                                    2.0,
+                                    0.12,
+                                    "Hz",
+                                    2,
+                                    accent::MAGENTA,
+                                    46.0,
+                                    setter,
+                                );
+                                ui.add_space(8.0);
+                                percent_knob(
+                                    ui,
+                                    "mod-slow-depth",
+                                    "SLOW DEP",
+                                    &p.slow_mod_depth,
+                                    setter,
+                                    0.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                            });
+                            ui.add_space(4.0);
+
+                            ui.horizontal(|ui| {
+                                percent_knob(
+                                    ui,
+                                    "mod-note-phase",
+                                    "NOTE PHASE",
+                                    &p.note_phase_random,
+                                    setter,
+                                    50.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                                ui.add_space(8.0);
+                                percent_knob(
+                                    ui,
+                                    "mod-attack-var",
+                                    "ATTACK VAR",
+                                    &p.attack_variation,
+                                    setter,
+                                    0.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                                ui.add_space(8.0);
+                                percent_knob(
+                                    ui,
+                                    "mod-pitch-drift",
+                                    "PITCH DRIFT",
+                                    &p.pitch_drift,
+                                    setter,
+                                    20.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                                ui.add_space(8.0);
+                                percent_knob(
+                                    ui,
+                                    "mod-velocity-bright",
+                                    "VEL BRIGHT",
+                                    &p.velocity_brightness,
+                                    setter,
+                                    0.0,
+                                    accent::MAGENTA,
+                                    46.0,
+                                );
+                            });
+                        }
+                        Popover::DriveEq => {
+                            let p = &self.params;
+
+                            ui.horizontal(|ui| {
+                                percent_knob(
+                                    ui,
+                                    "drive-sat",
+                                    "SAT",
+                                    &p.sat_amount,
+                                    setter,
+                                    0.0,
                                     accent::AMBER,
+                                    46.0,
                                 );
-                            }
-                            Popover::Arp => {
-                                let p = &self.params;
-
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        small_label(ui, "POWER");
-                                        let current = usize::from(p.arp_on.value());
-                                        let mut next = current;
-                                        Segmented::new(
-                                            "arp-power",
-                                            &["OFF", "ON"],
-                                            &|| current,
-                                            &mut |index| next = index,
-                                        )
-                                        .width(116.0)
-                                        .height(22.0)
-                                        .accent(accent::MAGENTA)
-                                        .show(ui);
-                                        if next != current {
-                                            set_bool(setter, &p.arp_on, next == 1);
-                                        }
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.vertical(|ui| {
-                                        small_label(ui, "LATCH");
-                                        let current = usize::from(p.arp_latch.value());
-                                        let mut next = current;
-                                        Segmented::new(
-                                            "arp-latch",
-                                            &["OFF", "ON"],
-                                            &|| current,
-                                            &mut |index| next = index,
-                                        )
-                                        .width(116.0)
-                                        .height(22.0)
-                                        .accent(accent::MAGENTA)
-                                        .show(ui);
-                                        if next != current {
-                                            set_bool(setter, &p.arp_latch, next == 1);
-                                        }
-                                    });
-                                });
-                                ui.add_space(4.0);
-
-                                small_label(ui, "MODE");
-                                let mode = p.arp_mode.value().clamp(0, 5) as usize;
-                                let mut next_mode = mode;
-                                Segmented::new(
-                                    "arp-mode",
-                                    &["UP", "DOWN", "UPDN", "DNUP", "RND", "ASPL"],
-                                    &|| mode,
-                                    &mut |index| next_mode = index,
-                                )
-                                .width(264.0)
-                                .height(24.0)
-                                .accent(accent::MAGENTA)
-                                .show(ui);
-                                if next_mode != mode {
-                                    set_i32(setter, &p.arp_mode, next_mode as i32);
-                                }
-                                ui.add_space(4.0);
-
-                                small_label(ui, "RATE");
-                                let rate = p.arp_rate.value().clamp(0, 5) as usize;
-                                let mut next_rate = rate;
-                                Segmented::new(
-                                    "arp-rate",
-                                    &["1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"],
-                                    &|| rate,
-                                    &mut |index| next_rate = index,
-                                )
-                                .width(264.0)
-                                .height(24.0)
-                                .accent(accent::MAGENTA)
-                                .show(ui);
-                                if next_rate != rate {
-                                    set_i32(setter, &p.arp_rate, next_rate as i32);
-                                }
-                                ui.add_space(4.0);
-
-                                small_label(ui, "OCTAVES");
-                                let octaves = p.arp_octaves.value().clamp(1, 4);
-                                let selected_octave = (octaves - 1) as usize;
-                                let mut next_octave = selected_octave;
-                                Segmented::new(
-                                    "arp-octaves",
-                                    &["1", "2", "3", "4"],
-                                    &|| selected_octave,
-                                    &mut |index| next_octave = index,
-                                )
-                                .width(176.0)
-                                .height(22.0)
-                                .accent(accent::MAGENTA)
-                                .show(ui);
-                                if next_octave != selected_octave {
-                                    set_i32(setter, &p.arp_octaves, next_octave as i32 + 1);
-                                }
-                                ui.add_space(4.0);
-
-                                let gate = p.arp_gate.value() * 100.0;
-                                NeonSlider::new("arp-gate", &|| gate, &mut |value| {
-                                    set_f32(setter, &p.arp_gate, (value / 100.0).clamp(0.05, 1.0));
-                                })
-                                .range(5.0, 100.0)
-                                .default_value(50.0)
-                                .label("GATE")
-                                .unit("%")
-                                .decimals(0)
-                                .width(264.0)
-                                .accent(accent::MAGENTA)
-                                .show(ui);
-
-                                let swing = p.arp_swing.value() * 100.0;
-                                NeonSlider::new("arp-swing", &|| swing, &mut |value| {
-                                    set_f32(setter, &p.arp_swing, (value / 100.0).clamp(0.0, 0.75));
-                                })
-                                .range(0.0, 75.0)
-                                .default_value(0.0)
-                                .label("SWING")
-                                .unit("%")
-                                .decimals(0)
-                                .width(264.0)
-                                .accent(accent::MAGENTA)
-                                .show(ui);
-
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} · {} · {} OCT",
-                                        ArpMode::from_index(next_mode as i32).label(),
-                                        ArpRate::from_index(next_rate as i32).label(),
-                                        next_octave + 1
-                                    ))
-                                    .font(theme::font_data(6.4))
-                                    .color(palette::MUTED),
+                                ui.add_space(12.0);
+                                percent_knob(
+                                    ui,
+                                    "drive-dist",
+                                    "DIST",
+                                    &p.dist_amount,
+                                    setter,
+                                    0.0,
+                                    accent::AMBER,
+                                    46.0,
                                 );
-                            }
-                            Popover::Reverb => {
-                                let p = &self.params;
-
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        small_label(ui, "POWER");
-                                        let current = usize::from(p.reverb_on.value());
-                                        let mut next = current;
-                                        Segmented::new(
-                                            "reverb-power",
-                                            &["OFF", "ON"],
-                                            &|| current,
-                                            &mut |index| next = index,
-                                        )
-                                        .width(112.0)
-                                        .height(22.0)
-                                        .accent(accent::CYAN)
-                                        .show(ui);
-                                        if next != current {
-                                            set_bool(setter, &p.reverb_on, next == 1);
-                                        }
-                                    });
-                                    ui.add_space(4.0);
-                                    ui.vertical(|ui| {
-                                        small_label(ui, "MODE");
-                                        let mode = p.reverb_mode.value().clamp(0, 2) as usize;
-                                        let mut next_mode = mode;
-                                        Segmented::new(
-                                            "reverb-mode",
-                                            &["PLATE", "HALL", "GATED"],
-                                            &|| mode,
-                                            &mut |index| next_mode = index,
-                                        )
-                                        .width(228.0)
-                                        .height(22.0)
-                                        .accent(accent::CYAN)
-                                        .show(ui);
-                                        if next_mode != mode {
-                                            set_i32(setter, &p.reverb_mode, next_mode as i32);
-                                        }
-                                    });
-                                });
-                                ui.add_space(4.0);
-
-                                ui.horizontal(|ui| {
-                                    reverb_knob_pct(
-                                        ui,
-                                        "reverb-mix",
-                                        "MIX",
-                                        &p.reverb_mix,
-                                        setter,
-                                        25.0,
-                                    );
-                                    reverb_knob_pct(
-                                        ui,
-                                        "reverb-size",
-                                        "SIZE",
-                                        &p.reverb_size,
-                                        setter,
-                                        55.0,
-                                    );
-                                    reverb_knob(
-                                        ui,
-                                        "reverb-decay",
-                                        "DECAY",
-                                        &p.reverb_decay,
-                                        0.2,
-                                        20.0,
-                                        2.5,
-                                        "s",
-                                        1,
-                                        setter,
-                                    );
-                                    reverb_knob_pct(
-                                        ui,
-                                        "reverb-damp",
-                                        "DAMP",
-                                        &p.reverb_damp,
-                                        setter,
-                                        45.0,
-                                    );
-                                });
-                                ui.add_space(4.0);
-
-                                ui.horizontal(|ui| {
-                                    reverb_knob(
-                                        ui,
-                                        "reverb-predelay",
-                                        "PRE-DLY",
-                                        &p.reverb_predelay,
-                                        0.0,
-                                        200.0,
-                                        20.0,
-                                        "ms",
-                                        0,
-                                        setter,
-                                    );
-                                    reverb_knob_pct(
-                                        ui,
-                                        "reverb-width",
-                                        "WIDTH",
-                                        &p.reverb_width,
-                                        setter,
-                                        90.0,
-                                    );
-                                    reverb_knob_pct(
-                                        ui,
-                                        "reverb-mod",
-                                        "MOD",
-                                        &p.reverb_mod,
-                                        setter,
-                                        35.0,
-                                    );
-                                });
-                            }
-                            Popover::Unison => {
-                                let p = &self.params;
-                                small_label(ui, "VOICES");
-                                let voices = p.unison_voices.value().clamp(1, 5);
-                                let selected = (voices - 1) as usize;
-                                let mut next_voice = selected;
-                                Segmented::new(
-                                    "unison-voices",
-                                    &["1", "2", "3", "4", "5"],
-                                    &|| selected,
-                                    &mut |index| next_voice = index,
-                                )
-                                .width(260.0)
-                                .height(24.0)
-                                .accent(accent::MAGENTA)
-                                .show(ui);
-                                if next_voice != selected {
-                                    set_i32(setter, &p.unison_voices, next_voice as i32 + 1);
-                                }
-                                ui.add_space(4.0);
-
-                                ui.horizontal(|ui| {
-                                    value_knob(
-                                        ui,
-                                        "unison-detune",
-                                        "DETUNE",
-                                        &p.unison_detune,
-                                        0.0,
-                                        50.0,
-                                        12.0,
-                                        "ct",
-                                        0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                        setter,
-                                    );
-                                    ui.add_space(10.0);
-                                    percent_knob(
-                                        ui,
-                                        "unison-spread",
-                                        "SPREAD",
-                                        &p.unison_spread,
-                                        setter,
-                                        60.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                    ui.add_space(10.0);
-                                    percent_knob(
-                                        ui,
-                                        "unison-phase",
-                                        "PHASE",
-                                        &p.unison_phase,
-                                        setter,
-                                        50.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                });
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{} VOICES · {:.0} ct · {:.0}% SPREAD",
-                                        next_voice + 1,
-                                        p.unison_detune.value(),
-                                        p.unison_spread.value() * 100.0
-                                    ))
-                                    .font(theme::font_data(6.4))
-                                    .color(palette::MUTED),
+                                ui.add_space(12.0);
+                                value_knob(
+                                    ui,
+                                    "drive-eq-low",
+                                    "EQ LOW",
+                                    &p.eq_low_db,
+                                    -12.0,
+                                    12.0,
+                                    0.0,
+                                    "dB",
+                                    1,
+                                    accent::AMBER,
+                                    46.0,
+                                    setter,
                                 );
-                            }
-                            Popover::Mod => {
-                                let p = &self.params;
+                                ui.add_space(12.0);
+                                value_knob(
+                                    ui,
+                                    "drive-eq-mid",
+                                    "EQ MID",
+                                    &p.eq_mid_db,
+                                    -12.0,
+                                    12.0,
+                                    0.0,
+                                    "dB",
+                                    1,
+                                    accent::AMBER,
+                                    46.0,
+                                    setter,
+                                );
+                            });
+                            ui.add_space(4.0);
 
-                                small_label(ui, "LFO SHAPE");
-                                let shape = p.lfo_shape.value().clamp(0, 2) as usize;
-                                let mut next_shape = shape;
-                                Segmented::new(
-                                    "mod-shape",
-                                    &["SINE", "TRIANGLE", "RANDOM"],
-                                    &|| shape,
-                                    &mut |index| next_shape = index,
-                                )
-                                .width(260.0)
-                                .height(24.0)
-                                .accent(accent::MAGENTA)
-                                .show(ui);
-                                if next_shape != shape {
-                                    set_i32(setter, &p.lfo_shape, next_shape as i32);
-                                }
-                                ui.add_space(4.0);
-
-                                ui.horizontal(|ui| {
-                                    value_knob(
-                                        ui,
-                                        "mod-pitch-rate",
-                                        "PITCH RATE",
-                                        &p.lfo_pitch_rate,
-                                        0.01,
-                                        20.0,
-                                        5.2,
-                                        "Hz",
-                                        2,
-                                        accent::MAGENTA,
-                                        46.0,
-                                        setter,
-                                    );
-                                    ui.add_space(8.0);
-                                    percent_knob(
-                                        ui,
-                                        "mod-pitch-depth",
-                                        "PITCH DEP",
-                                        &p.lfo_pitch_depth,
-                                        setter,
-                                        0.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                    ui.add_space(8.0);
-                                    value_knob(
-                                        ui,
-                                        "mod-filter-rate",
-                                        "FILTER RATE",
-                                        &p.lfo_filter_rate,
-                                        0.01,
-                                        20.0,
-                                        0.6,
-                                        "Hz",
-                                        2,
-                                        accent::MAGENTA,
-                                        46.0,
-                                        setter,
-                                    );
-                                    ui.add_space(8.0);
-                                    percent_knob(
-                                        ui,
-                                        "mod-filter-depth",
-                                        "FILTER DEP",
-                                        &p.lfo_filter_depth,
-                                        setter,
-                                        0.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                });
-                                ui.add_space(4.0);
-
-                                ui.horizontal(|ui| {
-                                    percent_knob(
-                                        ui,
-                                        "mod-random-pitch",
-                                        "RND PITCH",
-                                        &p.random_pitch,
-                                        setter,
-                                        0.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                    ui.add_space(8.0);
-                                    percent_knob(
-                                        ui,
-                                        "mod-random-filter",
-                                        "RND FILTER",
-                                        &p.random_filter,
-                                        setter,
-                                        0.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                    ui.add_space(8.0);
-                                    value_knob(
-                                        ui,
-                                        "mod-slow-rate",
-                                        "SLOW RATE",
-                                        &p.slow_mod_rate,
-                                        0.01,
-                                        2.0,
-                                        0.12,
-                                        "Hz",
-                                        2,
-                                        accent::MAGENTA,
-                                        46.0,
-                                        setter,
-                                    );
-                                    ui.add_space(8.0);
-                                    percent_knob(
-                                        ui,
-                                        "mod-slow-depth",
-                                        "SLOW DEP",
-                                        &p.slow_mod_depth,
-                                        setter,
-                                        0.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                });
-                                ui.add_space(4.0);
-
-                                ui.horizontal(|ui| {
-                                    percent_knob(
-                                        ui,
-                                        "mod-note-phase",
-                                        "NOTE PHASE",
-                                        &p.note_phase_random,
-                                        setter,
-                                        50.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                    ui.add_space(8.0);
-                                    percent_knob(
-                                        ui,
-                                        "mod-attack-var",
-                                        "ATTACK VAR",
-                                        &p.attack_variation,
-                                        setter,
-                                        0.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                    ui.add_space(8.0);
-                                    percent_knob(
-                                        ui,
-                                        "mod-pitch-drift",
-                                        "PITCH DRIFT",
-                                        &p.pitch_drift,
-                                        setter,
-                                        20.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                    ui.add_space(8.0);
-                                    percent_knob(
-                                        ui,
-                                        "mod-velocity-bright",
-                                        "VEL BRIGHT",
-                                        &p.velocity_brightness,
-                                        setter,
-                                        0.0,
-                                        accent::MAGENTA,
-                                        46.0,
-                                    );
-                                });
-                            }
-                            Popover::DriveEq => {
-                                let p = &self.params;
-
-                                ui.horizontal(|ui| {
-                                    percent_knob(
-                                        ui,
-                                        "drive-sat",
-                                        "SAT",
-                                        &p.sat_amount,
-                                        setter,
-                                        0.0,
-                                        accent::AMBER,
-                                        46.0,
-                                    );
-                                    ui.add_space(12.0);
-                                    percent_knob(
-                                        ui,
-                                        "drive-dist",
-                                        "DIST",
-                                        &p.dist_amount,
-                                        setter,
-                                        0.0,
-                                        accent::AMBER,
-                                        46.0,
-                                    );
-                                    ui.add_space(12.0);
-                                    value_knob(
-                                        ui,
-                                        "drive-eq-low",
-                                        "EQ LOW",
-                                        &p.eq_low_db,
-                                        -12.0,
-                                        12.0,
-                                        0.0,
-                                        "dB",
-                                        1,
-                                        accent::AMBER,
-                                        46.0,
-                                        setter,
-                                    );
-                                    ui.add_space(12.0);
-                                    value_knob(
-                                        ui,
-                                        "drive-eq-mid",
-                                        "EQ MID",
-                                        &p.eq_mid_db,
-                                        -12.0,
-                                        12.0,
-                                        0.0,
-                                        "dB",
-                                        1,
-                                        accent::AMBER,
-                                        46.0,
-                                        setter,
-                                    );
-                                });
-                                ui.add_space(4.0);
-
-                                ui.horizontal(|ui| {
-                                    value_knob(
-                                        ui,
-                                        "drive-eq-high",
-                                        "EQ HIGH",
-                                        &p.eq_high_db,
-                                        -12.0,
-                                        12.0,
-                                        0.0,
-                                        "dB",
-                                        1,
-                                        accent::AMBER,
-                                        46.0,
-                                        setter,
-                                    );
-                                    ui.add_space(12.0);
-                                    percent_knob_scaled(
-                                        ui,
-                                        "drive-width",
-                                        "WIDTH",
-                                        &p.stereo_width,
-                                        setter,
-                                        100.0,
-                                        200.0,
-                                        accent::AMBER,
-                                        46.0,
-                                    );
-                                });
-                            }
+                            ui.horizontal(|ui| {
+                                value_knob(
+                                    ui,
+                                    "drive-eq-high",
+                                    "EQ HIGH",
+                                    &p.eq_high_db,
+                                    -12.0,
+                                    12.0,
+                                    0.0,
+                                    "dB",
+                                    1,
+                                    accent::AMBER,
+                                    46.0,
+                                    setter,
+                                );
+                                ui.add_space(12.0);
+                                percent_knob_scaled(
+                                    ui,
+                                    "drive-width",
+                                    "WIDTH",
+                                    &p.stereo_width,
+                                    setter,
+                                    100.0,
+                                    200.0,
+                                    accent::AMBER,
+                                    46.0,
+                                );
+                            });
                         }
-                        ui.add_space(4.0);
-                        if chip_button(
-                            ui,
-                            Rect::from_min_size(ui.cursor().min, vec2(54.0, 18.0)),
-                            "CLOSE",
-                            false,
-                            true,
-                            accent::CYAN,
-                            6.0,
-                            "popover-close",
-                        )
-                        .clicked()
-                        {
-                            close = true;
-                        }
-                    });
-            });
+                    }
+                    ui.add_space(4.0);
+                    if chip_button(
+                        ui,
+                        Rect::from_min_size(ui.cursor().min, vec2(54.0, 18.0)),
+                        "CLOSE",
+                        false,
+                        true,
+                        accent::CYAN,
+                        6.0,
+                        "popover-close",
+                    )
+                    .clicked()
+                    {
+                        close = true;
+                    }
+                });
+        });
         if close {
             self.popover = None;
         }
@@ -4122,6 +4087,7 @@ fn popup_slider_pct(
 mod tests {
     use super::*;
     use egui::ColorImage;
+    use egui::Vec2;
     use nice_plug::context::gui::GuiContextInner;
     use nice_plug::params::internals::ParamPtr;
     use nice_plug::plugin::PluginState;
@@ -4191,6 +4157,57 @@ mod tests {
         input.time = Some(0.0);
         input.focused = true;
         input
+    }
+
+    fn input_with_ppp(size: Vec2, ppp: f32) -> egui::RawInput {
+        let mut input = base_input(size);
+        if let Some(viewport) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+            viewport.native_pixels_per_point = Some(ppp);
+        }
+        input
+    }
+
+    #[test]
+    fn zoom_factor_stays_fixed_across_viewport_resizes() {
+        let (mut app, _shared, gui) = app();
+        let setter = gui.param_setter();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+
+        // The old implementation reacted to the physical size and changed egui's
+        // zoom factor, which baseview translated into host resizeView calls.
+        // Keep the zoom fixed at 1.0 across the reported resize chain.
+        for size in [
+            vec2(1920.0, 1003.0),
+            vec2(1920.0, 1200.0),
+            vec2(1012.0, 700.0),
+            vec2(1619.0, 853.0),
+            vec2(2201.0, 1150.0),
+            vec2(1100.0, 700.0),
+            vec2(900.0, 600.0),
+            vec2(700.0, 500.0),
+        ] {
+            for _ in 0..2 {
+                let output = render_frame(&ctx, &mut app, &setter, input_with_ppp(size, 1.25));
+                assert_eq!(ctx.zoom_factor(), 1.0, "zoom changed at {size:?}");
+                assert_no_overflow(&output, size);
+                assert_tessellates(&ctx, &output);
+            }
+        }
+    }
+
+    #[test]
+    fn editor_renders_at_125_scale_without_overflow() {
+        for size in [vec2(1100.0, 700.0), vec2(900.0, 600.0), vec2(700.0, 500.0)] {
+            let (mut app, _shared, gui) = app();
+            let setter = gui.param_setter();
+            let ctx = egui::Context::default();
+            theme::apply_theme(&ctx);
+            let output = render_frame(&ctx, &mut app, &setter, input_with_ppp(size, 1.25));
+            assert_eq!(ctx.zoom_factor(), 1.0);
+            assert_no_overflow(&output, size);
+            assert_tessellates(&ctx, &output);
+        }
     }
 
     #[test]
@@ -4660,6 +4677,92 @@ mod tests {
     }
 
     #[test]
+    fn scaled_canvas_hit_testing_matches_the_transformed_keyboard() {
+        let (mut app, shared, gui) = app();
+        let setter = gui.param_setter();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let size = vec2(1920.0, 1003.0);
+        let transform = canvas_transform(Rect::from_min_size(Pos2::ZERO, size));
+        assert!((transform.scaling - 1.432_857).abs() < 0.01);
+
+        // First white key of the keyboard in design coordinates.
+        let design_pos = pos2(148.0 + (944.0 / 14.0) * 0.5, 680.0);
+        let screen_pos = transform.mul_pos(design_pos);
+
+        let mut hover = base_input(size);
+        hover.events.push(egui::Event::PointerMoved(screen_pos));
+        let output = render_frame(&ctx, &mut app, &setter, hover);
+        assert_no_overflow(&output, size);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        let applied = ctx
+            .layer_transform_to_global(canvas_layer_id())
+            .expect("canvas layer transform is installed");
+        assert!((applied.scaling - transform.scaling).abs() < 1.0e-4);
+        assert!((applied.translation - transform.translation).length() < 1.0e-3);
+
+        let mut press = base_input(size);
+        press.events.push(egui::Event::PointerButton {
+            pos: screen_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let output = render_frame(&ctx, &mut app, &setter, press);
+        assert_no_overflow(&output, size);
+
+        let output = render_frame(&ctx, &mut app, &setter, base_input(size));
+        assert_no_overflow(&output, size);
+
+        let mut engine = crate::dsp::engine::Engine::new(shared.clone());
+        engine.prepare(48_000.0, 512);
+        engine.set_params(crate::NoctyraParams::default().snapshot());
+        engine.drain_ui_commands();
+        assert_eq!(engine.active_voice_count(), 1);
+        assert_eq!(engine.voice_note(0), Some(48));
+
+        let mut release = base_input(size);
+        release.events.push(egui::Event::PointerButton {
+            pos: screen_pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let output = render_frame(&ctx, &mut app, &setter, release);
+        assert_no_overflow(&output, size);
+        engine.drain_ui_commands();
+        for _ in 0..64 {
+            let mut left = [0.0_f32; 1024];
+            let mut right = [0.0_f32; 1024];
+            engine.render(&mut left, &mut right, 1024);
+        }
+        assert_eq!(engine.active_voice_count(), 0);
+    }
+
+    #[test]
+    fn popovers_render_scaled_at_large_and_small_viewports() {
+        for size in [vec2(1920.0, 1003.0), vec2(700.0, 500.0)] {
+            for panel in [
+                Popover::Arp,
+                Popover::Reverb,
+                Popover::Unison,
+                Popover::Mod,
+                Popover::DriveEq,
+            ] {
+                let (mut app, _shared, gui) = app();
+                let setter = gui.param_setter();
+                app.popover = Some(panel);
+                let ctx = egui::Context::default();
+                theme::apply_theme(&ctx);
+                let output = render_frame(&ctx, &mut app, &setter, base_input(size));
+                assert_no_overflow(&output, size);
+                assert_tessellates(&ctx, &output);
+                assert_eq!(ctx.zoom_factor(), 1.0);
+            }
+        }
+    }
+
+    #[test]
     fn all_displayed_parameters_are_wired_to_stable_ids() {
         let params = NoctyraParams::default();
         let ids: Vec<String> = params
@@ -4751,6 +4854,11 @@ mod tests {
                     continue;
                 }
             }
+            if let Shape::Text(text) = &clipped.shape {
+                if text.galley.num_vertices == 0 || text.galley.num_indices == 0 {
+                    continue;
+                }
+            }
             let bounds = clipped.shape.visual_bounding_rect();
             assert!(
                 bounds.is_finite(),
@@ -4785,10 +4893,14 @@ mod tests {
     #[test]
     #[ignore = "writes design/editor-real.png; run with --ignored"]
     fn render_design_snapshot() {
+        write_snapshot(vec2(DESIGN_W, DESIGN_H), "editor-real.png");
+        write_snapshot(vec2(1920.0, 1003.0), "editor-real-1920x1003.png");
+    }
+
+    fn write_snapshot(size: Vec2, filename: &str) {
         use std::collections::HashMap;
         use std::io::BufWriter;
 
-        let size = vec2(DESIGN_W, DESIGN_H);
         let params = Arc::new(NoctyraParams::default());
         let shared = SharedState::new();
         // Seed the performance display so the voice LEDs / aftertouch bars read
@@ -4838,22 +4950,20 @@ mod tests {
             last_primitives = ctx.tessellate(output.shapes, 1.0);
         }
 
-        let mut pixels = vec![0u8; (DESIGN_W as usize) * (DESIGN_H as usize) * 4];
+        let width = size.x.round() as usize;
+        let height = size.y.round() as usize;
+        let mut pixels = vec![0u8; width * height * 4];
         // Opaque background.
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(&[0x0B, 0x07, 0x14, 0xFF]);
         }
-        rasterize(
-            &mut pixels,
-            DESIGN_W as usize,
-            DESIGN_H as usize,
-            &last_primitives,
-            &textures,
-        );
+        rasterize(&mut pixels, width, height, &last_primitives, &textures);
 
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("design/editor-real.png");
-        let file = std::fs::File::create(&path).expect("create design/editor-real.png");
-        let mut encoder = png::Encoder::new(BufWriter::new(file), DESIGN_W as u32, DESIGN_H as u32);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("design")
+            .join(filename);
+        let file = std::fs::File::create(&path).expect("create snapshot");
+        let mut encoder = png::Encoder::new(BufWriter::new(file), width as u32, height as u32);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().expect("png header");
