@@ -3,7 +3,7 @@
 //! The wrapper implements [`nice_plug::prelude::Plugin`] and
 //! [`nice_plug::prelude::Vst3Plugin`], maps `NoteEvent` into the fixed
 //! [`SynthEvent`] array and calls [`Engine::process_block`]. State is the
-//! frozen 133-parameter set, so VST3 save/load uses the host parameter state
+//! frozen 144-parameter set, so VST3 save/load uses the host parameter state
 //! directly. The editor hook is wired to the inert 1280×800 shell until WP11
 //! provides the real pages.
 

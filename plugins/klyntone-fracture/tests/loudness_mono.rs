@@ -12,9 +12,9 @@
 //! `FRACTURE_RENDER_DIR` overrides the render directory. Integrated loudness
 //! and true peak come from `ffmpeg ebur128=peak=true`; stereo correlation and
 //! the mono fold are computed from the 16-bit PCM samples. The factory bank is
-//! gain-staged to the −18 LUFS target (Event Horizon floors at −20 LUFS for the
-//! `df_sub_level` headroom rule), so the test gates the 3 LU spread target from
-//! the test plan instead of only reporting it.
+//! gain-staged to the −18 LUFS target (Gravity Well and Signal Void floor at
+//! −20 LUFS for the sub/void headroom rule), so the test gates the 3 LU spread
+//! target from the test plan instead of only reporting it.
 
 use std::fs;
 use std::path::{Path, PathBuf};

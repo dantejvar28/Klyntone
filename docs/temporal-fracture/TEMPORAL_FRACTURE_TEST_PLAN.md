@@ -1,28 +1,46 @@
-# Fracture — Plan de pruebas
+# Fracture — Plan de pruebas: Cinematic Temporal Distortion
 
 | Campo | Valor |
 | --- | --- |
 | Documento | Plan de pruebas de Fracture |
-| Versión | 1.0 |
-| Fecha | 2026-12-04 |
-| Estado | Propuesto para WP0–WP12 |
-| Alcance | `plugins/klyntone-synth-core`, `plugins/klyntone-fracture`, host/probe, presets, UI |
-| Fuente primaria | `docs/temporal-fracture/TEMPORAL_FRACTURE_ARCHITECTURE.md` §2.8, §7, §8, §9, §13, §14 y Apéndice B |
+| Versión | 2.0 |
+| Fecha | 2026-12-06 |
+| Estado | Implementado en el árbol hasta R9; suite release y renders aislados ejecutados; R10 perceptual y empaquetado pendientes |
+| Alcance | `plugins/klyntone-synth-core`, `plugins/klyntone-fracture`, scheduler y capas A–E, host/probe, presets, UI |
+| Fuente primaria | `docs/temporal-fracture/TEMPORAL_FRACTURE_SONIC_IDENTITY.md`, `TEMPORAL_FRACTURE_SOUND_DESIGN_REFERENCE.md`, `TEMPORAL_FRACTURE_ARCHITECTURE.md` §2.8, §7, §8, §9, §13, §14 y Apéndice B |
+| Contrato | Exactamente **144 IDs** = 133 existentes + 11 `id_*`; schema de presets v2 |
 | Referencias de infraestructura | `plugins/klyntone-noctyra/tests/preset_render.rs`, `plugins/klyntone-noctyra/tests/render_presets.rs`, `crates/klyntone-plugin/tests/`, `crates/klyntone-plugin/src/bin/klyntone-vst3-probe.rs` |
 
 Este documento define **qué se prueba, con qué estímulo, con qué umbral y en qué
 gate**. No contiene implementación de tests ni modifica código existente. Los
 umbrales marcados **[ARQ]** provienen de la arquitectura; los marcados
-**[PROP]** son propuestas a calibrar en WP10/WP12 y deben registrarse en el
-README del plugin cuando se fijen.
+**[PROP]** son propuestas a calibrar en WP10/WP12/WP13 y deben registrarse en el
+README del plugin cuando se fijen. Los umbrales marcados **[ID]** provienen de
+la identidad y del sound design reference.
 
-## Estado de ejecución de v0.2.1
+## Estado de ejecución
 
-La evidencia completa está en
-`docs/temporal-fracture/TEMPORAL_FRACTURE_STATUS.md`. Tests de release
-ejecutados que cubren este plan:
+La identidad Cinematic Temporal Distortion está **implementada en el árbol de
+trabajo**. La suite release y los renders aislados R1–R6 ya se ejecutaron; los
+gates perceptuales y el empaquetado siguen abiertos. La evidencia de v0.2.1
+sigue en `docs/temporal-fracture/TEMPORAL_FRACTURE_STATUS.md` y se usa como
+baseline de comparación.
 
-| Test | Casos | Resultado |
+Evidencia ejecutada en esta pasada:
+
+- suite release: **229 tests pasan, 0 fallan, 8 QA ignorados**;
+- `identity_contract`: 7/7; `preset_schema`: 13/13; `preset_render`: 3/3;
+  `ui_parameter_coverage`: 3/3; `preset_cycles`: 1/1;
+- renders aislados R1–R6: 6 WAV de 6 s, waveform y espectrogramas revisados;
+- loudness de los 10 presets: **0,6 LU** de spread, −19,6..−19,0 LUFS;
+- CPU de identidad: **63,6 %** de un núcleo (16 voces, 2×, 8 modos), vs. 58,3 %
+  en bypass;
+- `cargo fmt --check` y `clippy --all-targets -D warnings`: limpios.
+
+La validación A/B real, la fatiga, la escucha en monitores/auriculares y el
+host/DAW siguen pendientes y no se reclaman como aprobados.
+
+| Baseline v0.2.1 | Casos | Resultado |
 | --- | --- | --- |
 | `parameter_contract` | 20 | 133 IDs, grupos, tipos, rangos, defaults y golden |
 | `voice_allocation`, `engine_smoke`, `block_split`, `latency`, `event_mapping` | 37 | Voces/MPE, bloques 1..2048, latencia 0/50, eventos y telemetría |
@@ -35,10 +53,10 @@ ejecutados que cubren este plan:
 | `render_presets` | 10 WAV | Renders QA 48 kHz/16-bit |
 | `ui_*` | 26 | Cobertura 133, layout, interacción, tema y snapshots |
 
-Gates: G0 cumplido; G1 validado localmente; G2 cubierto salvo fuzz/property;
-G3 parcial (soak/bundle/probe/validación/packaging OK; matriz manual de
-host/DAW/MPE/escucha, memoria RSS y AppImage final pendientes). Desviación
-cerrada: spread LUFS 2.0 LU, dentro del objetivo [PROP] de 3 LU.
+Gates v0.2.1: G0 cumplido; G1 validado localmente; G2 cubierto salvo
+fuzz/property; G3 parcial. La identidad v2 agrega los gates **G-ID-1..6** de
+§6.5 y **G-I1..G-I4** de §9.3; ninguno se considera cumplido hasta ejecutar la
+suite nueva.
 
 ---
 
@@ -68,14 +86,18 @@ El nombre Rust del test debe describir la propiedad, no el número: por ejemplo
 Todo test de audio debe fijar:
 
 - `rng_seed` explícito;
+- `voice_seed`/`stream_seed` explícitos para el scheduler C1–C4;
 - `TransportSnapshot` explícito (tempo, posición, playing);
 - `sample_rate`, `max_block_frames` y `oversample`;
 - secuencia de eventos con `timing` en samples;
+- etapa inicial (`stage_hint`), `id_*` y `layers` A–E explícitos;
 - `FractureParams` construido desde defaults + overrides, nunca desde estado
   global.
 
 La comparación bit-exacta solo es válida en la misma máquina y build. Entre
-máquinas se usan tolerancias (cents, dB, %, samples) descritas abajo.
+máquinas se usan tolerancias (cents, dB, %, samples) descritas abajo. El
+scheduler debe producir los mismos onsets con bloques de 1, 32, 512 y 2048
+frames; si cambia con el block size, el test falla.
 
 ### 0.3 Niveles de bloqueo
 
@@ -95,7 +117,9 @@ máquinas se usan tolerancias (cents, dB, %, samples) descritas abajo.
 | **Unit** | Primitivas DSP aisladas: pitch, PolyBLEP, SVF, ADSR, RNG, noise, one-pole, decimador. | `klyntone-synth-core/src/*` con `#[cfg(test)]`; `tests/dsp_primitives.rs`. | Cada push. | `cargo test --release` | B0 |
 | **Integration** | Motores conectados: voice, manager, modulation, collapse, chain, params snapshot, eventos. | `plugins/klyntone-fracture/tests/*.rs`. | Cada push. | `cargo test --release` | B0 |
 | **Offline render** | Audio real durante 2–15 s: NaN, clipping, silencio, DC, clicks, presets, WAV de escucha. | `tests/preset_render.rs`, `tests/render_presets.rs`, `tests/audio_quality.rs`. | PR (corto) y nightly/manual (WAV). | Render del `Engine` + WAV 16-bit. | B0/B1 |
-| **Host/plugin** | Bundle VST3: metadata, 133 params, estado, latencia, render a través del host, scanner. | `crates/klyntone-plugin` + probe + `tests/host_smoke.rs`. | Nightly y release. | `klyntone-vst3-probe`, `vst3-host`, `PluginScanner`. | B1/B2 |
+| **Identity** | Scheduler irregular, capas A–E, tearing, succión, desintegración, void, collapse, waveform/espectrograma. | `tests/identity_*.rs`, `tests/visual_analysis.rs`. | PR (smoke) y nightly (completo). | Render del `Engine` + análisis FFT/onset/descriptor. | B0/B1 |
+| **Perceptual A/B** | Identidad, tiempo, capas, no-genérico, preferencia, fatiga. | Protocolo manual §5.4 + `tests/perceptual_ab.rs` (asistido). | Release y hitos de identidad. | Escucha ciega + rúbrica. | B2/B3 |
+| **Host/plugin** | Bundle VST3: metadata, 144 params, estado, latencia, render a través del host, scanner. | `crates/klyntone-plugin` + probe + `tests/host_smoke.rs`. | Nightly y release. | `klyntone-vst3-probe`, `vst3-host`, `PluginScanner`. | B1/B2 |
 | **UI headless** | Canvas 1280×800, 8 páginas, accesibilidad, navegación, snapshots. | `tests/ui_snapshot.rs`, `theme::contrast_ratio`. | PR (smoke) y nightly (snapshot). | `egui` headless + Xvfb/software renderer. | B0/B1 |
 | **Performance** | CPU por voz, 16 voces, oversampling, memoria, latencia. | `tests/performance.rs` (`#[ignore]`). | Nightly en máquina de referencia. | `Instant` por bloque, 3 pasadas, mediana. | B1/B2 |
 | **Long-run** | 10 min de estabilidad, 100 ciclos de preset, memoria acotada. | `tests/long_run.rs` (`#[ignore]`). | Nightly programado / release. | Render continuo + RSS/allocation counter. | B2 |
@@ -169,14 +193,26 @@ plugins/klyntone-fracture/
 │   ├── realtime_safety.rs
 │   ├── state_roundtrip.rs
 │   ├── preset_render.rs
-│   ├── render_presets.rs    # #[ignore] WAV de escucha
-│   ├── performance.rs       # #[ignore]
-│   ├── long_run.rs          # #[ignore]
-│   ├── ui_snapshot.rs       # #[ignore]
+│   ├── identity_scheduler.rs    # IOI, gaps, silencio, phase reset/lock
+│   ├── identity_layers.rs       # A–E, ducking, suma, máscara
+│   ├── spectral_tearing.rs      # inarmonicidad, pitch, anti-bitcrush
+│   ├── suction_sub.rs           # sub drop, width, mono
+│   ├── disintegration.rs        # freeze/grano/flux/entropía
+│   ├── void_silence.rs          # ratio, hold, ducking, bloom
+│   ├── collapse_identity.rs     # freeze, centro, recuperación
+│   ├── visual_analysis.rs       # waveform/spectrograma
+│   ├── perceptual_ab.rs         # asistencia al protocolo ciego
+│   ├── loudness_mono.rs
+│   ├── render_presets.rs        # #[ignore] WAV de escucha
+│   ├── render_identity.rs       # #[ignore] renders R1–R6
+│   ├── performance.rs           # #[ignore]
+│   ├── long_run.rs              # #[ignore]
+│   ├── ui_snapshot.rs           # #[ignore]
 │   └── fuzz_properties.rs
 ├── tests/data/
-│   ├── params_v1.txt        # golden: 133 IDs, tipo, rango, default
-│   ├── presets_golden.json  # golden: 10 presets resueltos
+│   ├── params_v2.txt            # golden: 144 IDs, tipo, rango, default
+│   ├── presets_golden_v2.json   # golden: 10 presets resueltos
+│   ├── identity_golden.json     # golden: onsets/IOI por seed
 │   └── metrics_baseline.json
 ├── presets/
 │   ├── presets.json
@@ -219,9 +255,21 @@ cargo test --release --test sample_rate_matrix -- --nocapture
 cargo test --release --test realtime_safety -- --test-threads=1
 cargo test --release --test musical_midi
 
+# Identidad Cinematic Temporal Distortion
+cargo test --release --test identity_scheduler -- --nocapture
+cargo test --release --test identity_layers -- --nocapture
+cargo test --release --test spectral_tearing -- --nocapture
+cargo test --release --test suction_sub -- --nocapture
+cargo test --release --test disintegration -- --nocapture
+cargo test --release --test void_silence -- --nocapture
+cargo test --release --test collapse_identity -- --nocapture
+
 # Tests lentos, explícitamente ignorados por defecto
 cargo test --release --test preset_render
 cargo test --release --test render_presets -- --ignored --nocapture
+cargo test --release --test render_identity -- --ignored --nocapture
+cargo test --release --test visual_analysis -- --ignored --nocapture
+cargo test --release --test perceptual_ab -- --ignored --nocapture
 cargo test --release --test performance -- --ignored --nocapture --test-threads=1
 cargo test --release --test long_run -- --ignored --nocapture --test-threads=1
 cargo test --release --test ui_snapshot -- --ignored --nocapture
@@ -450,6 +498,153 @@ implementada.
 
 ---
 
+### 3.14 Scheduler y stutter irregular
+
+El scheduler es un plano de control, no un buffer slicer. Los tests verifican
+distribución, gaps, silencio, fase y determinismo. Estímulo base: `Temporal
+Shatter` (R5) salvo indicación; 48 kHz, 2×, seed fija.
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| I-SCH-01 | `ioi_cv_in_fracture` | `id_fracture=0.62`, `id_shatter=0.72`, `id_density=0.58`, `id_instability=0.46`, 16 s. | IOI CV 0.25–0.70; fuera de rango es fallo **[ID]**. |
+| I-SCH-02 | `ioi_log_normal_not_grid` | Mismo estímulo, 32 s, 10 seeds. | Histograma compatible con log-normal; sin pico estrecho en 125/250 ms; lag-1 autocorrelación −0.2..0.3 **[ID]**. |
+| I-SCH-03 | `refractory_min_ioi` | Densidad máxima, 32 s. | IOI mínimo ≥ 6 ms y ≤ 12 ms; sin solapamiento no intencional **[ID]**. |
+| I-SCH-04 | `density_mapping` | `id_density=0/0.25/0.5/0.75/1`, base 12/s. | Factor 0.50/0.71/1.00/1.41/2.00; λ efectiva 0.5–32 ev/s; error ≤ 5 % **[ID]**. |
+| I-SCH-05 | `no_machine_gun` | 60 s a `id_density=0.9`, `id_instability=0.3`. | Ninguna racha de ≥ 4 eventos con misma duración, pitch y pan; entropía de evento > 2 bits; falla si hay metralleta **[ID]**. |
+| I-SCH-06 | `gap_shape_and_ramps` | `id_void=0.4`, 16 s. | Gaps 5–80 ms; ataque 0.3–2 ms; release 0.5–3 ms; sin envolvente rectangular **[ID]**. |
+| I-SCH-07 | `gap_probability_monotonic` | `id_void` 0→1 e `id_instability` 0→1. | `p_gap` crece con ambos; fórmula 0.05+0.55·void+0.20·instability ±10 % **[ID]**. |
+| I-SCH-08 | `silence_between_events` | `id_void=0.7`, 12 s. | Silencios 40–600 ms, distintos de gaps; todas las capas duckeadas; sin gate periódico **[ID]**. |
+| I-SCH-09 | `phase_reset_and_lock` | `id_instability=0.5/1.0`, 16 s. | Reset con crossfade 0.5–4 ms; lock 0.2–2 s; sin click > 0.05; la fase vuelve al reloj maestro **[ID]**. |
+| I-SCH-10 | `acceleration_deceleration` | `id_collapse=0.8`, `id_evolution=0.5`, 20 s. | Curva exponencial y asíntota con transición smoothstep; sin salto de densidad tipo “cambio de preset” **[ID]**. |
+| I-SCH-11 | `scheduler_seed_determinism` | 16 seeds, misma semilla repetida. | Misma seed → onsets bit-exact; seeds distintas → correlación de IOI < 0.5 **[ARQ §9.4]**. |
+| I-SCH-12 | `scheduler_block_independence` | Bloques 1/32/512/2048, misma semilla. | Mismos onsets ±1 sample; sin dependencia de block size **[ARQ §9.2]**. |
+| I-SCH-13 | `scheduler_no_wall_clock` | Reloj congelado, revisión estática. | Sin `Instant::now`, `SystemTime`, `rand` ni orden de UI **[ARQ §9.1]**. |
+| I-SCH-14 | `scheduler_cpu_budget` | 16 voces, 32 ev/s, 10 s. | Scheduler ≤ 3 % de un núcleo a 48 kHz/2× **[PROP]**. |
+
+### 3.15 Capas A–E
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| I-LAY-01 | `layer_presence_by_stage` | Cinco etapas, 8 s cada una. | Presencia A–E dentro de ±0.10 de la tabla de §2.8 de la identidad **[ID]**. |
+| I-LAY-02 | `max_three_dominant` | Todos los presets, G2. | Máximo 3 capas ≥ 0.50; al menos una ≤ 0.20; si no, falla **[ID]**. |
+| I-LAY-03 | `layer_sum_headroom` | 16 voces, todas las capas. | Suma de voz ≤ −9 dBFS antes de TC; sin clip pre-limiter **[ID]**. |
+| I-LAY-04 | `ducking_matrix` | Impacto E, silencio E, C succión, A burst, B tearing, freeze. | Profundidades y tiempos de §1.6 del reference dentro de ±20 % **[ID]**. |
+| I-LAY-05 | `a_transient_b_sustained` | R1 vs R2, FFT 1 s. | A tiene crest 8–18 dB y centro 1.5–6 kHz; B tiene crest 6–14 dB y centro 2–8 kHz; no idénticos **[ID]**. |
+| I-LAY-06 | `c_mono_sub` | R3, 20–120 Hz. | Correlación L/R > 0.8; energía de C por debajo de 250 Hz; A/B/D con HP ≥ 60 Hz **[ID]**. |
+| I-LAY-07 | `d_after_attack` | R4, ventanas 0–100 ms y 1–8 s. | D no domina el ataque; aparece después del evento; freeze conserva magnitud y cambia fase **[ID]**. |
+| I-LAY-08 | `e_silence_and_impact` | R6, 12 s. | E produce el pico y el silencio; ducking ≥ 12 dB (hasta 30 dB); reverb cortada o duckeada **[ID]**. |
+| I-LAY-09 | `layer_disable_delta` | Apagar A/B/C/D/E de a una. | Delta espectral y temporal medible; ninguna capa es inaudible por diseño **[PROP]**. |
+| I-LAY-10 | `send_topology` | A→B, B→D, C→B/D, E→todas. | Envíos estables; sin duplicar señal; sin realimentación > 1 **[ARQ §6.8]**. |
+| I-LAY-11 | `mono_layer_sum` | Fold L+R de R5. | Pérdida ≤ 3 dB; correlación > −0.2; sub > 0.8 **[ID]**. |
+| I-LAY-12 | `layer_priority` | Impacto + burst + tearing simultáneos. | Prioridad E > C > A > B > D; el evento perdedor se retrasa un refractory, no se descarta **[ID]**. |
+
+### 3.16 Tearing espectral
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| I-TEAR-01 | `inharmonicity_min` | R2, 4 s. | Inharmonicidad > 0.35; con `id_metallic=0.85` > 0.55 **[ID]**. |
+| I-TEAR-02 | `partials_move` | R2, espectrograma 10 s. | Parciales con derivada de frecuencia ≠ 0; sin líneas rectas estáticas **[ID]**. |
+| I-TEAR-03 | `no_bitcrush_mirrors` | R2, FFT 2^16, 2×/4×. | Sin espejos estables de alias; residual no armónico ≤ −55 dB @2× y ≤ −70 dB @4× **[ARQ §13.4]**. |
+| I-TEAR-04 | `crest_and_centroid` | R2, 1 s. | Crest 6–14 dB; centro 2–8 kHz; sin pared 4–8 kHz constante **[ID]**. |
+| I-TEAR-05 | `decay_slope` | R2, 1–8 kHz. | Pendiente −20..−80 dB/s; no plano **[ID]**. |
+| I-TEAR-06 | `odd_even_and_hnr` | R2, 2 s. | Odd/even 1.0–2.0; HNR 0–10 dB **[ID]**. |
+| I-TEAR-07 | `tearing_monotonic` | `id_tearing=0..1` en 11 pasos. | Inharmonicidad y movimiento de parciales monótonos; sin saltos > 5 % **[PROP]**. |
+| I-TEAR-08 | `metallic_material_mix` | `id_metallic=0/0.5/1`. | Material y `cr_inharmonic` cambian; no se queda en un solo material **[ID]**. |
+| I-TEAR-09 | `high_mid_budget` | R2 y R5, 30 s. | 4–8 kHz entre −6 y −12 dB relativo; no constante > −3 dB **[ID]**. |
+
+### 3.17 Succión y sub
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| I-SUC-01 | `sub_energy_band` | R3, 8 s. | Energía 20–60 Hz −6..−18 dB rel.; fundamental 28–55 Hz **[ID]**. |
+| I-SUC-02 | `pitch_drop` | R3, ventanas 0.2 s. | Centro de sub baja ≥ 20 % durante el gesto; no plano **[ID]**. |
+| I-SUC-03 | `sub_thd` | R3, 1 s. | THD 5–20 % (armónicos 2–5); audible en sistemas pequeños **[ID]**. |
+| I-SUC-04 | `sub_mono_correlation` | R3, < 120 Hz. | Correlación L/R > 0.8; sub mono **[ID]**. |
+| I-SUC-05 | `width_closes_then_opens` | R3, 10 s. | Width 1.0→< 0.1 en el pico y 0.8–1.2 después; sin colapso permanente **[ID]**. |
+| I-SUC-06 | `not_a_riser` | R3, 10 s. | El centro baja mientras la amplitud sube; sin white-noise sweep lineal **[ID]**. |
+| I-SUC-07 | `suction_has_destination` | R3 y R6. | Todo `id_suction ≥ 0.5` tiene impacto o silencio E; sin succión huérfana **[ID]**. |
+| I-SUC-08 | `suction_monotonic` | `id_suction=0..1` en 11 pasos. | Rise, sub drop y width target monótonos; sin NaN **[PROP]**. |
+
+### 3.18 Desintegración
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| I-DIS-01 | `freeze_length` | R4, 16 s. | Freeze 0.5–8 s; recuperación obligatoria; no freeze infinito **[ID]**. |
+| I-DIS-02 | `freeze_magnitude_phase_change` | R4, espectrograma. | Magnitud estable, fase cambia 20–60 ms por frame; no es una cola de reverb **[ID]**. |
+| I-DIS-03 | `grain_rate` | R4, 8 s. | Granos 12–50/s; overlap 2–8 **[ID]**. |
+| I-DIS-04 | `spectral_flux` | R4, 8 s. | Flux 0.1–0.6; no estático **[ID]**. |
+| I-DIS-05 | `spectral_entropy` | R4, 8 s. | Entropía normalizada 0.5–0.8 **[ID]**. |
+| I-DIS-06 | `width_diffuse` | R4, 8 s. | Correlación L/R 0.1–0.5; centro no se hunde **[ID]**. |
+| I-DIS-07 | `not_reverb_only` | R4 con reverb mix 0. | El freeze/grano sigue audible; si desaparece, es reverb **[ID]**. |
+| I-DIS-08 | `disintegration_monotonic` | `id_collapse=0..1`. | Freeze, blur y grano crecen; recuperación estable **[PROP]**. |
+
+### 3.19 Void y silencio
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| I-VOID-01 | `silence_ratio` | R5/R6, gesto completo. | 5–30 % del gesto bajo −60 dBFS; no < 2 % **[ID]**. |
+| I-VOID-02 | `silence_hold` | R6, 12 s. | Hold 40–600 ms; no más de 600 ms sin eventos **[ID]**. |
+| I-VOID-03 | `ducking_depth` | R6, impacto + silencio. | Ducking 12–30 dB en impacto; 30–60 dB en silencio; release 0.3–3 s **[ID]**. |
+| I-VOID-04 | `reverb_cut` | R6, `id_void=0.9`. | Reverb cortada o −12 dB durante el hold; no llena el vacío **[ID]**. |
+| I-VOID-05 | `silence_shape` | R6, waveform. | Corte 0.5–20 ms, hold, release, bloom 0.5–4 s; no mute cuadrado **[ID]**. |
+| I-VOID-06 | `silence_not_periodic` | R6, 30 s. | Sin periodicidad de gate; histograma de gaps no concentrado **[ID]**. |
+| I-VOID-07 | `void_monotonic` | `id_void=0..1`. | `p_silence`, hold y ducking crecen; reverb no sube sola **[ID]**. |
+| I-VOID-08 | `no_click_at_cut` | R6, 100 repeticiones. | `max_abs_diff` ≤ 0.05 alrededor del corte **[ARQ §13.5]**. |
+
+### 3.20 Collapse
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| I-COL-01 | `collapse_freeze_recovery` | R6, 16 s. | Freeze entra sin click y se recupera; sin DC ni crecimiento **[ID]**. |
+| I-COL-02 | `centroid_drops_while_sub_rises` | R6, ventanas 0.5 s. | Centro baja y sub sube durante la caída; no riser **[ID]**. |
+| I-COL-03 | `feedback_stability` | `tc_feedback=0.95`, 10 min. | Sin NaN/Inf/denormals; salida acotada **[ARQ §9.7]**. |
+| I-COL-04 | `blur_and_smear` | `id_collapse=0..1`. | Blur y difusión crecen; cola no infinita **[PROP]**. |
+| I-COL-05 | `no_new_bright_attacks` | Etapa Collapse, 8 s. | Sin ataques nuevos > −6 dB en 4–8 kHz; la energía se retira **[ID]**. |
+| I-COL-06 | `stage_hysteresis` | FRACTURE 0→1→0, 24 s. | Umbrales y dwell de §5.4; sin saltos bruscos; vuelta por Collapse **[ID]**. |
+| I-COL-07 | `collapse_monotonic` | `id_collapse=0..1`. | Freeze/centro/ducking monótonos; sin NaN **[PROP]**. |
+| I-COL-08 | `collapse_cpu` | 16 voces, 4×, freeze. | ≤ 75 % de un núcleo; sin xrun simulado **[ARQ §13.1]**. |
+
+### 3.21 A/B perceptual
+
+Estos casos son B2/B3: requieren escucha. El test asistido prepara carpetas
+ciegas y valida que existan los renders; la decisión es humana.
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| H-PER-01 | `ab_identity` | S1 y S2 (identidad §9.1). | ≥ 70 % reconoce Fracture sin ver la UI. |
+| H-PER-02 | `ab_time_not_texture` | S2 y S3. | ≥ 70 % describe tiempo, no textura. |
+| H-PER-03 | `ab_layers_named` | S2. | ≥ 60 % nombra al menos 3 de 5 capas. |
+| H-PER-04 | `ab_not_generic` | S3. | ≤ 30 % lo describe como “glitch genérico”. |
+| H-PER-05 | `ab_preference` | A/B contra v0.2.1. | ≥ 60 % prefiere la identidad nueva. |
+| H-PER-06 | `ab_fatigue` | S8, 30 min. | ≥ 70 % escucha sin dureza; fatiga después de 10 min es fallo. |
+| H-PER-07 | `ab_blind_protocol` | 6–10 oyentes, orden aleatorio. | Protocolo de §9.2 cumplido; sin referencias de terceros distribuidas. |
+
+### 3.22 Waveform y espectrograma
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| R-VIS-01 | `waveform_has_story` | R1–R6, WAV. | Ataque, cuerpo, gap, impacto y cola visibles; no pared constante **[ID]**. |
+| R-VIS-02 | `envelope_variance` | R5, 8 s. | Varianza de envolvente > umbral; crest 8–20 dB; silence ratio 5–30 % **[ID]**. |
+| R-VIS-03 | `spectrogram_moving_partials` | R2, 10 s. | Parciales con pendiente; sin líneas rectas; sin pared high-mid **[ID]**. |
+| R-VIS-04 | `spectrogram_band_separation` | R5, 8 s. | Sub, mid, high-mid y high con dueños distintos; no todo en 2–8 kHz **[ID]**. |
+| R-VIS-05 | `spectrogram_void` | R6, 12 s. | Hueco visible de banda completa; reverb no lo llena **[ID]**. |
+| R-VIS-06 | `image_matches_metrics` | R1–R6. | El PNG generado coincide con el reporte JSON de métricas; sin desincronización **[PROP]**. |
+
+### 3.23 Loudness y mono
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| R-LM-01 | `lufs_integrated` | R1–R6, 8–16 s. | −20..−14 LUFS; spread entre presets ≤ 3 LU **[PROP]**. |
+| R-LM-02 | `true_peak` | R1–R6, 4×. | ≤ −1 dBFS; 0 muestras fuera de [−1, 1] **[ARQ §13.6]**. |
+| R-LM-03 | `lra_and_short_term` | R5/R6. | LRA 6–18 LU; rango short-term 6–20 LU; no pared **[ID]**. |
+| R-LM-04 | `crest` | R1–R6. | 8–20 dB; B 6–14 dB **[ID]**. |
+| R-LM-05 | `stereo_correlation` | R1–R6, 10 s. | > −0.2; sub > 0.8; width 0 → 1.0 **[ID]**. |
+| R-LM-06 | `mono_fold_loss` | R5/R6, fold L+R. | Pérdida ≤ 3 dB; mono peak ≤ 0 dBFS **[ID]**. |
+| R-LM-07 | `mono_no_phase_cancel` | R3/R5, sub y mid. | Sin cancelación > 6 dB; sin hueco central **[ID]**. |
+| R-LM-08 | `load_and_switch_no_click` | 10 presets, cambio cada 2 s, 100 ciclos. | `max_abs_diff` ≤ 0.05 en 1 ms; sin cola mezclada **[ARQ §13.5]**. |
+
+
+
 ## 4. Tests de tiempo real
 
 ### 4.1 Allocation safety
@@ -546,13 +741,26 @@ mediana, peor pasada, voces, oversampling y resultado. El baseline se guarda en
 
 | ID | Test | Estímulo | Aceptación |
 | --- | --- | --- | --- |
-| I-STATE-01 | `params_roundtrip` | `save_state` → `load_state` de los 133 params. | Todos los valores nativos idénticos; enums exactos. |
+| I-STATE-01 | `params_roundtrip` | `save_state` → `load_state` de los 144 params. | Todos los valores nativos idénticos; enums exactos. |
 | I-STATE-02 | `render_after_restore` | Render 2 s, guardar, restaurar, render 2 s. | Diferencia ≤ −120 dBFS o bit-exact **[PROP]**. |
 | I-STATE-03 | `preset_epoch_reset` | Cargar estado con epoch distinto. | Reset determinista; sin colas mezcladas. |
 | I-STATE-04 | `unknown_fields` | Estado con campos extra/faltantes. | Ignora extra, usa default para faltantes; sin panic. |
 | I-STATE-05 | `version_migration` | Estado v0 → v1 (si existe). | Migración documentada; valores válidos; test de rechazo de versión futura. |
 
 ---
+
+### 4.10 Identidad en tiempo real
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| I-RTI-01 | `scheduler_zero_alloc` | 10 000 bloques con scheduler e `id_*` cambiantes. | 0 allocaciones después de `prepare` **[ARQ §13.3]**. |
+| I-RTI-02 | `scheduler_event_overflow` | > 2048 eventos de scheduler en un bloque. | Descarta sobrantes, incrementa contador atómico, no paniquea **[ARQ §9.3]**. |
+| I-RTI-03 | `layer_control_rate` | Bloque no múltiplo de 16. | Capas y etapa se actualizan cada 16 frames; sin salto > 0.02 **[ARQ §6.6]**. |
+| I-RTI-04 | `phase_reset_no_alloc` | 1 000 resets/s, 10 s. | Sin alloc, sin lock, sin I/O; crossfade estable **[ARQ §9.1]**. |
+| I-RTI-05 | `identity_state_roundtrip` | `save_state`/`load_state` con 144 IDs. | Los 11 `id_*`, `stage_hint` y `layers` se restauran; sin campos huérfanos. |
+| I-RTI-06 | `identity_preset_epoch` | Cambio de preset con scheduler activo. | Reset determinista; sin eventos residuales; sin click **[ARQ §13.5]**. |
+| I-RTI-07 | `freeze_does_not_stop_scheduler` | Freeze de TC con scheduler activo. | El tiempo interno sigue; el freeze solo afecta audio de D/TC **[ID]**. |
+| I-RTI-08 | `identity_silence_no_denormals` | `id_void=1`, 10 min. | Silencio exacto o < −120 dBFS; sin denormals **[ARQ §9.7]**. |
 
 ## 5. Tests musicales y MIDI
 
@@ -597,6 +805,19 @@ mediana, peor pasada, voces, oversampling y resultado. El baseline se guarda en
 
 ---
 
+### 5.4 Identidad, macros y expresión
+
+| ID | Test | Estímulo | Aceptación |
+| --- | --- | --- | --- |
+| I-ID-01 | `id_defaults_compat` | `id_*` en default, 8 s. | Render idéntico a v0.2.1 con diferencia ≤ −60 dBFS **[ID]**. |
+| I-ID-02 | `id_fracture_sweep` | `id_fracture` 0→1→0, 24 s. | Etapas y transiciones con histéresis; sin saltos; sin “cambio de preset” **[ID]**. |
+| I-ID-03 | `id_density_jitter_guard` | `id_density` 1.0, `id_instability` 0.2. | El sistema sube jitter o limita densidad para evitar machine-gun; sin ráfagas idénticas **[ID]**. |
+| I-ID-04 | `id_void_separate_from_reverb` | `id_void` 0→1 con reverb fija. | El silencio y el ducking cambian; la reverb no es el único efecto **[ID]**. |
+| I-ID-05 | `legacy_macros_offsets` | 6 macros en 0/0.5/1. | Fórmulas de §4.3 exactas; 0.5 neutro; sin NaN **[ARQ §7.11]**. |
+| I-ID-06 | `id_and_macro_sum` | Macro + `id_*` en el mismo destino. | Orden determinista y clamp; sin doble aplicación **[ID]**. |
+| I-ID-07 | `mpe_still_works` | 15 notas, bend/pressure/timbre. | La identidad no rompe MPE; `id_*` son globales, la expresión es por nota **[ARQ §6.1]**. |
+| I-ID-08 | `modwheel_aftertouch_collapse` | CC1 y pressure 0/64/127. | Afectan colapso/identidad de forma monótona; sin zipper **[ID]**. |
+
 ## 6. Métricas de calidad de audio y umbrales
 
 Todas las métricas se calculan sobre float antes de cuantizar. El reporte se
@@ -622,8 +843,31 @@ escribe en `FRACTURE_METRICS_OUT` como JSON y se imprime como tabla Markdown.
 | AQ-16 | Envelope timing | A/D/R medidos. | ±2 % **[ARQ]**. | B0 |
 | AQ-17 | Latencia | `latency_samples()`. | 0/50/50; 48 kHz ≤ 1.1 ms **[ARQ]**. | B0 |
 | AQ-18 | NaN/Inf | 10 min soak. | 0 **[ARQ]**. | B2 |
+| AQ-19 | IOI CV | Onsets por envolvente −30 dBFS, 8–16 s. | 0.25–0.70 en Fracture; < 0.15 grilla, > 0.95 caos **[ID]**. | B1 |
+| AQ-20 | Densidad | Eventos/s en ventanas de 1 s. | 6–18/s en Fracture; ≤ 32/s absoluto **[ID]**. | B1 |
+| AQ-21 | Gap ratio | `sum(gaps)/duración`. | 8–35 % en Fracture/Collapse **[ID]**. | B1 |
+| AQ-22 | Silence ratio | Muestras < −60 dBFS. | 5–30 % en Void; < 2 % sin espacio negativo **[ID]**. | B1 |
+| AQ-23 | Inharmonicidad | Energía no entera / total. | > 0.35 en B; > 0.55 con `id_metallic=0.85` **[ID]**. | B1 |
+| AQ-24 | Crest factor | Pico/RMS en dB. | 6–14 dB en B; 8–20 dB global **[ID]**. | B1 |
+| AQ-25 | Centro espectral | FFT promedio. | 2–8 kHz en Fracture; no > 10 kHz sostenido **[ID]**. | B1 |
+| AQ-26 | Sub 20–60 Hz | FFT relativo al pico. | −6..−18 dB; no > −3 ni < −24 **[ID]**. | B1 |
+| AQ-27 | Sub pitch drop | Centro en ventanas de 0.2 s. | ≥ 20 % durante la caída **[ID]**. | B1 |
+| AQ-28 | Sub mono | Correlación L/R < 120 Hz. | > 0.8 **[ID]**. | B1 |
+| AQ-29 | Spectral flux | `sqrt(Σ(\lvert X_n \rvert−\lvert X_{n−1} \rvert)²)`. | 0.1–0.6 en D **[ID]**. | B1 |
+| AQ-30 | Spectral entropy | Entropía normalizada. | 0.5–0.8 en D **[ID]**. | B1 |
+| AQ-31 | Freeze/grain | Longitud de freeze y granos/s. | Freeze 0.5–8 s; granos 12–50/s **[ID]**. | B1 |
+| AQ-32 | Stereo width | Correlación L/R. | 0.1–0.5 en D; 0.8–1.2 perceptual **[ID]**. | B1 |
+| AQ-33 | Loudness range | LRA y short-term. | LRA 6–18 LU; short-term 6–20 LU **[ID]**. | B2 |
+| AQ-34 | Fatiga high-mid | Energía 4–8 kHz en 30 s. | −6..−12 dB rel.; no constante > −3 dB **[ID]**. | B2 |
 
 Notas de método:
+
+- **Onsets:** envolvente de energía, umbral −30 dBFS, refractory 6 ms; exportar
+  tiempos y calcular IOI, CV, histograma, lag-1 y allan deviation.
+- **Inharmonicidad:** `I = 1 − ΣE_parciales_enteros/ΣE_total`; comparar contra
+  material de control y contra un render con `id_metallic=0`.
+- **Freeze:** detectar magnitud estable con fase que cambia; no confundir con
+  una cola de reverb que solo decae.
 
 - **Clicks:** normalizar la salida del preset a peak 0.5 antes de medir para que
   el umbral 0.05 sea comparable entre presets. Medir también sin normalizar
@@ -638,32 +882,71 @@ Notas de método:
 - **Peak/RMS:** reportar en dBFS con `20*log10`; el RMS no bloquea salvo
   silencio o clipping.
 
+### 6.5 Renders R1–R6: estímulos, métricas y gates
+
+Los seis renders del brief usan el mismo motor, semilla fija y ganancia de
+comparación. No son presets: son fixtures de validación. Cada uno tiene un gate
+propio.
+
+| Render | Estímulo | Duración | Base | Métricas principales | Gate |
+| --- | --- | ---: | --- | --- | --- |
+| **R1 Shatter** | Micro-stutter A: C2, vel 110, 1/16; `id_fracture=0.50`, `id_shatter=0.85`, `id_density=0.65`, `id_instability=0.55`, A=0.90 | 8 s | §6.2 de preset spec | IOI CV 0.35–0.70; densidad 8–18/s; gap 8–35 %; refractory 6–12 ms; sin rachas idénticas | G-ID-1 |
+| **R2 Tearing** | Metal B: acorde C2+G2; `id_metallic=0.85`, `id_tearing=0.85`, `cr_inharmonic=0.72`, `df_fold=0.45` | 10 s | §6.3 | Inharmonicidad > 0.35; crest 6–14 dB; centro 2–8 kHz; parciales en movimiento; sin espejos de bitcrush | G-ID-2 |
+| **R3 Suction** | Sub C: C2 sostenido; `id_suction=0.90`, `id_collapse=0.55`, `df_sub_level=0.88`, `tc_time=0.58` | 10 s | §6.4 | Sub −6..−18 dB; pitch drop ≥ 20 %; width < 0.1 en el pico; sub mono > 0.8; no riser | G-ID-3 |
+| **R4 Disintegration** | Freeze D: acorde; `id_collapse=0.72`, `id_evolution=0.65`, `tc_freeze=true`, `tc_blur=0.70` | 12 s | §6.5 | Freeze 0.5–8 s; flux 0.1–0.6; entropía 0.5–0.8; granos 12–50/s; fase cambia | G-ID-4 |
+| **R5 Full Fracture** | Gesto completo A+B+C+D+E: `Temporal Shatter` | 16 s | §6.6 | IOI CV 0.25–0.70; inharmonicidad > 0.35; sub drop; silence 5–30 %; freeze; centro 2–8 kHz | G-ID-5 |
+| **R6 Collapse** | C+D+E: `id_fracture=0.88`, `id_collapse=0.90`, `id_void=0.65`, `id_suction=0.70` | 12 s | §6.7 | Centro baja; freeze con recuperación; silencio 40–600 ms; ducking ≥ 12 dB; feedback estable | G-ID-6 |
+
+Procedimiento común:
+
+1. Render offline 48 kHz, float, 2×; repetir 44.1/96 kHz para independencia.
+2. Guardar WAV, waveform PNG, espectrograma PNG y lista de eventos/onsets.
+3. Calcular AQ-01..AQ-34 sobre float, antes de cuantizar.
+4. Comparar contra v0.2.1 y contra un preset de control genérico.
+5. Escribir `renders/identity/README.md` con la tabla de métricas.
+
+Gates:
+
+| Gate | Condición | Acción |
+| --- | --- | --- |
+| **G-ID-1** | R1 pasa IOI CV, densidad, gaps y no machine-gun. | Ajustar scheduler/jitter. |
+| **G-ID-2** | R2 pasa inarmonicidad, crest y anti-bitcrush. | Ajustar CR/DF TEARING. |
+| **G-ID-3** | R3 pasa sub, pitch drop, width y mono. | Ajustar C/TC/reverb. |
+| **G-ID-4** | R4 pasa freeze, flux, entropía y recuperación. | Ajustar TC/CA/D. |
+| **G-ID-5** | R5 pasa todos los criterios de §6.6. | Ajustar mezcla de capas. |
+| **G-ID-6** | R6 pasa collapse, silencio y estabilidad. | Ajustar E/TC/VOID. |
+
 ---
 
-## 7. Contrato de 133 parámetros y de presets
+## 7. Contrato de 144 parámetros y de presets
 
 ### 7.1 Contrato de parámetros
 
-El test `parameter_contract.rs` es la fuente de verdad del contrato de §7.
+El test `parameter_contract.rs` es la fuente de verdad del contrato de §7 y de
+los 11 `id_*` de la identidad.
 
 | ID | Test | Aceptación |
 | --- | --- | --- |
-| I-PAR-01 | `count_is_133` | Exactamente 133 IDs en `param_map()` **[ARQ §7.1]**. |
-| I-PAR-02 | `ids_unique_and_snake_case` | 133 únicos; regex `^[a-z][a-z0-9_]*$`; sin renombres. |
-| I-PAR-03 | `per_engine_counts` | Main/Performance 21, DF 15, CR 14, CA 13, PT 9, TM 18, TC 15, Chain 17, Advanced 11. |
+| I-PAR-01 | `count_is_144` | Exactamente 144 IDs en `param_map()`: 133 + 11 **[ARQ §7.1]**. |
+| I-PAR-02 | `ids_unique_and_snake_case` | 144 únicos; regex `^[a-z][a-z0-9_]*$`; sin renombres. |
+| I-PAR-03 | `per_engine_counts` | Main/Performance 21, DF 15, CR 14, CA 13, PT 9, TM 18, TC 15, Chain 17, Advanced 11, Identity 11. |
 | I-PAR-04 | `types_match` | F32/I32/Bool según §7; enums con variantes exactas. |
-| I-PAR-05 | `ranges_and_defaults` | Cada rango y default nativo coincide con §7; `default()` idempotente. |
-| I-PAR-06 | `units_and_categories` | Unidad y categoría correctas (Main, Temporal, Synthesis, Performance, Advanced). |
-| I-PAR-07 | `golden_id_list` | `tests/data/params_v1.txt` coincide byte a byte; agregar al final es OK, renombrar/eliminar falla. |
+| I-PAR-05 | `ranges_and_defaults` | Cada rango y default nativo coincide con §7 y §2.4; `default()` idempotente. |
+| I-PAR-06 | `units_and_categories` | Unidad y categoría correctas (Main, Temporal, Synthesis, Performance, Advanced, Identity). |
+| I-PAR-07 | `golden_id_list` | `tests/data/params_v2.txt` coincide byte a byte; los 11 `id_*` van al final; renombrar/eliminar falla. |
 | I-PAR-08 | `snapshot_is_copy_no_alloc` | `FractureParams` es `Copy`, sin `Vec`/`Box`/`Arc`/`String`; `size_of` estable. |
 | I-PAR-09 | `effective_is_finite_clamped` | `effective()` con params extremos/NaN → finito y dentro de rango. |
-| I-PAR-10 | `macro_mapping_exact` | Para cada macro, `d=-1/0/+1`, verificar las fórmulas de §7.11 y clamp. |
-| I-PAR-11 | `performance_offsets` | `tc_amount_eff`, `cr_res_eff`, `df_fracture_eff` según §7.11; suma y clamp. |
-| I-PAR-12 | `niceplug_map_matches` | `FractureParamsNicePlug::param_map()` = 133; `preview_normalized` finito y round-trip. |
-| I-PAR-13 | `state_contains_all_params` | Estado guardado incluye los 133; sin campos huérfanos. |
+| I-PAR-10 | `macro_mapping_exact` | Para cada macro legacy, `d=-1/0/+1`, verificar §4.3 y clamp. |
+| I-PAR-11 | `performance_offsets` | `tc_amount_eff`, `cr_res_eff`, `df_fracture_eff`; suma y clamp. |
+| I-PAR-12 | `niceplug_map_matches` | `FractureParamsNicePlug::param_map()` = 144; `preview_normalized` finito y round-trip. |
+| I-PAR-13 | `state_contains_all_params` | Estado guardado incluye los 144; sin campos huérfanos. |
 | I-PAR-14 | `no_stale_ids_in_presets` | Todo ID de preset existe en el mapa; unknown ID falla el test. |
+| I-PAR-15 | `identity_ids_at_end` | Los 11 `id_*` ocupan las últimas 11 posiciones del contrato, en el orden de §2.4. |
+| I-PAR-16 | `identity_defaults` | `id_density=0.50`; el resto `0.00`; rangos 0..1; tipo F32. |
+| I-PAR-17 | `identity_effective_mapping` | Las fórmulas de §4.2 producen valores finitos y clampeados. |
+| I-PAR-18 | `legacy_v1_compat` | Un preset v1 sin `id_*` carga con defaults y renderiza v0.2.1. |
 
-Conteo por motor (suma 133):
+Conteo por motor (suma 144):
 
 | Bloque | IDs | Conteo |
 | --- | --- | ---: |
@@ -676,23 +959,32 @@ Conteo por motor (suma 133):
 | Temporal Collapse | `tc_*` | 15 |
 | Chain | `chain_*`, `chorus_*`, `reverb_*` | 17 |
 | Advanced | `oversample`, `quality`, `rng_seed`, `resonator_modes`, `smoothing_ms`, `dc_block_on`, `phase_random`, `voice_steal_mode`, `mono_retrigger`, `midi_channel`, `osc_drift` | 11 |
+| Identity | `id_fracture` … `id_resonance` | 11 |
 
 ### 7.2 Contrato de presets
 
 | ID | Test | Aceptación |
 | --- | --- | --- |
-| I-PRS-01 | `schema_and_version` | `klyntone.fracture.presets` v1; parse_bank acepta el banco. |
-| I-PRS-02 | `ten_presets` | Exactamente 10 presets iniciales **[ARQ §11.3]**. |
+| I-PRS-01 | `schema_v2` | `klyntone.fracture.presets` v2, `identity_version: 1`; parse_bank acepta el banco. |
+| I-PRS-02 | `ten_presets` | Exactamente 10 presets iniciales + Init **[ARQ §11.3]**. |
 | I-PRS-03 | `every_preset_known_ids` | Cada ID presente existe; 0 stale. |
 | I-PRS-04 | `omitted_ids_use_default` | IDs omitidos resuelven al default del parámetro, no a 0 **[ARQ §13.8]**. |
 | I-PRS-05 | `native_values_finite` | Todos los valores nativos finitos; bools 0/1; enums en rango. |
-| I-PRS-06 | `render_four_seconds` | 10 presets, 4 s, acorde, limiter: peak ≤ −0.5 dBFS, sin NaN, no silencio **[ARQ §13.8]**. |
-| I-PRS-07 | `preset_audible` | Cada preset tiene al menos una fuente audible (DF/CR/CA/PT). |
+| I-PRS-06 | `render_identity` | 10 presets, 8 s, acorde, limiter: peak ≤ −0.5 dBFS, sin NaN, no silencio, IOI/silencio dentro de rango **[ARQ §13.8]**. |
+| I-PRS-07 | `preset_audible` | Cada preset tiene al menos una fuente audible (DF/CR/CA/PT/scheduler). |
 | I-PRS-08 | `apply_preset_counts` | `apply_preset` aplica todos los valores presentes; unknown se ignora; `is_finite`. |
 | I-PRS-09 | `no_audio_files_in_bank` | Sin `.wav`, `.flac`, `.mp3`, samples ni `include_bytes!` de audio **[ARQ §13.8]**. |
 | I-PRS-10 | `validate_py_clean` | `python3 presets/validate.py` exit 0, sin warnings. |
 | I-PRS-11 | `duplicate_names_categories` | Nombres únicos; categorías declaradas; tags válidos. |
-| I-PRS-12 | `preset_golden` | `presets_golden.json` coincide con el banco resuelto (salvo `FRACTURE_UPDATE_GOLDEN=1`). |
+| I-PRS-12 | `preset_golden` | `presets_golden_v2.json` coincide con el banco resuelto (salvo `FRACTURE_UPDATE_GOLDEN=1`). |
+| I-PRS-17 | `coverage_144` | Cada preset de fábrica tiene exactamente 144 IDs, sin extra ni faltantes. |
+| I-PRS-18 | `identity_block_matches` | `identity` coincide con `values` en los 11 `id_*`. |
+| I-PRS-19 | `layers_match_identity` | `layers` está dentro de ±0.10 de §4.4; máximo 3 dominantes. |
+| I-PRS-20 | `silence_coherence` | `id_void ≥ 0.60` exige E ≥ 0.50 y `reverb_mix ≤ 0.45`; silence ratio esperado 5–30 %. |
+| I-PRS-21 | `stage_hint_valid` | `stage_hint` en el enum y coherente con `id_fracture`. |
+| I-PRS-22 | `v1_migration` | Un preset v1 carga con `id_*` defaults; no se migra automáticamente. |
+| I-PRS-23 | `no_reused_v1_bank` | El banco v2 no reutiliza nombres, descripciones ni valores del banco v1. |
+| I-PRS-24 | `six_stimuli_cover` | R1–R6 están cubiertos por al menos un preset y un test. |
 
 ### 7.3 Aplicación de preset y reset
 
@@ -724,6 +1016,11 @@ necesita jobs explícitos, tal como advierte §2.8.
 | `fracture-unit` | ubuntu-latest | `cargo test --release --test parameter_contract --test voice_allocation --test dsp_units --test musical_midi --test temporal_sync --test state_roundtrip`. | push/PR | 25 min | junit |
 | `fracture-realtime` | ubuntu-latest | `cargo test --release --test realtime_safety --test sample_rate_matrix`. | push/PR | 25 min | junit |
 | `fracture-preset-contract` | ubuntu-latest | `cargo test --release --test preset_render`; `python3 presets/validate.py`. | push/PR | 15 min | junit + validate.log |
+| `fracture-identity-smoke` | ubuntu-latest | `cargo test --release --test identity_scheduler --test identity_layers`. | push/PR | 20 min | junit + ioi.json |
+| `fracture-identity-audio` | ubuntu-latest | `cargo test --release --test spectral_tearing --test suction_sub --test disintegration --test void_silence --test collapse_identity`. | nightly | 40 min | metrics.json, spectrograms |
+| `fracture-identity-render` | ubuntu-latest | `cargo test --release --test render_identity -- --ignored --nocapture`. | nightly/manual | 45 min | `renders/identity/*.wav`, PNG, metrics.md |
+| `fracture-perceptual` | self-hosted | `cargo test --release --test perceptual_ab -- --ignored --nocapture`; sesión de escucha. | release/hito | 90 min | `blind_test.md`, `ab/*` |
+| `fracture-visual` | ubuntu-latest | `cargo test --release --test visual_analysis -- --ignored --nocapture`. | nightly | 30 min | `visual/*.png`, `visual.json` |
 | `fracture-sample-rate` | ubuntu-latest | Matriz 4 rates × 5 blocks con `FRACTURE_SR`/`FRACTURE_BLOCK`. | nightly | 30 min | metrics.json |
 | `fracture-render` | ubuntu-latest | `cargo test --release --test render_presets -- --ignored --nocapture`. | nightly/manual | 45 min | `renders/*.wav`, metrics.md |
 | `fracture-audio-quality` | ubuntu-latest | `cargo test --release --test audio_quality -- --ignored --nocapture`. | nightly | 30 min | metrics.json, spectrum.png |
@@ -750,10 +1047,12 @@ selección `(48000, 512)`, `(44100, 64)`, `(96000, 1)`, `(192000, 2048)` en PR.
 | Artefacto | Contenido | Retención | Job |
 | --- | --- | ---: | --- |
 | `fracture-renders` | WAV 16-bit 48 kHz de los 10 presets + tabla peak/RMS. | 30 días | `fracture-render` |
+| `fracture-identity` | WAV/PNG de R1–R6 + `ioi.json`, `spectral.json`, `silence.json`, `visual.json`. | 90 días | `fracture-identity-render` |
 | `fracture-metrics` | `metrics.json` + `metrics.md` + `performance.csv`. | 90 días | render/quality/perf |
 | `fracture-ui` | PNG 1280×800 por página, diff contra golden. | 30 días | `fracture-ui` |
-| `fracture-probe` | `probe.log`, metadata, lista de 133 params, estado round-trip. | 90 días | `fracture-host-probe` |
+| `fracture-probe` | `probe.log`, metadata, lista de 144 params, estado round-trip. | 90 días | `fracture-host-probe` |
 | `fracture-soak` | Log de 10 min, RSS cada 10 s, contadores NaN/denormal. | 90 días | `fracture-soak` |
+| `fracture-perceptual` | `blind_test.md`, rúbricas, orden aleatorio, WAV A/B. | 180 días | `fracture-perceptual` |
 | `fracture-fuzz` | Corpus y crashes minimizados. | 90 días | `fracture-fuzz` |
 | `fracture-bundle` | `.vst3` + `.clap` opcional + checksums. | 30 días | `fracture-host-probe` |
 
@@ -769,7 +1068,7 @@ selección `(48000, 512)`, `(44100, 64)`, `(96000, 1)`, `(192000, 2048)` en PR.
   mensaje claro si falta la dependencia, salvo que esté marcado B2/B3.
 - El job de probe debe verificar: nombre, vendor, versión, categoría
   `Instrument|Synth`, 0 entradas de audio / 1 bus de salida estéreo, MIDI in
-  true, editor 1280×800, **133 parámetros**, estado guardado/restaurado y
+  true, editor 1280×800, **144 parámetros**, estado guardado/restaurado y
   render offline no silencioso (Apéndice B).
 - El bundle se genera con `./scripts/bundle-linux.sh`; se valida con `nm -D`
   para `GetPluginFactory`/`ModuleEntry`/`ModuleExit` si aplica.
@@ -786,7 +1085,7 @@ Un test se considera aceptado cuando:
 2. falla por la razón correcta (no por ausencia de fixture);
 3. imprime métricas útiles con `--nocapture`;
 4. no depende de orden de ejecución ni de estado global;
-5. tiene umbral explícito y proveniencia ([ARQ] o [PROP]);
+5. tiene umbral explícito y proveniencia ([ARQ], [PROP] o [ID]);
 6. en caso de ser lento, está `#[ignore]` con comando documentado;
 7. actualiza el README del plugin si cambia un umbral.
 
@@ -794,18 +1093,21 @@ Un test se considera aceptado cuando:
 
 | Área | Criterio de aceptación | Gate |
 | --- | --- | --- |
-| Contrato de params | 133 IDs, tipos, rangos, defaults, enums, golden estable. | G1 |
-| Presets | 10 presets, IDs conocidos, 4 s, peak ≤ −0.5 dBFS, sin NaN, `validate.py` limpio. | G1/G3 |
+| Contrato de params | 144 IDs, tipos, rangos, defaults, enums, golden estable. | G1 |
+| Presets | 10 presets, 144 IDs, schema v2, 8 s, peak ≤ −0.5 dBFS, sin NaN, `validate.py` limpio. | G1/G3 |
 | DSP unitario | Pitch ±1 cent, envelopes ±2 %, filtros estables, RNG bit-exact. | G1 |
 | Aliasing | 2×/4× según §13.4 en saw, fold, transient. | G1/G2 |
 | Voces/MPE | 16 voces, stealing determinista, 15 notas MPE, sustain, note IDs. | G1 |
 | Tiempo real | 0 allocs, 0 locks, 0 I/O, sin pánico en process; bloques 1..2048 y >2048. | G1 |
 | Sample rates | 4 rates × 5 blocks sin crash; pitch ±1 cent; envelope ±2 %. | G2 |
 | Audio quality | Clicks ≤ 0.05, DC ≤ −80 dBFS, 0 clipping, peak ≤ −1 dBFS, loudness ≤ 3 LU. | G2 |
+| Identidad | IOI CV, densidad, gaps, silencio, capas, tearing, succión, desintegración, collapse. | G-ID-1..6 |
+| Perceptual | Identidad, tiempo, capas, no-genérico, preferencia, fatiga. | G-I1..G-I4 |
+| Waveform/spectrograma | Historia visible, parciales móviles, bandas separadas, void visible. | G-ID-5/G-ID-6 |
 | Performance | Todos los escenarios bajo el límite de fallo; sin regresión > 15 %. | G2/G3 |
 | Memoria | ≤ 24 MiB @2×, ≤ 40 MiB @4×, 0 growth. | G3 |
 | Soak | 10 min sin NaN/Inf/denormals; 100 ciclos de preset. | G3 |
-| Host/probe | Bundle carga, 133 params, estado, render no silencioso. | G3 |
+| Host/probe | Bundle carga, 144 params, estado, render no silencioso. | G3 |
 | UI | 1280×800, 8 páginas, foco/teclado, contraste ≥ 4.5:1, sin recortes. | G2/G3 |
 | Fuzz | Sin crashes en 3 targets; corpus estable. | G3 |
 
@@ -814,21 +1116,27 @@ Un test se considera aceptado cuando:
 | Gate | Cuándo | Obligatorio | Criterio |
 | --- | --- | --- | --- |
 | **G0 — WP local** | Al cerrar cada WP | Sí | `fmt`, `clippy -D warnings`, `cargo test --release`, `build --release --locked`; test nuevo o actualizado **[ARQ §14.3]**. |
-| **G1 — PR** | Cada push/PR | Sí | Jobs `fracture-fmt-clippy`, `fracture-core-unit`, `fracture-unit`, `fracture-realtime`, `fracture-preset-contract`; 0 allocs; contrato 133; preset contract. |
-| **G2 — Nightly** | Cada noche | Sí para merge | Sample-rate matrix completa, render offline, audio quality, UI snapshot, performance en referencia, fuzz. |
-| **G3 — Release** | Antes de tag | Sí | Soak 10 min, 100 ciclos, bundle+probe+validate, memoria, loudness, matriz manual de host/DAW, escucha. |
+| **G1 — PR** | Cada push/PR | Sí | Jobs `fracture-fmt-clippy`, `fracture-core-unit`, `fracture-unit`, `fracture-realtime`, `fracture-preset-contract`, `fracture-identity-smoke`; 0 allocs; contrato 144; preset contract. |
+| **G2 — Nightly** | Cada noche | Sí para merge | Sample-rate matrix completa, render offline, audio quality, identity audio, visual, UI snapshot, performance en referencia, fuzz. |
+| **G3 — Release** | Antes de tag | Sí | Soak 10 min, 100 ciclos, bundle+probe+validate, memoria, loudness, R1–R6, matriz manual de host/DAW, escucha. |
 | **G4 — Post-release** | Después de publicar | No bloquea | Telemetría local de `nan_events`, crashes, reportes de usuarios; se convierte en test de regresión. |
+| **G-ID-1..6** | Nightly/release | Sí para identidad | R1–R6 pasan sus métricas de §6.5. |
+| **G-I1** | Hito de identidad | Sí | S1/S2 pasan identidad y tiempo. |
+| **G-I2** | Hito de identidad | Sí | S3 pasa no-genérico y musicalidad. |
+| **G-I3** | Hito de identidad | Sí | S4/S5 pasan freeze y silencio. |
+| **G-I4** | Release de identidad | Sí | A/B global ≥ 60 % de preferencia y fatiga ≥ 30 min. |
 
 ### 9.4 Matriz manual de release (B2)
 
 | Caso | Herramienta | Criterio |
 | --- | --- | --- |
-| VST3 en Reaper/Ardour/Bitwig | Host real, 48 kHz, buffer 128/512 | Carga, 133 params, editor, MIDI, transporte, estado. |
+| VST3 en Reaper/Ardour/Bitwig | Host real, 48 kHz, buffer 128/512 | Carga, 144 params, editor, MIDI, transporte, estado. |
 | CLAP opcional | Host con CLAP | Misma identidad y render. |
 | MPE físico | Controlador MPE | 15 notas, bend/pressure/timbre por nota. |
 | Sample rates reales | Interfaz 44.1/48/96/192 | Sin drift, pitch correcto, latencia reportada. |
 | Editor X11/Wayland | `--open-editor` con `KLYNTONE_EDITOR_PARENT` | 1280×800, sin recortes, foco, HiDPI. |
-| Escucha A/B | Monitores/auriculares | 10 presets, colapso, freeze, materiales, loudness. |
+| Escucha A/B | Monitores/auriculares | 10 presets, R1–R6, colapso, freeze, materiales, loudness. |
+| Escucha de fatiga | Sesión de 30 min | Sin dureza en 4–8 kHz antes de 10 min. |
 | Estrés de sesión | 8 instancias, 16 voces c/u | Sin xruns; CPU/memoria dentro de presupuesto. |
 
 ### 9.5 Criterio de "release candidate"
@@ -837,11 +1145,13 @@ Un RC se acepta solo si:
 
 1. G1 y G2 están verdes;
 2. G3 completo, incluida la matriz manual;
-3. no hay regresiones de performance > 15 % contra el baseline;
-4. el bundle pasa el probe con 133 params y render no silencioso;
-5. `validate.py` no emite warnings;
-6. los 10 WAV de QA existen y su tabla de métricas está en `renders/README.md`;
-7. los riesgos abiertos de §10 tienen responsable y mitigación.
+3. G-ID-1..6 y G-I1..G-I4 verdes;
+4. no hay regresiones de performance > 15 % contra el baseline;
+5. el bundle pasa el probe con 144 params y render no silencioso;
+6. `validate.py` no emite warnings;
+7. los 10 WAV de QA y los 6 renders de identidad existen y su tabla de
+   métricas está en `renders/README.md` y `renders/identity/README.md`;
+8. los riesgos abiertos de §10 tienen responsable y mitigación.
 
 ---
 
@@ -857,6 +1167,14 @@ Un RC se acepta solo si:
 | egui/wgpu/fonts producen snapshots distintos | UI test flaky | Fuente fija, renderer software, tolerancia perceptual, golden por versión. | No |
 | Umbrales de loudness/LUFS requieren implementación | Test no ejecutable sin dependencia | `ffmpeg ebur128` o crate; marcar `#[ignore]` si falta. | No |
 | Materiales/colapso son subjetivos | Tests verdes pero producto sin identidad | Escucha A/B obligatoria en G3; presets extremos; panel de escucha. | Sí (escucha) |
+| Stutter cae en grilla 1/16 | Identidad genérica | IOI CV, histograma log-normal y lag-1 en I-SCH-01/02. | No |
+| Machine-gun por densidad alta | Fatiga y rechazo | I-SCH-05, cupo de 18/s en Fracture, compensación de jitter. | No |
+| Tearing deriva a bitcrush | Textura digital | I-TEAR-03, residual de alias y espejos estables. | No |
+| Succión deriva a riser | Efecto de festival | I-SUC-06, pitch antes que nivel, destino E obligatorio. | No |
+| Freeze deriva a reverb | No hay tiempo | I-DIS-02/07, magnitud congelada con fase que cambia. | No |
+| Silencio deriva a mute | No hay vacío | I-VOID-05, corte/hold/release/bloom, ducking medido. | No |
+| Capas compiten en 2–8 kHz | Fatiga | I-LAY-02/04, I-TEAR-09, separación y damping. | No |
+| R1–R6 no cubren la identidad | Falsa confianza | I-PRS-24, matriz de gates G-ID-1..6. | No |
 | MPE real varía por controlador/DAW | Cobertura incompleta | Matriz manual con al menos un controlador; tests sintéticos por note ID. | Sí |
 | Soak de 10 min en CI es lento/caro | Se saltea | Job nightly dedicado; cache; timeout 120 min. | No |
 | Medición de memoria RSS ruidosa | Falsos negativos | Medir tras warmup; permitir ±1 MiB; reportar además allocation count. | No |
@@ -880,21 +1198,41 @@ Un RC se acepta solo si:
 
 ## Apéndice A — Trazabilidad WP → tests
 
+### A.1 Baseline v0.2.1 — WP0–WP14
+
 | WP | Entrega | Tests mínimos |
 | --- | --- | --- |
-| WP0 | Scaffolding, CI, theme, bundler | `fracture-fmt-clippy`, build, `validate.py` esqueleto. |
-| WP1 | `params.rs` 133 IDs, `presets.rs` schema | I-PAR-01..14, I-PRS-01..05, I-PRS-09..11. |
-| WP2 | voice, manager, engine mínimo, shared state | I-VM-01..12, I-BLK-01..05, I-RT-01..09, I-STATE-01..05. |
+| WP0 | Scaffolding, CI, theme, bundler | build, fmt/clippy, `validate.py` esqueleto, 12 tests de `klyntone-synth-core`. |
+| WP1 | Contrato baseline de 133 IDs | `parameter_contract`, golden de IDs/defaults, grupos 21/15/14/13/9/18/15/17/11. |
+| WP2 | Voice manager, MPE, state | `voice_allocation`, `engine_smoke`, `block_split`, `latency`, `event_mapping`. |
 | WP3 | Digital Fracture | U-OSC-01..07, U-DF-01..07, U-PM-01..03, I-DF-01..04. |
-| WP4 | Cinematic Resonance | U-FLT-01..09, AQ-15. |
-| WP5 | Cosmic Atmosphere + Procedural Transient | U-NOI-01..05, U-PT-01..06, AQ-09. |
-| WP6 | Temporal Modulation | U-TM-01..10, I-TR-01..06. |
-| WP7 | Temporal Collapse | U-TC-01..09, L-01, L-04. |
-| WP8 | Chain | U-CH-01..12, AQ-01..08, AQ-10..14. |
-| WP9 | Editor, 8 páginas, accesibilidad | UI-01..12, I-AUT-03. |
-| WP10 | 10 presets, validate.py, QA render | I-PRS-01..16, AQ-06/07/08, R-01... |
-| WP11 | Bundle, probe, scanner, README | H-01..08, matriz manual G3. |
-| WP12 | Benchmarks, sample rates, soak | P-01..12, I-SR-01..05, L-01..04, F-01..05. |
+| WP4 | Cinematic Resonance | U-FLT-01..09, decay/modes/inharmonicidad, AQ-15. |
+| WP5 | Cosmic Atmosphere | U-NOI-01..05, formantes, air voices, choir/octave. |
+| WP6 | Procedural Transient | U-PT-01..06, caracteres, velocity, routing. |
+| WP7 | Temporal Modulation | U-TM-01..10, sync/fallback, chaos, fase por voz. |
+| WP8 | Temporal Collapse | U-TC-01..09, freeze, feedback, time mapping, L-01/L-04. |
+| WP9 | Chain y limiter | U-CH-01..12, DC, width, limiter, AQ-01..08/AQ-10..14. |
+| WP10 | Wrapper VST3, estado, latencia | probe, `plugin_state`, latencia 0/50/50, 133 params host. |
+| WP11 | Editor de 8 páginas | UI-01..12, cobertura 133, snapshots, accesibilidad. |
+| WP12 | Presets y validador | `preset_schema`, `preset_render`, `validate.py`, 11 presets × 133 IDs. |
+| WP13 | Packaging, scanner, instalación | bundle, `nm -D`, PKGBUILD, install-user, scanner/discovery. |
+| WP14 | QA, performance, soak y renders | P-01..12, sample_rate_matrix, preset_cycles, loudness_mono, soak 600 s. |
+
+### A.2 Ola v2 — R0–R10
+
+| R | Entrega | Tests mínimos |
+| --- | --- | --- |
+| R0 | Research, baseline A/B y protocolo perceptual | renders v0.2.1, protocolo ciego, rúbrica, `V-G0`. |
+| R1 | Contrato 144, bypass y migración | I-PAR-01..18, I-PRS-01..12, null test `id_fracture=0`, `V-G1`. |
+| R2 | `texture_core` + Shatter (A) | I-SCH-01..14, I-LAY-01..04, I-RTI-01..08, `V-G2`. |
+| R3 | Tearing (B) | I-TEAR-01..09, I-LAY-05, inarmonicidad y pitch drift. |
+| R4 | Suction (C) | I-SUC-01..08, I-LAY-06, sub drop, width, mono sub. |
+| R5 | Disintegration (D) | I-DIS-01..08, I-LAY-07, freeze, grano, recuperación. |
+| R6 | Impact / Void (E) | I-VOID-01..08, I-LAY-08, silencio, ducking, bloom. |
+| R7 | Collapse choreography + 11 controles | I-COL-01..08, etapas, histéresis, mapeo de los 11 `id_*`. |
+| R8 | Integración/plugin y bypass runtime | I-RTI, I-STATE, probe 144, null test, `V-G5`. |
+| R9 | UI/presets de identidad | UI-01..12, I-PRS-13..24, schema v2, `validate.py`. |
+| R10 | QA perceptual, renders y métricas | R-VIS-01..06, R-LM-01..08, H-PER-01..07, AQ-19..34, `V-G6`. |
 
 ## Apéndice B — Trazabilidad arquitectura → tests
 
@@ -909,18 +1247,25 @@ Un RC se acepta solo si:
 | §6.6 | Temporal Modulation | U-TM-01..10. |
 | §6.7 | Temporal Collapse | U-TC-01..09. |
 | §6.8 | Chain | U-CH-01..12. |
-| §7 | 133 parámetros, macros, curvas | I-PAR-01..14, I-SM-01..06. |
+| §7 | 144 parámetros, macros, curvas | I-PAR-01..18, I-SM-01..06. |
 | §8 | Contratos Rust | I-PAR-08, I-STATE-01..05, I-RT-01..09. |
 | §9 | Real-time safety | I-RT, I-BLK, I-SR, I-ST, L, P. |
-| §13 | Objetivos medibles | AQ-01..18, P-01..12. |
-| §14 | WPs y regla de integración | Apéndice A, G0. |
+| §13 | Objetivos medibles | AQ-01..34, P-01..12. |
+| §14 | R0–R10 y regla de integración | Apéndice A.2, `V-G0`..`V-G6`. |
 | Apéndice B | Comandos de validación | §2.2, §8.2. |
+| Identidad §2 | Capas A–E | I-LAY-01..12. |
+| Identidad §3–§6 | Scheduler, gaps, silencio, reset/lock | I-SCH-01..14. |
+| Identidad §7 | Los 11 controles | I-PAR-15..18, I-ID-01..08. |
+| Identidad §9 | A/B y métricas | H-PER-01..07, AQ-19..34. |
+| Identidad §10 | Riesgos de glitch genérico | I-SCH-05, I-TEAR-03, I-SUC-06, I-VOID-06. |
+| Sound design §2–§6 | Recetas A–E | I-TEAR, I-SUC, I-DIS, I-VOID, I-COL. |
+| Sound design §8 | Presets R1–R6 | I-PRS-17..24, §6.5. |
 
 ## Apéndice C — Checklist de revisión de un test nuevo
 
 - [ ] ¿Tiene ID y nombre que describe la propiedad?
 - [ ] ¿Fija seed, transporte, sample rate, bloque y oversampling?
-- [ ] ¿El umbral tiene proveniencia [ARQ] o [PROP]?
+- [ ] ¿El umbral tiene proveniencia [ARQ], [PROP] o [ID]?
 - [ ] ¿Falla si se rompe la propiedad, no solo si falta un archivo?
 - [ ] ¿Corre en < 30 s o está `#[ignore]` con comando?
 - [ ] ¿No usa red, reloj del sistema ni estado global?

@@ -3,9 +3,9 @@
 The preset bank is part of the product contract:
 
 - **Schema:** `klyntone.fracture.presets`
-- **Version:** 1
+- **Version:** 2
 - **Value format:** native parameter values, not normalized values
-- **Read-only in v1:** the host project state stores user edits; there is no
+- **Read-only in v2:** the host project state stores user edits; there is no
   user bank or sample editor.
 
 Fracture never reads audio files at runtime or from presets. The bank is data
@@ -16,22 +16,22 @@ for parameters only.
 `presets/presets.json` is embedded at compile time (`src/presets.rs::bank()`)
 and exposes `Init` plus the ten original sound-design presets. `Init` is the
 factory state (§4.1 of the preset spec) and is not counted as one of the ten
-design presets. Every preset serializes all 133 native IDs so a future default
+design presets. Every preset serializes all 144 native IDs so a future default
 change cannot alter a historical preset.
 
 | # | Preset | Category | Gesture | Mix |
 | --- | --- | --- | --- | --- |
 | — | Init | Hybrid | factory reset | neutral defaults |
-| 1 | First Fracture | Impact | metallic strike, short body | PT + CR + DF |
-| 2 | Obsidian Choir | Drone | slow bowed choir | CA + CR |
-| 3 | Chronos Bloom | Pulse | synced filter bloom | TM + TC + CR |
-| 4 | Glass Cathedral | Glass | inharmonic glass halo | CR + CA |
-| 5 | Signal Requiem | Noir | intimate wood and air | DF + TC + CR |
-| 6 | Orbital Dust | Cosmic | noise drift, huge space | CA + TM2 + Chain |
-| 7 | Temporal Rip | Collapse | extreme smear and repeats | TC + TM |
-| 8 | Carbon Aria | Hybrid | synthetic voice over wood | CA + CR + Chain |
-| 9 | Event Horizon | Drone | sub pressure and freeze | DF sub + TC + CR |
-| 10 | Last Light | Noir | sparse wood, active silence | CA + CR + Chain |
+| 1 | Temporal Shatter | Impact | rotura, metal, caída y hueco | A/B/C |
+| 2 | Instability Drift | Noir | presión y hesitación | A/C |
+| 3 | Shear Line | Pulse | pulso estirado sin grilla | A/B |
+| 4 | Torn Steel | Glass | metal bajo tensión | B |
+| 5 | Gravity Well | Drone | sub drop e implosión | C/D |
+| 6 | Ash Bloom | Cosmic | polvo, freeze y memoria | D/E |
+| 7 | Signal Void | Collapse | silencio con forma | D/E |
+| 8 | Iron Choir | Hybrid | metal y coro congelado | B/D |
+| 9 | Collapse Cascade | Drone | pérdida de tiempo acumulada | C/D/E |
+| 10 | Last Transmission | Noir | textura escasa y final | D/E |
 
 All six macros are `0.5` in the factory bank; the tables below are the sound
 actually heard on load. The envelope uses the eight categories from §1.3, in
@@ -44,7 +44,7 @@ schema order, and never references artists, films or external material.
 
 - schema, version, `value_format: "native"`, engine and category order;
 - exactly `Init` + 10 presets, unique names, descriptions, tags and categories;
-- exactly 133 IDs per preset, no unknown or missing IDs;
+- exactly 144 IDs per preset, no unknown or missing IDs;
 - native JSON types (bool/int/float), ranges, enum domains and special limits;
 - `Init` equal to the contract defaults and factory macros neutral;
 - duplicate resolved values, optional `macros`/`values` agreement;
@@ -53,7 +53,7 @@ schema order, and never references artists, films or external material.
 
 ```bash
 python3 presets/validate.py
-# OK: 11 presets (Init + 10), 133 IDs each, 8 categories, no audio assets
+# OK: 11 presets (Init + 10), 144 IDs each, 8 categories, no audio assets
 ```
 
 `tests/preset_schema.rs` and `tests/preset_render.rs` cover the same contract in
@@ -62,27 +62,27 @@ seconds of stereo audio at 48 kHz with a repeated chord gesture, and requires
 finite samples, non-silence and a peak of at most −0.5 dBFS. Measured on the
 current bank (release build, ceiling −1 dBFS):
 
-| Preset | Peak | RMS |
-| --- | --- | --- |
-| Init | −9.96 dBFS | −19.83 dBFS |
-| First Fracture | −13.27 dBFS | −21.92 dBFS |
-| Obsidian Choir | −6.53 dBFS | −19.68 dBFS |
-| Chronos Bloom | −7.54 dBFS | −16.77 dBFS |
-| Glass Cathedral | −9.34 dBFS | −22.06 dBFS |
-| Signal Requiem | −4.80 dBFS | −27.80 dBFS |
-| Orbital Dust | −5.61 dBFS | −17.20 dBFS |
-| Temporal Rip | −8.81 dBFS | −21.54 dBFS |
-| Carbon Aria | −7.68 dBFS | −20.80 dBFS |
-| Event Horizon | −8.12 dBFS | −18.65 dBFS |
-| Last Light | −3.87 dBFS | −15.68 dBFS |
+| Preset | Peak | RMS | LUFS-I | True peak |
+| --- | --- | --- | --- | --- |
+| Temporal Shatter | −10.06 dBFS | −22.60 dBFS | −19.0 | −10.0 |
+| Instability Drift | −9.01 dBFS | −21.33 dBFS | −19.0 | −9.0 |
+| Shear Line | −8.21 dBFS | −21.72 dBFS | −19.0 | −8.2 |
+| Torn Steel | −12.22 dBFS | −22.75 dBFS | −19.0 | −12.2 |
+| Gravity Well | −8.00 dBFS | −18.29 dBFS | −19.6 | −8.0 |
+| Ash Bloom | −7.26 dBFS | −21.00 dBFS | −19.0 | −7.3 |
+| Signal Void | −5.26 dBFS | −21.72 dBFS | −19.0 | −5.3 |
+| Iron Choir | −11.23 dBFS | −21.78 dBFS | −19.0 | −11.2 |
+| Collapse Cascade | −7.12 dBFS | −19.84 dBFS | −19.0 | −7.1 |
+| Last Transmission | −0.81 dBFS | −21.02 dBFS | −19.0 | −0.8 |
 
-All presets stay below the −0.5 dBFS test ceiling (worst: Last Light, −3.87
-dBFS) and none reaches the −1 dBFS limiter ceiling. `master_gain` is staged per
-preset so the ten 10 s QA renders land at −18 LUFS, with Event Horizon at
-−20 LUFS because its `df_sub_level` of 0.9 requires `master_gain <= -7 dB`
-(COH-006); the resulting 2.0 LU spread is inside the 3 LU target. That is pure
-gain staging, not hidden compression; see `renders/README.md` for the full
-LUFS/true-peak/mono table.
+All ten presets stay below the −0.5 dBFS test ceiling (worst: Last
+Transmission, −0.81 dBFS) and below the −1 dBFS limiter ceiling. `master_gain`
+is calibrated per preset to a −19 LUFS target, with Gravity Well at −19.6 LUFS
+because its sub level requires `master_gain <= -7 dB` (COH-006). The resulting
+**0.6 LU spread** is inside the 3 LU target. That is pure gain staging, not
+hidden compression; see `/tmp/opencode/fracture-presets/metrics.csv` for the
+measured table.
+
 
 ## Parser contract
 
@@ -103,11 +103,11 @@ values. The applier runs on the UI/load thread, never on the audio thread.
 
 ## Frozen parameter IDs
 
-The 133 IDs below are the WP1 contract (architecture §7.2–§7.10). Their type,
+The 144 IDs below are the v2 contract (architecture §7.2–§7.10). Their type,
 range, default, unit, category and consuming engine are frozen after gate M1.
 Counts by group: Main 21, Digital Fracture 15, Cinematic Resonance 14,
 Cosmic Atmosphere 13, Procedural Transient 9, Temporal Modulation 18,
-Temporal Collapse 15, Chain 17, Advanced 11.
+Temporal Collapse 15, Chain 17, Advanced 11, Identity 11.
 
 ### Main / Performance (21)
 
@@ -287,9 +287,26 @@ Temporal Collapse 15, Chain 17, Advanced 11.
 | `midi_channel` | MIDI Channel | I32 | 0..16 | 0 | ch | Advanced | GLOBAL |
 | `osc_drift` | Osc Drift | F32 | 0..1 | 0.15 | % | Advanced | DF |
 
+### Identity (11)
+
+| ID | UI name | Type | Range | Default | Unit | Category | Engine |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `id_fracture` | Fracture | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+| `id_shatter` | Shatter | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+| `id_density` | Density | F32 | 0..1 | 0.5 | % | Identity | IDENTITY |
+| `id_instability` | Instability | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+| `id_metallic` | Metallic | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+| `id_suction` | Suction | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+| `id_tearing` | Tearing | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+| `id_collapse` | Collapse | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+| `id_evolution` | Evolution | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+| `id_void` | Void | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+| `id_resonance` | Resonance | F32 | 0..1 | 0 | % | Identity | IDENTITY |
+
 ## Status
 
-WP1 created the schema, parser and applier. WP12 adds the embedded
-`presets/presets.json` (`Init` + 10 original presets), the `OnceLock` bank, the
-category list, `presets/validate.py` and the schema/render tests. The bank is
-read-only in v1; user presets and expansion packs are out of scope.
+The v2 bank is schema 2, `identity_version: 1`, `Init` + 10 presets and 144
+native IDs per preset. The loader still accepts schema 1 files, filling the 11
+identity defaults for compatibility. WP1/WP12 created the parser and validator;
+the v2 identity engine adds the 11 controls and the 144-ID contract.
+

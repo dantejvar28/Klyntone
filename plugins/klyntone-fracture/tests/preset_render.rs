@@ -213,7 +213,7 @@ fn all_presets_render_finite_audible_and_with_headroom() {
 
 #[test]
 fn signature_presets_render_inside_the_contract() {
-    for name in ["First Fracture", "Temporal Rip", "Event Horizon"] {
+    for name in ["Temporal Shatter", "Torn Steel", "Gravity Well"] {
         let preset = presets()
             .iter()
             .find(|preset| preset.name == name)
@@ -242,8 +242,8 @@ fn signature_presets_render_inside_the_contract() {
 fn rendering_a_preset_is_repeatable() {
     let preset = presets()
         .iter()
-        .find(|preset| preset.name == "First Fracture")
-        .expect("First Fracture present");
+        .find(|preset| preset.name == "Temporal Shatter")
+        .expect("Temporal Shatter present");
     let first = render_preset(preset);
     let second = render_preset(preset);
     assert_eq!(first.peak.to_bits(), second.peak.to_bits());

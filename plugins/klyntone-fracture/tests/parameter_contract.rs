@@ -1,4 +1,4 @@
-//! WP1 contract tests for the frozen 133-parameter surface.
+//! WP1 contract tests for the frozen 144-parameter surface.
 //!
 //! These tests are intentionally loud: any changed count, ID, type, range,
 //! default, unit, category, engine, enum label or macro formula fails here
@@ -89,7 +89,7 @@ fn param_meta(pointer: ParamPtr) -> ParamMeta {
 }
 
 #[test]
-fn param_map_has_133_unique_ids() {
+fn param_map_has_144_unique_ids() {
     let params = FractureParamsNicePlug::default();
     let map = params.param_map();
     assert_eq!(map.len(), PARAM_COUNT);
@@ -117,6 +117,7 @@ fn group_counts_are_frozen() {
         (ParamGroup::Tc, 15),
         (ParamGroup::Chain, 17),
         (ParamGroup::Adv, 11),
+        (ParamGroup::Identity, 11),
     ];
     for (group, count) in expected {
         let actual = PARAM_SPECS
@@ -125,7 +126,7 @@ fn group_counts_are_frozen() {
             .count();
         assert_eq!(actual, count, "{group:?}");
     }
-    assert_eq!(expected.iter().map(|(_, count)| count).sum::<usize>(), 133);
+    assert_eq!(expected.iter().map(|(_, count)| count).sum::<usize>(), 144);
 }
 
 #[test]
@@ -141,6 +142,7 @@ fn categories_and_engines_are_frozen() {
     assert_eq!(category(ParamCategory::Synthesis), 68);
     assert_eq!(category(ParamCategory::Temporal), 33);
     assert_eq!(category(ParamCategory::Advanced), 10);
+    assert_eq!(category(ParamCategory::Identity), 11);
 
     let engine = |value| {
         PARAM_SPECS
@@ -157,6 +159,7 @@ fn categories_and_engines_are_frozen() {
     assert_eq!(engine(ParamEngine::Tc), 18);
     assert_eq!(engine(ParamEngine::Chain), 22);
     assert_eq!(engine(ParamEngine::Adv), 5);
+    assert_eq!(engine(ParamEngine::Identity), 11);
 }
 
 fn expected_engine(id: &str) -> ParamEngine {
@@ -173,6 +176,7 @@ fn expected_engine(id: &str) -> ParamEngine {
         | "key_track" | "velocity_sens" | "aftertouch_vca" | "voice_steal_mode"
         | "mono_retrigger" | "midi_channel" => ParamEngine::Global,
         "oversample" | "quality" | "rng_seed" | "smoothing_ms" | "dc_block_on" => ParamEngine::Adv,
+        _ if id.starts_with("id_") => ParamEngine::Identity,
         _ if id.starts_with("df_") => ParamEngine::Df,
         _ if id.starts_with("cr_") => ParamEngine::Cr,
         _ if id.starts_with("ca_") => ParamEngine::Ca,
@@ -204,6 +208,7 @@ fn expected_category(spec: &klyntone_fracture::params::ParamSpec) -> ParamCatego
             | ParamGroup::Chain => ParamCategory::Synthesis,
             ParamGroup::Tm | ParamGroup::Tc => ParamCategory::Temporal,
             ParamGroup::Adv => ParamCategory::Advanced,
+            ParamGroup::Identity => ParamCategory::Identity,
         },
     }
 }
@@ -412,7 +417,7 @@ fn effective_applies_aftertouch_modwheel_and_key_track() {
 #[test]
 fn preset_schema_constants_are_stable() {
     assert_eq!(PRESET_SCHEMA, "klyntone.fracture.presets");
-    assert_eq!(PRESET_VERSION, 1);
+    assert_eq!(PRESET_VERSION, 2);
 }
 
 #[test]

@@ -1,45 +1,59 @@
-# Fracture — Especificación de presets
+# Fracture — Especificación de presets: Cinematic Temporal Distortion
 
 | Campo | Valor |
 | --- | --- |
 | Documento | Especificación de presets de fábrica |
-| Versión | 1.0 |
-| Fecha | 2026-12-04 |
-| Fuente normativa | `docs/temporal-fracture/TEMPORAL_FRACTURE_ARCHITECTURE.md` §6, §7, §8.9 y §11 |
-| Estado | Especificación de diseño; no implementa código |
-| Alcance | 10 presets iniciales, preset `Init`, schema JSON, validación, packs y criterios musicales |
-| Contrato | Exactamente 133 IDs, rangos y defaults de §7; sin parámetros nuevos |
+| Versión | 2.0 |
+| Fecha | 2026-12-05 |
+| Identidad | Cinematic Temporal Distortion (capa A–E, cinco etapas) |
+| Fuentes normativas | `TEMPORAL_FRACTURE_SONIC_IDENTITY.md`, `TEMPORAL_FRACTURE_SOUND_DESIGN_REFERENCE.md`, `TEMPORAL_FRACTURE_ARCHITECTURE.md` §6–§7, `TEMPORAL_FRACTURE_DSP_SPEC.md` §2–§8 |
+| Estado | Especificación de diseño; no implementa código ni audio |
+| Alcance | Banco `Init + 10`, schema v2, 144 IDs, recetas de los 6 estímulos, capas A–E, validación y criterios musicales |
+| Contrato | Exactamente **144 IDs** = 133 existentes + 11 `id_*`; valores nativos; sin parámetros nuevos fuera de ese contrato |
 
-> **Regla de lectura.** §7 y `parameter_contract.rs` son la fuente de verdad de IDs,
-> tipos, rangos y defaults. Este documento fija los valores de sonido, el schema
-> de presets, la validación y los criterios de aceptación. Si hay divergencia,
-> gana §7 y el test de contrato; el conflicto debe corregirse en este documento,
-> nunca relajando el contrato.
+> **Regla de lectura.** §7 de la arquitectura y `parameter_contract.rs` son la
+> fuente de verdad de IDs, tipos, rangos y defaults. Este documento fija los
+> valores de sonido, el schema de presets, la coherencia de capas y silencio, las
+> recetas de estímulos y la validación. Si hay divergencia, gana §7 y el test de
+> contrato; el conflicto se corrige aquí, nunca relajando el contrato.
 
 ---
 
 ## 0. Resumen ejecutivo
 
-Fracture tendrá un banco inicial de **10 presets originales**, repartidos
-en las **8 categorías** de §11.1. Cada preset es una configuración de parámetros
-—no un contenido— y se renderiza **100 % con DSP propio**: Digital Fracture (DF),
-Cinematic Resonance (CR), Cosmic Atmosphere (CA), Procedural Transient (PT),
-Temporal Modulation (TM), Temporal Collapse (TC) y Chain.
+Fracture deja de ser “un sintetizador con efectos” y pasa a ser **un objeto que
+pierde y recupera el tiempo**. El banco de fábrica se rediseña por completo para
+esa identidad: **Init + 10 presets originales**, todos escritos con **144 valores
+nativos** y schema **v2**.
 
 Decisiones cerradas:
 
-1. **Cero samples, cero melodías, cero material externo.** No hay `.wav`,
-   `.sfz`, `.mid`, IRs, wavetables grabadas ni base64 de audio en `presets/`.
-2. **Los 10 presets escriben los 133 IDs** en el banco de fábrica. El parser
-   permite omitir IDs, pero la política de fábrica exige serialización completa
-   para que un cambio de default no altere un preset histórico.
-3. **Los seis macros quedan en `0.5` (neutro) en el banco inicial.** Así los
-   valores de las tablas son el sonido efectivo al cargar. Los macros son
-   performance en vivo, no una corrección encubierta del preset.
-4. **Cada preset tiene un gesto claro y 2–3 motores protagonistas.** No se
-   aceptan presets que sean “todo un poco”.
-5. **La validación es automática y bloqueante.** Sin banco válido, sin render
-   finito, sin headroom y sin contraste, no hay release.
+1. **El banco se rediseña, no se remezcla.** Ningún preset del banco anterior se
+   copia, transporta ni reutiliza con otro nombre. Nombres, gestos, valores y
+   descripciones son nuevos.
+2. **144 IDs por preset.** 133 IDs existentes + 11 controles de identidad
+   (`id_fracture`, `id_shatter`, `id_density`, `id_instability`, `id_metallic`,
+   `id_suction`, `id_tearing`, `id_collapse`, `id_evolution`, `id_void`,
+   `id_resonance`). El parser acepta presets parciales, pero la política de
+   fábrica exige serialización completa para que un cambio de default no altere
+   un preset histórico.
+3. **Schema v2.** `version: 2`, `identity_version: 1`, bloque `identity` con los
+   11 controles y bloque `layers` con la presencia A–E. Un preset v1 carga con
+   los `id_*` en su default de compatibilidad y suena como v0.2.1.
+4. **Cero samples, cero melodías, cero material externo.** No hay `.wav`,
+   `.aif`, `.flac`, `.sfz`, `.sf2`, `.mid`, IRs, wavetables grabadas ni base64
+   de audio en `presets/`.
+5. **Cada preset cuenta una etapa.** Un gesto dominante, 2–3 capas
+   protagonistas y una etapa declarada. No se aceptan presets “todo un poco”.
+6. **La irregularidad es una distribución, no un valor aleatorio por sample.**
+   Los presets fijan semilla, densidad y jitter; el scheduler produce intervalos
+   log-normales con refractory, gaps y silencios.
+7. **La validación es automática y bloqueante.** Sin 144 IDs, schema v2,
+   coherencia de capas/silencio, renders finitos y contraste, no hay release.
+
+El preset de firma es **`Fracture / Temporal Shatter`**: micro-stutter irregular,
+tearing metálico, succión, fragmentación, silencios, desintegración y collapse en
+un solo gesto de 8 s. §6.5 fija sus criterios de aceptación.
 
 ---
 
@@ -47,80 +61,96 @@ Decisiones cerradas:
 
 ### 1.1 Un preset es una configuración, no un contenido
 
-Un preset de Fracture es un mapa de **133 valores nativos** aplicado a
-un motor determinista. No contiene audio, no contiene eventos MIDI, no contiene
-scripts y no selecciona samples. El sonido nace de:
+Un preset de Fracture es un mapa de **144 valores nativos** aplicado a un motor
+determinista. No contiene audio, eventos MIDI, scripts, rutas ni samples. El
+sonido nace de:
 
-- osciladores y ruido de DF;
+- osciladores, sub y ruido de DF;
 - banco modal de CR;
-- air voices y formantes de CA;
-- burst de PT;
-- LFOs, step sequencer, chaos y drift de TM;
-- delay/diffusion/freeze de TC;
-- drive, EQ, chorus, reverb y limiter de Chain.
+- air voices, formantes y coro de CA;
+- ataques y micro-eventos de PT;
+- LFOs, step, chaos y drift de TM;
+- delay, difusión, freeze y blur de TC;
+- drive, EQ, chorus, reverb y limiter de Chain;
+- scheduler C0–C4 y capas A–E de la identidad.
 
-Un preset debe poder renderizarse offline, sin host, sin UI y sin red, con una
-semilla fija, y producir el mismo resultado. Si un preset necesita un archivo
-externo para sonar, está mal diseñado.
+Un preset debe renderizar offline, sin host, sin UI y sin red, con semilla fija.
+Si necesita un archivo externo para sonar, está mal diseñado.
 
 ### 1.2 Principios de diseño
 
 | # | Principio | Implicación práctica |
 | --- | --- | --- |
-| P1 | **100 % DSP** | Todo se sintetiza en los motores de §6. Prohibido samplear, resamplear material de terceros o cargar IRs. |
-| P2 | **Originalidad** | Nombres, descripciones y sonidos propios. Sin nombres de películas, artistas, marcas, compositores, canciones ni melodías reconocibles. |
-| P3 | **Un gesto por preset** | Impacto, drone, pulso, vidrio, noir, cosmic, collapse o híbrido. El oyente debe identificar la intención en menos de 10 s. |
-| P4 | **2–3 motores protagonistas** | Un motor principal y uno o dos de apoyo. Los demás existen para contexto, no para diluir. |
-| P5 | **Contraste antes que cantidad** | Es mejor 10 presets muy distintos que 30 variaciones del mismo pad. |
-| P6 | **Espacio negativo** | No llenar todo el espectro. Dejar aire, dinámica y silencio. El reverb no es una excusa para tapar diseño. |
-| P7 | **Headroom primero** | `limiter_on=true`, `limiter_ceiling_db=-1.0`, `master_gain` conservador. El clip no es un efecto de diseño. |
-| P8 | **Reproducibilidad** | `rng_seed` fijo, sin aleatoriedad de pared, sin `Instant::now`, sin decisiones dependientes de la UI. |
-| P9 | **Macros neutros en fábrica** | `macro_* = 0.5`. El preset suena como dice la tabla; el macro es una variación expresiva. |
-| P10 | **Categoría como promesa** | Si dice `Glass`, debe sonar a vidrio inarmónico; si dice `Noir`, debe ser oscuro y escaso. |
+| P1 | **Tiempo, no textura** | El evento temporal debe oírse sin reverb ni saturación. Si al quitarlas queda un pad, el preset falla. |
+| P2 | **Irregularidad controlada** | IOI log-normal, refractory, gaps asimétricos y variación por evento. Prohibida la grilla exacta y el machine-gun. |
+| P3 | **Contraste** | Cada gesto tiene impacto, densidad y silencio. Prohibida la pared constante. |
+| P4 | **Capas con función** | A shatter, B tearing, C succión, D desintegración, E impacto/silencio. Máximo 3 capas dominantes. |
+| P5 | **Separación espectral** | Cada capa tiene banda y centro; A y B no compiten de forma estática en 4–6 kHz. |
+| P6 | **Mono seguro** | Sub e impacto en mono; el ancho no destruye la suma. |
+| P7 | **Reproducibilidad** | `rng_seed` fijo, `voice_seed`/`stream_seed`, sin tiempo de pared ni orden de UI. |
+| P8 | **Headroom primero** | `limiter_on=true`, `limiter_ceiling_db=-1.0`, `master_gain` conservador. El clip no es diseño. |
+| P9 | **Originalidad** | Nombres, descripciones y gestos propios; sin marcas, películas, artistas ni melodías. |
+| P10 | **Categoría como promesa** | Si dice `Glass`, suena inarmónico; si dice `Noir`, es oscuro y escaso. |
 
-### 1.3 Categorías
+### 1.3 Etapas de identidad
 
-Las 8 categorías son exactamente las de §11.1. No se agregan categorías en v1.
+| Etapa | `stage_hint` | FRACTURE | Intención | Densidad | Silencio |
+| --- | --- | ---: | --- | ---: | --- |
+| 1 Instability | `instability` | 0.00–0.18 | Presión; algo no está bien | 1–3/s | 0–10 ms |
+| 2 Temporal Distortion | `temporal_distortion` | 0.18–0.42 | El tiempo se estira y se adelanta | 3–8/s | 10–30 ms |
+| 3 Fracture | `fracture` | 0.42–0.68 | La estructura se rompe | 8–18/s | 15–50 ms |
+| 4 Collapse | `collapse` | 0.68–0.88 | Todo cae hacia adentro | 12–30/s | 30–80 ms |
+| 5 Void | `void` | 0.88–1.00 | Silencio que sigue sonando | 0–3/s | 120–600 ms |
 
-| Categoría | Promesa sonora | Motores típicos | Gestos que la muestran | Evitar |
+La etapa se expresa con `stage_hint` y con la mezcla de capas, no con un
+parámetro nuevo. `stage_hint` es metadata de curación y validación; no reemplaza
+a `id_fracture`.
+
+### 1.4 Capas A–E
+
+| Capa | Nombre | Función | Banda / centro | Controles principales |
 | --- | --- | --- | --- | --- |
-| **Impact** | Ataque definido, cuerpo corto, cola controlada | PT + CR + DF | G1, G10 | Pads largos sin ataque |
-| **Drone** | Sostenido, denso, movimiento lento, gravedad | CA + CR + DF | G3, G7 | Ritmo explícito, ataques duros |
-| **Pulse** | Pulso sincronizado, filtro rítmico, rebote | TM + TC + CR | G5, G6 | Drone estático |
-| **Glass** | Inarmónico, brillante pero controlado, ancho | CR + CA | G2, G8 | Agudos ásperos o aliasing |
-| **Noir** | Oscuro, íntimo, escaso, textura de madera/aire | DF + CR + TC | G4, G10 | Lead brillante, exceso de reverb |
-| **Cosmic** | Aire, ruido, deriva muy lenta, enorme espacio | CA + TM2 + Chain | G3, G7 | Ataques claros, ritmo |
-| **Collapse** | Smear, freeze, repetición difusa, inestabilidad controlada | TC + TM | G9, G6 | Caos sin límite, NaN, clip |
-| **Hybrid** | Voz sintética sobre cuerpo acústico | CA + CR + Chain | G4, G10 | Pad genérico sin identidad |
+| **A** | Temporal Shatter | Micro-eventos y bursts; el ataque que no llega a ser nota | 300 Hz–9 kHz; centro 1.5–6 kHz | `id_shatter`, `id_density`, `id_instability`, PT |
+| **B** | Metallic Tearing | Metal que se estira y se rompe; pitch inestable | 120 Hz–14 kHz; centro 2–8 kHz | `id_metallic`, `id_tearing`, CR, DF fold |
+| **C** | Spatial Suction | Gravedad, sub drop, implosión y estrechamiento | 20–250 Hz + aire 1–8 kHz | `id_suction`, DF sub, TC, reverb predelay |
+| **D** | Spectral Disintegration | Memoria: freeze, grano, polvo, fase que no avanza | 250 Hz–16 kHz; centro 1–5 kHz | `id_collapse`, `id_evolution`, TC, CA |
+| **E** | Cinematic Impact / Silence | Puntuación, ducking y silencio compuesto | 20–60 Hz + click 1–8 kHz | `id_void`, limiter, reverb ducking |
 
-### 1.4 Cómo suenan los presets
+Regla de mezcla: **una capa domina, una contrapunta, una desaparece**. Si A, B,
+C y D están al mismo nivel, el oyente no distingue ninguna.
 
-El banco inicial no es una demo de features: es un recorrido por el instrumento.
-Los presets de `Impact`, `Pulse` y `Glass` muestran ataque, ritmo y brillo. Los
-de `Drone`, `Cosmic` y `Noir` muestran sostenido, aire y silencio. `Collapse`
-muestra la firma del instrumento. `Hybrid` muestra que CA y CR pueden convivir
-sin sonar a dos capas pegadas.
+### 1.5 Categorías
 
-La estética global es **cinematográfica, orgánica y oscura**, con contraste:
-- Impact y Pulse tienen transientes claros y poca reverb comparativa.
-- Drone y Cosmic tienen colas largas y movimiento lento.
-- Glass y Hybrid tienen material inarmónico/formántico, pero con damping.
-- Noir y Collapse tienen menos eventos y más textura.
+Las 8 categorías de host de §11.1 se conservan como contrato de UI/búsqueda. La
+identidad se expresa con `stage_hint`, tags y capas; no se inventan categorías
+nuevas en v2.
 
-### 1.5 Prohibiciones duras
+| Categoría | Promesa sonora en la nueva identidad | Presets del banco |
+| --- | --- | --- |
+| **Impact** | Ataque físico, sub, silencio y cola | 1 Temporal Shatter |
+| **Drone** | Presión sostenida, gravedad, freeze | 5 Gravity Well, 9 Collapse Cascade |
+| **Pulse** | Micro-pulsos irregulares, no arpegio | 3 Shear Line |
+| **Glass** | Inarmónico, tearing, brillo controlado | 4 Torn Steel |
+| **Noir** | Oscuro, escaso, íntimo, aire | 2 Instability Drift, 10 Last Transmission |
+| **Cosmic** | Aire, polvo, deriva y desintegración | 6 Ash Bloom |
+| **Collapse** | Freeze, blur, caída y silencio | 7 Signal Void |
+| **Hybrid** | Material + voz/aire + cuerpo modal | 8 Iron Choir |
 
-- Sin samples, sin IRs, sin wavetables grabadas, sin audio embebido.
-- Sin archivos `.wav`, `.aif`, `.flac`, `.sfz`, `.sf2`, `.mid` en `presets/`.
-- Sin melodías, riffs, leitmotifs ni citas musicales.
+### 1.6 Prohibiciones duras
+
+- Sin samples, IRs, wavetables grabadas ni audio embebido.
+- Sin archivos de audio o MIDI en `presets/`.
+- Sin melodías, riffs, leitmotifs, citas ni progresiones reconocibles.
 - Sin nombres de películas, series, artistas, compositores, marcas o plugins.
-- Sin parámetros fuera de los 133 IDs de §7.
+- Sin parámetros fuera de los 144 IDs del contrato.
 - Sin valores normalizados: el schema usa valores nativos.
 - Sin código, expresiones, scripts ni rutas externas dentro del preset.
-- Sin “modos ocultos” de DSP que no estén descritos en §6/§7.
+- Sin “modos ocultos” de DSP que no estén en §6/§7.
+- Sin presets que sean variaciones de otro con otro nombre.
 
 ---
 
-## 2. Schema JSON
+## 2. Schema JSON v2
 
 ### 2.1 Envelope del banco
 
@@ -129,42 +159,46 @@ La estética global es **cinematográfica, orgánica y oscura**, con contraste:
 | Campo | Tipo | Obligatorio | Regla |
 | --- | --- | --- | --- |
 | `schema` | string | Sí | Constante `"klyntone.fracture.presets"`. |
-| `version` | int | Sí | `1` para este contrato. Un cambio incompatible sube a `2` con migrador. |
-| `engine` | string | Sí | `"Klyntone Fracture 0.1.0"` o el build exacto que generó el banco. |
+| `version` | int | Sí | `2` para este contrato. |
+| `identity_version` | int | Sí | `1` para Cinematic Temporal Distortion. |
+| `engine` | string | Sí | Build exacto que generó el banco. |
 | `value_format` | string | Sí | Constante `"native"`. `"normalized"` se rechaza. |
-| `author` | string | No | Autor del banco; default `"Klyntone"`. No afecta audio. |
-| `categories` | string[] | Sí | Exactamente las 8 categorías de §1.3, en ese orden. |
-| `pack` | string | No | Nombre del pack de expansión. Ausente en el banco core. |
-| `pack_version` | int | No | Versión del pack; requerido si existe `pack`. |
-| `license` | string | No | Licencia del pack; default `"CC0-1.0"` para packs internos. |
-| `presets` | object[] | Sí | 10 objetos en el banco core; 8–12 por pack de expansión. |
+| `author` | string | No | Default `"Klyntone"`. No afecta audio. |
+| `categories` | string[] | Sí | Exactamente las 8 categorías de §1.5, en ese orden. |
+| `pack` | string | No | Pack de expansión; ausente en el core. |
+| `pack_version` | int | No | Requerido si existe `pack`. |
+| `license` | string | No | Default `"CC0-1.0"` para packs internos. |
+| `presets` | object[] | Sí | 10 objetos en el core; 8–12 por pack. |
+| `init` | object | No | Estado `Init`; si existe, no cuenta como preset del banco. |
 
 ### 2.2 Objeto preset
 
 | Campo | Tipo | Obligatorio | Regla |
 | --- | --- | --- | --- |
-| `name` | string | Sí | Único en el banco. 1–48 caracteres, sin espacios al inicio/fin. |
+| `name` | string | Sí | Único. 1–48 chars, sin espacios extremos. |
 | `category` | string | Sí | Una de las 8 categorías. |
-| `author` | string | No | Override del autor del banco. 1–64 caracteres. |
-| `description` | string | Sí | 1–160 caracteres. Describe sonido, no artistas ni películas. |
+| `stage_hint` | string | Sí | `instability`, `temporal_distortion`, `fracture`, `collapse` o `void`. |
+| `description` | string | Sí | 1–160 chars. Describe sonido, no artistas ni películas. |
 | `tags` | string[] | Sí | 1–8 slugs `[a-z0-9-]`, sin duplicados. |
-| `values` | object | Sí | IDs nativos de §7. En fábrica, los 133 IDs. |
-| `macros` | object | No | Proyección de los 6 `macro_*`; si existe, debe coincidir con `values`. |
-| `pack` | string | No | Pack al que pertenece; ausente en core. |
-| `engine_min_version` | string | No | Semver mínimo del engine que reproduce el preset. |
+| `values` | object | Sí | 144 IDs nativos de §2.4. En fábrica, los 144. |
+| `identity` | object | Sí | Proyección de los 11 `id_*`; debe coincidir con `values`. |
+| `layers` | object | Sí | Presencia A–E, 5 claves 0..1; debe ser coherente con `values`. |
+| `macros` | object | No | Los 6 `macro_*` legacy; si existe, coincide con `values`. |
+| `spectral_target` | object | No | Objetivo de 5 bandas; metadata de validación. |
+| `author` | string | No | Override 1–64 chars. |
+| `engine_min_version` | string | No | Semver mínimo del engine. |
 
 ### 2.3 Valores nativos y tipos
 
-- `F32`: número JSON finito. Se acepta entero con valor entero, pero se
-  canoniza a decimal.
-- `I32`: entero JSON. `1.0` se acepta solo con warning y se canoniza a `1`.
-- `Bool`: `true` o `false`, nunca `0`/`1` ni `"true"`.
-- `null`, strings, arrays y objetos dentro de `values` se rechazan.
+- `F32`: número JSON finito; se canoniza a decimal.
+- `I32`: entero JSON; `1.0` solo con warning y se canoniza a `1`.
+- `Bool`: `true`/`false`, nunca `0`/`1` ni `"true"`.
+- `null`, arrays, strings y objetos dentro de `values` se rechazan.
 - `NaN`, `Infinity` y `-Infinity` no son JSON válido y se rechazan.
-- Los valores son **nativos** (dB, ms, Hz, %, segundos, cents, semitonos), no
-  normalizados 0..1 salvo los parámetros cuyo rango nativo ya es 0..1.
+- Los valores son nativos (dB, ms, Hz, %, s, cents, st), no 0..1 salvo los
+  parámetros cuyo rango nativo ya es 0..1.
 
-Dominios de enums:
+Dominios de enums (sin cambios respecto de §7):
 
 | ID | Valores |
 | --- | --- |
@@ -184,1034 +218,1382 @@ Dominios de enums:
 | `voice_steal_mode` | 0 Oldest, 1 Quietest, 2 Lowest |
 | `midi_channel` | 0 Omni, 1..16 filtro; MPE requiere 0 |
 
-### 2.4 Ejemplo válido
+### 2.4 Los 11 controles de identidad
 
-Ejemplo didáctico abreviado. El banco de fábrica serializa los 133 IDs; aquí se
-omiten IDs para mostrar que el parser los resuelve a su default.
+Todos son `F32` en 0..1. Se agregan **al final** del contrato, después de los 133
+existentes. No se renombra ni se reutiliza ningún ID.
+
+| ID | Default | Tipo | Destino principal | Efecto audible | Curva |
+| --- | ---: | --- | --- | --- | --- |
+| `id_fracture` | 0.00 | M | Etapa + capas A/B/C | De estable a roto | S, meseta 0.42–0.68 |
+| `id_shatter` | 0.00 | E | Capa A / burst generator | Más micro-pulsos y bursts | Exponencial |
+| `id_density` | 0.50 | E | Scheduler | Más eventos por segundo | Logarítmica |
+| `id_instability` | 0.00 | E | Clocks + resets | Más jitter y pérdida de fase | Lineal con umbral |
+| `id_metallic` | 0.00 | E | Capa B + CR | Más metal inarmónico | Exponencial |
+| `id_suction` | 0.00 | E | Capa C | Más reverse/implosión | Cuadrática |
+| `id_tearing` | 0.00 | E | Capa B / PM + fase | Más desgarro espectral | Exponencial |
+| `id_collapse` | 0.00 | M | TC + capas C/D | Más freeze, smear y caída | S, con histéresis |
+| `id_evolution` | 0.00 | M | Etapa / drift | El gesto deriva solo | Lineal lenta |
+| `id_void` | 0.00 | M | Capa E + reverb | Más silencio y espacio negativo | Cuadrática |
+| `id_resonance` | 0.00 | H | CR + capas B/D | Más cuerpo y cola modal | Logarítmica |
+
+`id_density = 0.50` es neutro porque el scheduler existe solo cuando
+`id_fracture > 0`. El resto en 0.00 conserva el sonido v0.2.1.
+
+### 2.5 Ejemplo válido abreviado
 
 ```json
 {
   "schema": "klyntone.fracture.presets",
-  "version": 1,
-  "engine": "Klyntone Fracture 0.1.0",
+  "version": 2,
+  "identity_version": 1,
+  "engine": "Klyntone Fracture 0.3.0",
   "value_format": "native",
   "author": "Klyntone",
   "categories": ["Impact", "Drone", "Pulse", "Glass", "Noir", "Cosmic", "Collapse", "Hybrid"],
   "presets": [
     {
-      "name": "First Fracture",
+      "name": "Temporal Shatter",
       "category": "Impact",
-      "author": "Klyntone",
-      "description": "Golpe metálico con cuerpo resonante y cola de sala.",
-      "tags": ["impact", "metal", "cinematic"],
+      "stage_hint": "fracture",
+      "description": "Rotura temporal: micro-stutter irregular, metal, succión y un hueco con forma.",
+      "tags": ["temporal", "fracture", "metal", "silence"],
       "values": {
-        "master_gain": -6.0,
-        "df_level": 0.82,
-        "df_wave": 0,
-        "df_fracture": 0.55,
-        "df_fold": 0.35,
-        "cr_level": 0.70,
-        "cr_material": 2,
-        "cr_decay_s": 2.5,
-        "pt_character": 1,
-        "pt_level": 0.80,
-        "tc_amount": 0.15,
-        "tc_freeze": false,
-        "tc_routing": 0,
-        "reverb_mode": 1,
-        "reverb_mix": 0.28,
-        "macro_fracture": 0.5,
-        "macro_resonance": 0.5,
-        "macro_atmosphere": 0.5,
-        "macro_collapse": 0.5,
-        "macro_motion": 0.5,
-        "macro_tone": 0.5
+        "master_gain": -7.0,
+        "id_fracture": 0.62,
+        "id_shatter": 0.72,
+        "id_density": 0.58,
+        "id_instability": 0.46,
+        "id_metallic": 0.62,
+        "id_suction": 0.35,
+        "id_tearing": 0.58,
+        "id_collapse": 0.42,
+        "id_evolution": 0.50,
+        "id_void": 0.28,
+        "id_resonance": 0.55
+      },
+      "identity": {
+        "id_fracture": 0.62, "id_shatter": 0.72, "id_density": 0.58,
+        "id_instability": 0.46, "id_metallic": 0.62, "id_suction": 0.35,
+        "id_tearing": 0.58, "id_collapse": 0.42, "id_evolution": 0.50,
+        "id_void": 0.28, "id_resonance": 0.55
+      },
+      "layers": {
+        "a_shatter": 0.70, "b_tearing": 0.75, "c_suction": 0.45,
+        "d_disintegration": 0.25, "e_impact_silence": 0.20
       },
       "macros": {
-        "macro_fracture": 0.5,
-        "macro_resonance": 0.5,
-        "macro_atmosphere": 0.5,
-        "macro_collapse": 0.5,
-        "macro_motion": 0.5,
-        "macro_tone": 0.5
+        "macro_fracture": 0.5, "macro_resonance": 0.5, "macro_atmosphere": 0.5,
+        "macro_collapse": 0.5, "macro_motion": 0.5, "macro_tone": 0.5
       }
     }
   ]
 }
 ```
 
-### 2.5 Reglas de parseo
+El ejemplo omite IDs para mostrar el parser; el banco de fábrica serializa los
+144. `identity` y `layers` son proyecciones de `values`; no son la fuente.
 
-1. `schema`, `version`, `engine`, `value_format`, `categories` y `presets` son
-   obligatorios.
-2. `values` usa IDs de §7. Un ID desconocido se ignora con warning y **no**
-   rompe la carga. En modo fábrica, un ID desconocido es error.
-3. Un ID omitido se resuelve al default de §7. En modo fábrica, omitir un ID es
-   error de cobertura.
-4. Claves JSON duplicadas son error. El parser debe detectarlas con
-   `object_pairs_hook` o equivalente; no debe quedarse con la última.
+### 2.6 Reglas de parseo
+
+1. `schema`, `version`, `identity_version`, `engine`, `value_format`,
+   `categories` y `presets` son obligatorios.
+2. `values` usa IDs del contrato de 144. Un ID desconocido se ignora con warning
+   fuera de fábrica; en fábrica es error.
+3. Un ID omitido se resuelve al default. En fábrica, omitir un ID es error de
+   cobertura.
+4. Claves JSON duplicadas son error, detectadas con `object_pairs_hook`.
 5. Nombres de preset duplicados son error.
-6. `macros` es opcional. Si existe, debe contener exactamente los 6 IDs
-   `macro_*`, sin claves extra, y cada valor debe coincidir con `values`.
-7. Campos de metadata desconocidos se ignoran con warning; no se interpretan
-   como parámetros.
-8. `true`/`false` solo para bools; números para ints/floats; strings solo en
-   metadata.
-9. El banco embebido es de solo lectura. El estado del host guarda los valores
-   efectivos; no se reescribe el JSON embebido.
-10. `apply_preset` valida `is_finite` y aplica smoothing al cargar; un preset no
-    puede producir clicks por salto de parámetro.
+6. `identity` debe contener exactamente los 11 `id_*` y coincidir con `values`.
+7. `layers` debe contener exactamente las 5 claves A–E en 0..1 y ser coherente
+   con §4.4.
+8. `macros` es opcional; si existe, contiene exactamente los 6 `macro_*` y
+   coincide con `values`.
+9. Metadata desconocida se ignora con warning; no se interpreta como parámetro.
+10. El banco embebido es de solo lectura; el estado del host guarda lo efectivo.
+11. `apply_preset` valida `is_finite` y aplica smoothing; sin clicks de carga.
 
-### 2.6 Autor, tags, descripción y macros
+### 2.7 Compatibilidad y migración v1 → v2
 
-- **`author`**: metadata, no parámetro. Default `"Klyntone"`. Un preset puede
-  sobreescribirlo. No se usa para decisiones de audio.
-- **`tags`**: búsqueda y curación. Slugs en inglés, minúsculas, sin marcas. Ej.:
-  `["impact","metal","cinematic"]`.
-- **`description`**: una frase concreta. Ej.: “Golpe metálico con cuerpo corto y
-  cola de sala.” No “como Hans Zimmer” ni “tipo Blade Runner”.
-- **`macros`**: proyección de los seis `macro_*`. La fuente canónica es
-  `values`; `macros` existe para que la UI y el validador lean el bloque sin
-  recorrer 133 IDs. Si hay discrepancia, error.
-
-### 2.7 Compatibilidad y versionado
-
-- `version: 1` acepta los campos de metadata de §2.1/§2.2 como aditivos. No
-  agregan parámetros ni cambian el contrato de 133 IDs.
-- Un parámetro nuevo exige `version: 2`, migrador en `presets.rs` y actualización
-  de `parameter_contract.rs`. Nunca se reutiliza un ID.
-- Un ID obsoleto se mantiene hidden/deprecated o se elimina solo con bump de
-  schema y migración.
-- `engine_min_version` permite que un pack nuevo no cargue en un engine viejo.
-- El banco core no depende de packs; si un pack falta, la UI muestra “Preset
-  bank empty” y el engine usa defaults, sin bloquear audio.
+- `version: 1` (133 IDs) sigue siendo legible. Al cargar, los 11 `id_*` toman su
+  default de compatibilidad (`id_density = 0.50`; el resto 0.00) y suena igual
+  que v0.2.1.
+- `version: 2` agrega `identity_version`, `stage_hint`, `identity` y `layers`.
+  No agrega parámetros fuera de los 144.
+- Un preset v1 **no se migra automáticamente** a identidad. Una herramienta
+  explícita puede proponer valores, pero el usuario decide.
+- Un ID nuevo exige bump de contrato y migrador; nunca se reutiliza un ID.
+- Un ID obsoleto se mantiene hidden/deprecated o se elimina con migración.
+- `engine_min_version` evita que un pack nuevo cargue en un engine viejo.
 
 ---
 
-## 3. Los 10 presets iniciales
+## 3. Banco: Init + 10 presets
 
-### 3.1 Tabla resumen
+### 3.1 Política de serialización
 
-| # | Nombre | Categoría | Intención sonora | Motores protagonistas | Demos |
-| --- | --- | --- | --- | --- | --- |
-| 1 | **First Fracture** | Impact | Golpe metálico, cuerpo corto, cola de sala | PT + CR + DF | G1, G10 |
-| 2 | **Obsidian Choir** | Drone | Coro oscuro y cuerda frotada, movimiento lento | CA + CR | G3, G10 |
-| 3 | **Chronos Bloom** | Pulse | Floración rítmica sincronizada, filtro que respira | TM + TC + CR | G5, G6 |
-| 4 | **Glass Cathedral** | Glass | Vidrio inarmónico, espacio amplio, brillo controlado | CR + CA | G2, G8 |
-| 5 | **Signal Requiem** | Noir | Textura íntima, colapsada, madera y aire | DF + TC + CR | G4, G10 |
-| 6 | **Orbital Dust** | Cosmic | Polvo cósmico, deriva muy lenta, ruido y aire | CA + TM2 + Chain | G3, G7 |
-| 7 | **Temporal Rip** | Collapse | Colapso extremo, smear, repetición difusa | TC + TM | G9, G6 |
-| 8 | **Carbon Aria** | Hybrid | Voz sintética sobre madera, formantes y coro | CA + CR + Chain | G4, G10 |
-| 9 | **Event Horizon** | Drone | Sub enorme, freeze, gravedad, presión física | DF sub + TC + CR | G3, G9 |
-| 10 | **Last Light** | Noir | Textura escasa, final de película, silencio activo | CA + CR + Chain | G4, G6 |
+Cada preset de fábrica serializa **144 valores**:
 
-Ninguno usa nombres de películas, marcas, compositores ni material de terceros.
-Son nombres originales.
+1. los 133 IDs existentes en el orden actual del contrato;
+2. los 11 `id_*` al final, en el orden de §2.4;
+3. `identity` repite los 11 para lectura rápida y validación;
+4. `layers` repite la presencia A–E para lectura rápida y validación.
 
-### 3.2 Gestos de demo
+Las tablas de §3.4 listan **deltas respecto de `Init`**. Un ID no listado
+conserva el default de §7. El banco resuelto es `Init + delta`; el validador
+comprueba que el resultado tiene exactamente 144 IDs.
 
-Los gestos son fixtures de prueba, no contenido del preset. No son melodías
-reconocibles; son notas aisladas, acordes y controles.
+### 3.2 Tabla resumen
+
+| # | Nombre | Categoría | Etapa | Intención | Capas dominantes | Estímulo |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | **Temporal Shatter** | Impact | Fracture | Firma: rotura, metal, caída, hueco | A/B/C | R5 |
+| 2 | **Instability Drift** | Noir | Instability | Presión y hesitación; algo falla | A/C | R1 |
+| 3 | **Shear Line** | Pulse | Temporal Distortion | El pulso se estira y se adelanta | A/B | R1 |
+| 4 | **Torn Steel** | Glass | Fracture | Metal que se dobla y se rompe | B | R2 |
+| 5 | **Gravity Well** | Drone | Collapse | Caída lenta, sub drop, implosión | C/D | R3 |
+| 6 | **Ash Bloom** | Cosmic | Void | Polvo, freeze y memoria | D/E | R4 |
+| 7 | **Signal Void** | Collapse | Void | Silencio con forma y cola cortada | D/E | R6 |
+| 8 | **Iron Choir** | Hybrid | Collapse | Metal + coro congelado | B/D | R4 |
+| 9 | **Collapse Cascade** | Drone | Collapse | Pérdida de tiempo por acumulación | C/D/E | R6 |
+| 10 | **Last Transmission** | Noir | Void | Textura escasa, final, aire | D/E | R6 |
+
+Ninguno reutiliza nombres, valores ni gestos del banco v1. No hay melodías: los
+estímulos son notas aisladas, acordes y controles.
+
+> **Preset de firma.** El preset 1 se muestra en la UI como **Fracture /
+> Temporal Shatter**; su campo `name` es `Temporal Shatter` para cumplir el
+> límite de 48 caracteres y la unicidad del banco. Es el preset de referencia
+> de los siete criterios de §6.6.
+
+### 3.3 Gestos de demo
+
+Los gestos son fixtures de prueba, no contenido. No son melodías.
 
 | ID | Gesto | MIDI / control | Qué evalúa |
 | --- | --- | --- | --- |
-| **G1** | Impacto | C2, vel 110, gate 1/16, 6 s de cola | Ataque, cuerpo, cola, peak |
-| **G2** | Acorde | C2 + G2 + C3 + E3, vel 90, 1.5 s, release 3 s | Densidad, estéreo, resonancia |
-| **G3** | Pad | C2 + G2 + C3, vel 70, 12 s, CC1 0→127→0 | Evolución, aire, cola larga |
-| **G4** | Notas aisladas | C2, F#2, C3, F#3; 1 s cada una, 1 s de silencio | Key tracking, timbre por nota |
-| **G5** | Pulso | 120 BPM, C2 en 1/8 durante 8 compases, acentos | Sync, pulso, filtro, groove |
-| **G6** | Macro sweep | Sostener G3; barrer cada macro 0→1→0 en 8 s | Rango, clamp, musicalidad |
-| **G7** | Sin transporte | G3 con transporte detenido | Free-run, fallback 120 BPM |
-| **G8** | Mono/width | G2; sumar a mono; automatizar `master_width` 0→2 | Compatibilidad mono, fase |
-| **G9** | Freeze | G2; `tc_freeze` off→on 4 s→off; release | Freeze, click, cola |
-| **G10** | Velocity/AT | C2 a vel 30/90/127; pressure 0→127→0 | Velocity, aftertouch, dinámica |
+| G1 | Impacto | C2, vel 110, 1/16, 8 s de cola | Ataque, sub, silencio, peak |
+| G2 | Acorde | C2 + G2 + C3 + E3, vel 90, 1.5 s, release 3 s | Capas, estéreo, máscara |
+| G3 | Pad | C2 + G2 + C3, vel 70, 12 s, CC1 0→127→0 | Evolución, freeze, cola |
+| G4 | Notas aisladas | C2, F#2, C3, F#3; 1 s cada una, 1 s de silencio | Key tracking, timbre |
+| G5 | Pulso | 120 BPM, C2 en 1/8, 8 compases | Stutter, grid, musicalidad |
+| G6 | Macro sweep | Sostener G3; barrer cada `id_*` 0→1→0 en 8 s | Rango, clamp, musicalidad |
+| G7 | Sin transporte | G3 con transporte detenido | Free-run, fallback 120 BPM |
+| G8 | Mono/width | G2; sumar a mono; `master_width` 0→2 | Compatibilidad mono, fase |
+| G9 | Freeze | G2; `tc_freeze` off→on 4 s→off | Freeze, click, recuperación |
+| G10 | Velocity/AT | C2 vel 30/90/127; pressure 0→127→0 | Dinámica, aftertouch |
 
-### 3.3 Matriz obligatoria por preset
-
-Esta matriz garantiza que cada preset especifique los campos de sonido
-obligatorios. Las tablas de §3.4 añaden los valores clave de todos los grupos.
-
-#### 3.3.1 Síntesis y cuerpo
-
-| ID | 1 First Fracture | 2 Obsidian Choir | 3 Chronos Bloom | 4 Glass Cathedral | 5 Signal Requiem | 6 Orbital Dust | 7 Temporal Rip | 8 Carbon Aria | 9 Event Horizon | 10 Last Light |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `df_wave` | 0 Saw | 3 Triangle | 2 Pulse | 3 Triangle | 3 Triangle | 4 Sine | 5 Fractured | 0 Saw | 4 Sine | 3 Triangle |
-| `df_fracture` | 0.55 | 0.12 | 0.25 | 0.18 | 0.35 | 0.10 | 0.70 | 0.20 | 0.20 | 0.10 |
-| `cr_material` | 2 Metal | 0 String | 0 String | 1 Glass | 3 Wood | 4 Stone | 2 Metal | 3 Wood | 4 Stone | 3 Wood |
-| `cr_inharmonic` | 0.45 | 0.15 | 0.20 | 0.70 | 0.35 | 0.50 | 0.60 | 0.30 | 0.40 | 0.25 |
-| `cr_decay_s` | 2.5 | 8.0 | 1.8 | 6.0 | 4.0 | 5.0 | 5.0 | 5.0 | 8.0 | 6.0 |
-| `ca_level` | 0.00 | 0.45 | 0.18 | 0.35 | 0.15 | 0.70 | 0.30 | 0.55 | 0.30 | 0.35 |
-| `ca_evolution` | 0.00 | 0.22 | 0.40 | 0.35 | 0.15 | 0.15 | 0.50 | 0.25 | 0.10 | 0.12 |
-| `pt_character` | 1 Strike | 2 Bow | 0 Click | 1 Strike | 1 Strike | 3 Breath | 4 Shatter | 3 Breath | 1 Strike | 3 Breath |
-| `pt_decay_ms` | 120 | 800 | 90 | 220 | 140 | 600 | 350 | 400 | 300 | 500 |
-
-#### 3.3.2 Tiempo, colapso y espacio
-
-| ID | 1 First Fracture | 2 Obsidian Choir | 3 Chronos Bloom | 4 Glass Cathedral | 5 Signal Requiem | 6 Orbital Dust | 7 Temporal Rip | 8 Carbon Aria | 9 Event Horizon | 10 Last Light |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `tm_division` | 4 1/16 | 1 1/2 | 3 1/8 | 2 1/4 | 3 1/8 | 0 1/1 | 4 1/16 | 2 1/4 | 0 1/1 | 0 1/1 |
-| `tm_step_count` | 8 | 8 | 8 | 8 | 8 | 8 | 16 | 8 | 8 | 8 |
-| `tm_chaos` | 0.04 | 0.08 | 0.12 | 0.06 | 0.18 | 0.05 | 0.35 | 0.06 | 0.04 | 0.03 |
-| `tc_amount` | 0.15 | 0.22 | 0.30 | 0.20 | 0.55 | 0.25 | 0.85 | 0.20 | 0.40 | 0.22 |
-| `tc_freeze` | false | false | false | false | false | false | false | false | true | false |
-| `tc_routing` | 0 Serial | 1 Send | 2 Parallel | 1 Send | 0 Serial | 1 Send | 0 Serial | 1 Send | 0 Serial | 1 Send |
-| `reverb_mode` | 1 Hall | 1 Hall | 0 Plate | 0 Plate | 1 Hall | 1 Hall | 1 Hall | 1 Hall | 1 Hall | 1 Hall |
-| `reverb_mix` | 0.28 | 0.38 | 0.30 | 0.42 | 0.25 | 0.45 | 0.35 | 0.32 | 0.30 | 0.45 |
-| `macro_fracture` | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 |
-| `macro_resonance` | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 |
-| `macro_atmosphere` | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 |
-| `macro_collapse` | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 |
-| `macro_motion` | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 |
-| `macro_tone` | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 | 0.5 |
-
-### 3.4 Especificación por preset
+### 3.4 Deltas por preset
 
 Convenciones:
-- Valores nativos de §7. Un ID no listado conserva el default de §7.
-- El banco de fábrica serializa igualmente los 133 IDs; “no listado” solo
-  significa “igual al default” en esta tabla.
-- Los seis macros están en `0.5` en todos los presets iniciales.
-- `reverb_mode` se escribe como nombre y número para evitar ambigüedad.
 
-#### 3.4.1 First Fracture — Impact
+- Valores nativos. Un ID no listado = default de §7.
+- `identity` y `layers` se listan completos en cada preset.
+- Los 6 macros legacy quedan en `0.5` en todo el banco.
+- `reverb_mode` se escribe con nombre y número.
 
-**Intención.** Golpe metálico con ataque de Strike, cuerpo de metal y cola de
-hall corta. Debe leerse como un impacto, no como un pad con reverb.
+#### 3.4.1 Temporal Shatter — Impact — Fracture
 
-**Motores.** PT dispara el gesto; CR aporta el cuerpo metálico; DF da el filo
-digital. CA está apagado para no ensuciar el ataque. TC solo difumina la cola.
+**Intención.** El gesto de firma: micro-stutter irregular, tearing metálico,
+succión, fragmentación, silencio, desintegración y collapse. Debe describirse
+como “se rompió, cayó y quedó un hueco”, no como “glitch”.
 
-**Demos.** G1 (impacto único) y G10 (velocity/AT). En G1 debe oírse el ataque,
-el cuerpo y la cola en ese orden.
+**Identidad y capas.**
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -6.0 | Headroom para el pico de PT. |
-| Main | `master_width` | 1.0 | Ancho neutro; el metal ya tiene spread. |
-| Main | `voice_mode` | 0 Poly | Acordes de impacto posibles. |
-| Main | `voice_count` | 16 | Polifonía completa. |
-| Main | `glide_ms` | 0 | Sin glide. |
-| Main | `key_track` | 0.6 | El metal sigue la nota. |
-| Main | `velocity_sens` | 0.8 | Ataque muy sensible. |
-| Main | `aftertouch_collapse` | 0.0 | Sin colapso por presión. |
-| Main | `modwheel_collapse` | 0.0 | Sin colapso por modwheel. |
-| DF | `df_level` | 0.82 | Fuente principal. |
-| DF | `df_wave` | 0 Saw | Filo armónico. |
-| DF | `df_fracture` | 0.55 | Discontinuidad audible. |
-| DF | `df_fold` | 0.35 | Wavefold moderado. |
-| DF | `df_detune` | 9 ct | Ancho digital. |
-| DF | `df_sub_level` | 0.15 | Peso, no sub dominante. |
-| DF | `df_sub_octave` | 1 | Una octava. |
-| DF | `df_noise_level` | 0.05 | Aire de ataque. |
-| DF | `df_drive` | 0.25 | Saturación controlada. |
-| CR | `cr_level` | 0.70 | Cuerpo metálico. |
-| CR | `cr_material` | 2 Metal | Material principal. |
-| CR | `cr_decay_s` | 2.5 | Cola corta. |
-| CR | `cr_damping` | 0.30 | Metal brillante pero domado. |
-| CR | `cr_brightness` | 0.65 | Dientes sin aspereza. |
-| CR | `cr_inharmonic` | 0.45 | Metal, no cuerda. |
-| CR | `cr_bow` | 0.0 | Sin excitación continua. |
-| CR | `cr_spread` | 0.55 | Estéreo moderado. |
-| CA | `ca_on` | false | Apagado para el impacto. |
-| CA | `ca_level` | 0.00 | Sin capa de aire. |
-| CA | `ca_evolution` | 0.00 | Sin deriva. |
-| CA | `ca_choir` | 0.00 | Sin coro. |
-| CA | `ca_formant` | 0.20 | Irrelevante con CA off. |
-| PT | `pt_level` | 0.80 | Ataque protagonista. |
-| PT | `pt_character` | 1 Strike | Golpe, no click. |
-| PT | `pt_decay_ms` | 120 | Burst corto. |
-| PT | `pt_random` | 0.08 | Variación sutil. |
-| PT | `pt_resonator_send` | 0.85 | Alimenta CR. |
-| TM | `tm_division` | 4 1/16 | Movimiento rápido y sutil. |
-| TM | `tm_step_count` | 8 | Ocho pasos. |
-| TM | `tm_chaos` | 0.04 | Casi estático. |
-| TM | `tm_cutoff_depth` | 0.10 | Apertura leve. |
-| TM | `tm_collapse_depth` | 0.05 | Sin colapso audible. |
-| TM | `tm2_depth` | 0.05 | Deriva mínima. |
-| TC | `tc_amount` | 0.15 | Solo cola. |
-| TC | `tc_freeze` | false | Sin freeze. |
-| TC | `tc_routing` | 0 Serial | Crossfade dry/wet. |
-| TC | `tc_feedback` | 0.25 | Cola corta. |
-| TC | `tc_diffusion` | 0.35 | Difusión baja. |
-| TC | `tc_blur` | 0.20 | Poco smear. |
-| TC | `tc_mix` | 0.18 | Wet discreto. |
-| Chain | `reverb_mode` | 1 Hall | Sala corta. |
-| Chain | `reverb_mix` | 0.28 | Cola de sala. |
-| Chain | `reverb_decay_s` | 2.2 | No tapa el cuerpo. |
-| Chain | `chorus_mix` | 0.0 | Sin chorus. |
-| Chain | `chain_tone` | 0.05 | Neutro. |
-| Chain | `chain_drive` | 0.12 | Color leve. |
-| Advanced | `oversample` | 1 2× | Calidad normal. |
-| Advanced | `quality` | 1 Normal | Perfil normal. |
-| Advanced | `rng_seed` | 1101 | Reproducible. |
-| Advanced | `resonator_modes` | 8 | Ocho modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.62 | Etapa Fracture con meseta. |
+| `id_shatter` | 0.72 | Bursts de 3–6 pulsos. |
+| `id_density` | 0.58 | Base 12/s con factor 1.12. |
+| `id_instability` | 0.46 | σ ≈ 0.48; reset audible. |
+| `id_metallic` | 0.62 | Metal/Glass. |
+| `id_suction` | 0.35 | Sub drop de 12 Hz. |
+| `id_tearing` | 0.58 | PM y fase moderados. |
+| `id_collapse` | 0.42 | Smear y freeze parcial. |
+| `id_evolution` | 0.50 | Deriva neutra. |
+| `id_void` | 0.28 | Huecos y ducking. |
+| `id_resonance` | 0.55 | Cuerpo modal. |
+| `layers.a_shatter` | 0.70 | A protagonista. |
+| `layers.b_tearing` | 0.75 | B protagonista. |
+| `layers.c_suction` | 0.45 | C apoyo. |
+| `layers.d_disintegration` | 0.25 | D después del ataque. |
+| `layers.e_impact_silence` | 0.20 | E puntúa. |
 
-#### 3.4.2 Obsidian Choir — Drone
+**Motores y valores.**
 
-**Intención.** Coro oscuro y cuerda frotada que se mueve lento, sin melodía.
-La densidad viene de CA y CR; DF solo sostiene el fondo.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | -7.2 | Ganancia calibrada R10. |
+| `master_width` | 1.05 | Ancho sin perder centro. |
+| `voice_mode` | 0 Poly | Acordes posibles. |
+| `voice_count` | 16 | Polifonía. |
+| `glide_ms` | 0 | Sin glide. |
+| `key_track` | 0.55 | Material estable. |
+| `velocity_sens` | 0.80 | Ataque expresivo. |
+| `aftertouch_collapse` | 0.35 | Presión añade colapso. |
+| `modwheel_collapse` | 0.40 | Modwheel añade caída. |
+| `df_level` | 0.72 | Fuente viva. |
+| `df_wave` | 5 Fractured | Material roto. |
+| `df_fracture` | 0.55 | Discontinuidad. |
+| `df_fold` | 0.35 | Diente. |
+| `df_detune` | 9 ct | Ancho digital. |
+| `df_sub_level` | 0.55 | Sub audible, no dominante. |
+| `df_sub_octave` | 1 | Una octava. |
+| `df_noise_level` | 0.10 | Aire de succión. |
+| `df_noise_color` | 0 White | Chispa. |
+| `df_drive` | 0.30 | Saturación controlada. |
+| `cr_level` | 0.62 | Cuerpo metálico. |
+| `cr_material` | 2 Metal | Material. |
+| `cr_decay_s` | 2.4 | Cola media. |
+| `cr_damping` | 0.42 | Metal domado. |
+| `cr_brightness` | 0.62 | Dientes. |
+| `cr_inharmonic` | 0.48 | Inarmónico. |
+| `cr_excitation` | 0.70 | Excitación. |
+| `cr_bow` | 0.05 | Casi sin arco. |
+| `cr_stretch` | 1.12 | Parciales estirados. |
+| `cr_spread` | 0.72 | Ancho. |
+| `cr_resonance` | 0.55 | Q medio. |
+| `cr_key_track` | 0.65 | Sigue la nota. |
+| `ca_on` | true | Aire y polvo. |
+| `ca_level` | 0.20 | Bajo. |
+| `ca_detune` | 18 ct | Ancho. |
+| `ca_voices` | 3 | Tres air voices. |
+| `ca_formant` | 0.45 | Voz media. |
+| `ca_air` | 0.55 | Aire. |
+| `ca_noise` | 0.30 | Succión. |
+| `ca_evolution` | 0.25 | Deriva. |
+| `ca_spread` | 0.80 | Ancho. |
+| `ca_choir` | 0.15 | Poco coro. |
+| `ca_octave_mix` | 0.10 | Octava. |
+| `ca_phase` | 0.15 | Fase. |
+| `pt_on` | true | Ataque. |
+| `pt_level` | 0.62 | Presente. |
+| `pt_character` | 4 Shatter | Micro-fragmentos. |
+| `pt_decay_ms` | 90 | Corto. |
+| `pt_tone` | 0.55 | Medio. |
+| `pt_velocity` | 0.70 | Expresivo. |
+| `pt_random` | 0.25 | Variación por evento. |
+| `pt_resonator_send` | 0.80 | Alimenta CR. |
+| `pt_direct_send` | 0.45 | Directo. |
+| `tm_on` | true | Movimiento. |
+| `tm_rate_hz` | 0.70 | Base libre. |
+| `tm_sync` | true | Sincronizado. |
+| `tm_division` | 4 1/16 | Referencia, no grilla de eventos. |
+| `tm_shape` | 5 Random | Sin LFO reconocible. |
+| `tm_phase` | 0.10 | Desfase. |
+| `tm_pitch_depth` | 0.12 | Leve. |
+| `tm_cutoff_depth` | 0.18 | Leve. |
+| `tm_resonance_depth` | 0.10 | Leve. |
+| `tm_pan_depth` | 0.25 | Pan por evento. |
+| `tm_collapse_depth` | 0.30 | Colapso. |
+| `tm_chaos` | 0.22 | Moderado. |
+| `tm_step_count` | 16 | 16 pasos. |
+| `tm_step_smooth` | 0.35 | Suavizado. |
+| `tm_per_voice` | true | Fase por voz. |
+| `tm2_rate_hz` | 0.07 | Deriva lenta. |
+| `tm2_shape` | 1 Triangle | Suave. |
+| `tm2_depth` | 0.20 | Deriva. |
+| `tc_on` | true | Tiempo. |
+| `tc_amount` | 0.42 | Colapso medio. |
+| `tc_freeze` | false | Sin freeze fijo. |
+| `tc_freeze_amount` | 0.45 | Freeze parcial si se activa. |
+| `tc_time` | 0.30 | Delay corto. |
+| `tc_feedback` | 0.48 | Cola controlada. |
+| `tc_diffusion` | 0.55 | Difusión. |
+| `tc_damping` | 0.55 | Sin fatiga. |
+| `tc_pitch_drift` | 0.25 | Deriva. |
+| `tc_pitch_quantize` | 0 Off | Sin escala. |
+| `tc_pulse_division` | 4 1/16 | Referencia. |
+| `tc_pulse_depth` | 0.0 | Sin gate regular. |
+| `tc_blur` | 0.35 | Smear. |
+| `tc_mix` | 0.28 | Wet discreto. |
+| `tc_routing` | 1 Send | Wet paralelo. |
+| `chain_drive` | 0.18 | Color. |
+| `chain_tone` | 0.05 | Neutro. |
+| `chain_eq_low_db` | 1.0 | Peso. |
+| `chain_eq_mid_db` | -1.0 | Espacio. |
+| `chain_eq_high_db` | -1.5 | Damping. |
+| `chorus_on` | true | Ancho. |
+| `chorus_rate` | 0.35 | Lento. |
+| `chorus_depth` | 0.20 | Bajo. |
+| `chorus_mix` | 0.10 | Poco. |
+| `reverb_on` | true | Espacio. |
+| `reverb_mode` | 1 Hall | Sala. |
+| `reverb_size` | 0.55 | Media. |
+| `reverb_decay_s` | 3.8 | No tapa el hueco. |
+| `reverb_damping` | 0.60 | Oscuro. |
+| `reverb_predelay_ms` | 55 | Separación. |
+| `reverb_mix` | 0.26 | Bajo. |
+| `reverb_width` | 0.85 | Ancho. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 1 Normal | Perfil. |
+| `rng_seed` | 3101 | Reproducible. |
+| `resonator_modes` | 12 | Doce modos. |
+| `smoothing_ms` | 8 | Sin zipper. |
+| `dc_block_on` | true | Seguridad. |
+| `phase_random` | 0.35 | Variación. |
+| `voice_steal_mode` | 0 Oldest | Determinista. |
+| `mono_retrigger` | true | Consistente. |
+| `midi_channel` | 0 Omni | Base. |
+| `osc_drift` | 0.12 | Deriva. |
+| `macro_fracture` | 0.5 | Neutro. |
+| `macro_resonance` | 0.5 | Neutro. |
+| `macro_atmosphere` | 0.5 | Neutro. |
+| `macro_collapse` | 0.5 | Neutro. |
+| `macro_motion` | 0.5 | Neutro. |
+| `macro_tone` | 0.5 | Neutro. |
 
-**Motores.** CA (choir/formant) y CR (bow/string). TM2 da deriva; TC y reverb
-construyen la cola. PT Bow alimenta el cuerpo al inicio.
+#### 3.4.2 Instability Drift — Noir — Instability
 
-**Demos.** G3 (pad largo) y G10 (velocity/AT). En G3 debe crecer y respirar sin
-que el tempo se imponga.
+**Intención.** Presión y hesitación: el pulso todavía no se rompe, pero algo
+falla. Debe ser íntimo, oscuro y escaso; sin impacto.
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -7.0 | Capas densas. |
-| Main | `master_width` | 1.15 | Coro ancho. |
-| Main | `voice_mode` | 0 Poly | Acordes sostenidos. |
-| Main | `voice_count` | 16 | Densidad polifónica. |
-| Main | `glide_ms` | 25 | Entradas suaves. |
-| Main | `key_track` | 0.55 | Cuerpo estable. |
-| Main | `velocity_sens` | 0.45 | Dinámica suave. |
-| Main | `aftertouch_collapse` | 0.05 | Leve. |
-| Main | `modwheel_collapse` | 0.10 | Leve. |
-| DF | `df_level` | 0.45 | Fondo, no protagonista. |
-| DF | `df_wave` | 3 Triangle | Suave. |
-| DF | `df_fracture` | 0.12 | Casi limpio. |
-| DF | `df_fold` | 0.0 | Sin fold. |
-| DF | `df_detune` | 5 ct | Unísono ancho. |
-| DF | `df_sub_level` | 0.10 | Peso discreto. |
-| DF | `df_sub_octave` | 1 | Una octava. |
-| DF | `df_noise_level` | 0.02 | Aire mínimo. |
-| DF | `df_noise_color` | 1 Pink | Ruido suave. |
-| DF | `df_drive` | 0.12 | Limpio. |
-| CR | `cr_level` | 0.55 | Cuerpo de cuerda. |
-| CR | `cr_material` | 0 String | Material base. |
-| CR | `cr_decay_s` | 8.0 | Cola larga. |
-| CR | `cr_damping` | 0.55 | Oscuro. |
-| CR | `cr_brightness` | 0.30 | Sin brillo. |
-| CR | `cr_inharmonic` | 0.15 | Casi armónico. |
-| CR | `cr_bow` | 0.35 | Excitación frotada. |
-| CR | `cr_spread` | 0.65 | Ancho. |
-| CA | `ca_on` | true | Capa principal. |
-| CA | `ca_level` | 0.45 | Presente. |
-| CA | `ca_evolution` | 0.22 | Deriva lenta. |
-| CA | `ca_choir` | 0.80 | Coro. |
-| CA | `ca_formant` | 0.20 | Voz oscura. |
-| CA | `ca_voices` | 3 | Tres air voices. |
-| CA | `ca_detune` | 14 ct | Coro ancho. |
-| PT | `pt_level` | 0.25 | Ataque suave. |
-| PT | `pt_character` | 2 Bow | Arco. |
-| PT | `pt_decay_ms` | 800 | Entrada lenta. |
-| PT | `pt_random` | 0.12 | Variación. |
-| PT | `pt_resonator_send` | 0.80 | Alimenta CR. |
-| TM | `tm_division` | 1 1/2 | Muy lento. |
-| TM | `tm_step_count` | 8 | Ocho pasos. |
-| TM | `tm_chaos` | 0.08 | Deriva baja. |
-| TM | `tm_cutoff_depth` | 0.22 | Respiración. |
-| TM | `tm_collapse_depth` | 0.18 | Colapso leve. |
-| TM | `tm2_depth` | 0.22 | Deriva. |
-| TC | `tc_amount` | 0.22 | Difusión. |
-| TC | `tc_freeze` | false | Sin freeze. |
-| TC | `tc_routing` | 1 Send | Wet paralelo. |
-| TC | `tc_feedback` | 0.42 | Cola media. |
-| TC | `tc_diffusion` | 0.50 | Difusión media. |
-| TC | `tc_blur` | 0.35 | Smear leve. |
-| TC | `tc_mix` | 0.25 | Wet bajo. |
-| Chain | `reverb_mode` | 1 Hall | Sala grande. |
-| Chain | `reverb_mix` | 0.38 | Espacio. |
-| Chain | `reverb_decay_s` | 8.0 | Cola larga. |
-| Chain | `chorus_mix` | 0.25 | Coro. |
-| Chain | `chorus_depth` | 0.45 | Movimiento. |
-| Chain | `chain_tone` | -0.15 | Oscuro. |
-| Chain | `chain_drive` | 0.08 | Limpio. |
-| Advanced | `oversample` | 1 2× | Normal. |
-| Advanced | `quality` | 1 Normal | Normal. |
-| Advanced | `rng_seed` | 1202 | Reproducible. |
-| Advanced | `resonator_modes` | 8 | Ocho modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+**Identidad y capas.**
 
-#### 3.4.3 Chronos Bloom — Pulse
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.12 | Instability. |
+| `id_shatter` | 0.18 | Chispa ocasional. |
+| `id_density` | 0.28 | Frases lentas. |
+| `id_instability` | 0.30 | σ ≈ 0.38. |
+| `id_metallic` | 0.20 | Casi orgánico. |
+| `id_suction` | 0.10 | Sombra. |
+| `id_tearing` | 0.12 | Leve. |
+| `id_collapse` | 0.08 | Casi nada. |
+| `id_evolution` | 0.35 | Deriva lenta. |
+| `id_void` | 0.10 | Poco silencio. |
+| `id_resonance` | 0.35 | Cuerpo seco. |
+| `layers.a_shatter` | 0.15 | A tenue. |
+| `layers.b_tearing` | 0.12 | B tenue. |
+| `layers.c_suction` | 0.08 | C sombra. |
+| `layers.d_disintegration` | 0.06 | D casi nulo. |
+| `layers.e_impact_silence` | 0.00 | Sin E. |
 
-**Intención.** Floración rítmica sincronizada: el filtro se abre en 1/8, el
-pulso de TC acentúa 1/16 y la resonancia responde. Debe sentirse vivo sin ser
-un arpegio melódico.
+**Motores y valores.**
 
-**Motores.** TM (LFO/step) lidera; TC (pulse) da el rebote; CR da cuerpo. PT
-Click marca el inicio de cada gesto.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | -1.6 | Ganancia calibrada R10. |
+| `master_width` | 0.95 | Casi mono. |
+| `voice_mode` | 0 Poly | Acordes. |
+| `voice_count` | 16 | Polifonía. |
+| `glide_ms` | 30 | Entradas suaves. |
+| `key_track` | 0.55 | Estable. |
+| `velocity_sens` | 0.55 | Suave. |
+| `aftertouch_collapse` | 0.10 | Leve. |
+| `modwheel_collapse` | 0.10 | Leve. |
+| `df_level` | 0.55 | Fuente. |
+| `df_wave` | 3 Triangle | Suave. |
+| `df_fracture` | 0.18 | Casi limpio. |
+| `df_fold` | 0.05 | Leve. |
+| `df_detune` | 5 ct | Estrecho. |
+| `df_sub_level` | 0.25 | Peso. |
+| `df_noise_level` | 0.04 | Aire. |
+| `df_noise_color` | 1 Pink | Suave. |
+| `df_drive` | 0.12 | Limpio. |
+| `cr_level` | 0.45 | Cuerpo. |
+| `cr_material` | 3 Wood | Madera. |
+| `cr_decay_s` | 4.5 | Cola media. |
+| `cr_damping` | 0.55 | Oscuro. |
+| `cr_brightness` | 0.32 | Bajo. |
+| `cr_inharmonic` | 0.28 | Madera. |
+| `cr_bow` | 0.20 | Poco arco. |
+| `cr_spread` | 0.50 | Estrecho. |
+| `cr_resonance` | 0.45 | Q medio. |
+| `ca_on` | true | Aire. |
+| `ca_level` | 0.30 | Bajo. |
+| `ca_detune` | 12 ct | Suave. |
+| `ca_voices` | 2 | Dos voces. |
+| `ca_formant` | 0.28 | Oscuro. |
+| `ca_air` | 0.45 | Aire. |
+| `ca_noise` | 0.15 | Poco. |
+| `ca_evolution` | 0.15 | Deriva. |
+| `ca_spread` | 0.60 | Medio. |
+| `ca_choir` | 0.20 | Sombra. |
+| `pt_level` | 0.30 | Ataque suave. |
+| `pt_character` | 3 Breath | Aire. |
+| `pt_decay_ms` | 420 | Medio. |
+| `pt_random` | 0.18 | Variación. |
+| `pt_resonator_send` | 0.65 | Alimenta CR. |
+| `tm_rate_hz` | 0.30 | Lento. |
+| `tm_sync` | true | Sincronizado. |
+| `tm_division` | 0 1/1 | Muy lento. |
+| `tm_shape` | 1 Triangle | Suave. |
+| `tm_pitch_depth` | 0.05 | Leve. |
+| `tm_cutoff_depth` | 0.12 | Leve. |
+| `tm_chaos` | 0.10 | Bajo. |
+| `tm_step_count` | 8 | Ocho pasos. |
+| `tm_step_smooth` | 0.55 | Suave. |
+| `tm2_rate_hz` | 0.06 | Deriva. |
+| `tm2_depth` | 0.25 | Deriva. |
+| `tc_amount` | 0.18 | Difusión. |
+| `tc_freeze` | false | Sin freeze. |
+| `tc_time` | 0.35 | Delay. |
+| `tc_feedback` | 0.35 | Cola. |
+| `tc_diffusion` | 0.50 | Media. |
+| `tc_blur` | 0.25 | Poco. |
+| `tc_mix` | 0.20 | Wet bajo. |
+| `tc_routing` | 1 Send | Paralelo. |
+| `chain_drive` | 0.08 | Limpio. |
+| `chain_tone` | -0.10 | Oscuro. |
+| `chain_eq_high_db` | -1.0 | Damping. |
+| `chorus_mix` | 0.15 | Poco. |
+| `reverb_mode` | 1 Hall | Sala. |
+| `reverb_size` | 0.55 | Media. |
+| `reverb_decay_s` | 4.5 | Media. |
+| `reverb_damping` | 0.62 | Oscuro. |
+| `reverb_predelay_ms` | 60 | Separación. |
+| `reverb_mix` | 0.30 | Espacio. |
+| `reverb_width` | 0.80 | Ancho. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 1 Normal | Perfil. |
+| `rng_seed` | 3102 | Reproducible. |
+| `resonator_modes` | 8 | Ocho modos. |
+| `smoothing_ms` | 12 | Suave. |
+| `phase_random` | 0.25 | Variación. |
+| `osc_drift` | 0.10 | Deriva. |
+| `macro_*` (6) | 0.5 | Neutros. |
 
-**Demos.** G5 (pulso a 120 BPM) y G6 (macro sweep). En G5 la división 1/8 debe
-coincidir con el host; sin host, fallback 120 BPM.
+#### 3.4.3 Shear Line — Pulse — Temporal Distortion
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -6.5 | Pico rítmico. |
-| Main | `master_width` | 1.0 | Centrado. |
-| Main | `voice_mode` | 0 Poly | Acordes rítmicos. |
-| Main | `voice_count` | 16 | Polifonía. |
-| Main | `glide_ms` | 0 | Sin glide. |
-| Main | `key_track` | 0.5 | Neutro. |
-| Main | `velocity_sens` | 0.70 | Acentos. |
-| Main | `aftertouch_collapse` | 0.10 | Leve. |
-| Main | `modwheel_collapse` | 0.15 | Leve. |
-| DF | `df_level` | 0.62 | Fuente. |
-| DF | `df_wave` | 2 Pulse | Filo rítmico. |
-| DF | `df_fracture` | 0.25 | Textura. |
-| DF | `df_fold` | 0.08 | Casi limpio. |
-| DF | `df_detune` | 6 ct | Ancho. |
-| DF | `df_sub_level` | 0.10 | Peso. |
-| DF | `df_sub_octave` | 1 | Una octava. |
-| DF | `df_noise_level` | 0.02 | Aire. |
-| DF | `df_drive` | 0.18 | Color. |
-| CR | `cr_level` | 0.58 | Cuerpo. |
-| CR | `cr_material` | 0 String | Cuerda. |
-| CR | `cr_decay_s` | 1.8 | Cuerpo corto. |
-| CR | `cr_damping` | 0.40 | Medio. |
-| CR | `cr_brightness` | 0.60 | Abierto. |
-| CR | `cr_inharmonic` | 0.20 | Casi armónico. |
-| CR | `cr_bow` | 0.0 | Sin arco. |
-| CR | `cr_spread` | 0.60 | Ancho. |
-| CA | `ca_on` | true | Aire. |
-| CA | `ca_level` | 0.18 | Bajo. |
-| CA | `ca_evolution` | 0.40 | Evolución. |
-| CA | `ca_choir` | 0.10 | Apenas coro. |
-| CA | `ca_formant` | 0.35 | Voz media. |
-| CA | `ca_voices` | 2 | Dos air voices. |
-| PT | `pt_level` | 0.55 | Ataque. |
-| PT | `pt_character` | 0 Click | Click. |
-| PT | `pt_decay_ms` | 90 | Muy corto. |
-| PT | `pt_random` | 0.15 | Variación. |
-| PT | `pt_resonator_send` | 0.75 | Alimenta CR. |
-| TM | `tm_sync` | true | Sincronizado al host. |
-| TM | `tm_division` | 3 1/8 | Pulso principal. |
-| TM | `tm_step_count` | 8 | Ocho pasos. |
-| TM | `tm_chaos` | 0.12 | Bajo. |
-| TM | `tm_cutoff_depth` | 0.50 | Filtro que respira. |
-| TM | `tm_collapse_depth` | 0.25 | Colapso rítmico. |
-| TM | `tm2_depth` | 0.10 | Deriva. |
-| TC | `tc_amount` | 0.30 | Rebote. |
-| TC | `tc_freeze` | false | Sin freeze. |
-| TC | `tc_routing` | 2 Parallel | Dry/wet paralelo. |
-| TC | `tc_feedback` | 0.40 | Repetición. |
-| TC | `tc_diffusion` | 0.55 | Difusión. |
-| TC | `tc_blur` | 0.30 | Smear. |
-| TC | `tc_mix` | 0.28 | Balance. |
-| TC | `tc_pulse_division` | 4 1/16 | Pulso. |
-| TC | `tc_pulse_depth` | 0.35 | Profundidad. |
-| Chain | `reverb_mode` | 0 Plate | Plate corto. |
-| Chain | `reverb_mix` | 0.30 | Espacio. |
-| Chain | `reverb_decay_s` | 3.5 | Cola media. |
-| Chain | `chorus_mix` | 0.20 | Movimiento. |
-| Chain | `chain_tone` | 0.10 | Abierto. |
-| Chain | `chain_drive` | 0.10 | Color. |
-| Advanced | `oversample` | 1 2× | Normal. |
-| Advanced | `quality` | 1 Normal | Normal. |
-| Advanced | `rng_seed` | 1303 | Reproducible. |
-| Advanced | `resonator_modes` | 8 | Ocho modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+**Intención.** El tiempo se estira y se adelanta: pulsos irregulares, filtro que
+respira, sin arpegio ni 1/16 exacto.
 
-#### 3.4.4 Glass Cathedral — Glass
+**Identidad y capas.**
 
-**Intención.** Vidrio inarmónico, brillante pero controlado, con espacio amplio.
-El ataque es de Strike; la cola es de CR Glass y reverb Plate.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.30 | Temporal Distortion. |
+| `id_shatter` | 0.40 | Pulsos. |
+| `id_density` | 0.62 | Denso. |
+| `id_instability` | 0.34 | Jitter. |
+| `id_metallic` | 0.30 | Cuerda/glass. |
+| `id_suction` | 0.12 | Leve. |
+| `id_tearing` | 0.28 | Leve. |
+| `id_collapse` | 0.18 | Poco. |
+| `id_evolution` | 0.45 | Deriva. |
+| `id_void` | 0.12 | Poco. |
+| `id_resonance` | 0.30 | Seco. |
+| `layers.a_shatter` | 0.35 | A. |
+| `layers.b_tearing` | 0.30 | B. |
+| `layers.c_suction` | 0.15 | C. |
+| `layers.d_disintegration` | 0.15 | D. |
+| `layers.e_impact_silence` | 0.05 | E. |
 
-**Motores.** CR (Glass, inharmonic, spread) y CA (air/octave). DF y PT solo
-excitan. El chorus y el Plate abren el estéreo.
+**Motores y valores.**
 
-**Demos.** G2 (acorde) y G8 (mono/width). En G2 debe haber dispersión sin
-cancelación; en G8 el mono no debe colapsar.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | -1.3 | Ganancia calibrada R10. |
+| `master_width` | 1.0 | Centrado. |
+| `voice_mode` | 0 Poly | Acordes. |
+| `voice_count` | 16 | Polifonía. |
+| `glide_ms` | 0 | Sin glide. |
+| `key_track` | 0.50 | Neutro. |
+| `velocity_sens` | 0.65 | Acentos. |
+| `aftertouch_collapse` | 0.15 | Leve. |
+| `modwheel_collapse` | 0.20 | Leve. |
+| `df_level` | 0.60 | Fuente. |
+| `df_wave` | 2 Pulse | Filo. |
+| `df_fracture` | 0.30 | Textura. |
+| `df_fold` | 0.10 | Leve. |
+| `df_detune` | 7 ct | Ancho. |
+| `df_sub_level` | 0.20 | Peso. |
+| `df_noise_level` | 0.05 | Aire. |
+| `df_drive` | 0.18 | Color. |
+| `cr_level` | 0.50 | Cuerpo. |
+| `cr_material` | 0 String | Cuerda. |
+| `cr_decay_s` | 1.8 | Corto. |
+| `cr_damping` | 0.40 | Medio. |
+| `cr_brightness` | 0.55 | Abierto. |
+| `cr_inharmonic` | 0.25 | Casi armónico. |
+| `cr_spread` | 0.55 | Medio. |
+| `ca_on` | true | Aire. |
+| `ca_level` | 0.15 | Bajo. |
+| `ca_evolution` | 0.30 | Deriva. |
+| `ca_formant` | 0.35 | Media. |
+| `ca_air` | 0.40 | Aire. |
+| `ca_noise` | 0.20 | Poco. |
+| `ca_voices` | 2 | Dos. |
+| `pt_level` | 0.45 | Ataque. |
+| `pt_character` | 0 Click | Click. |
+| `pt_decay_ms` | 70 | Muy corto. |
+| `pt_random` | 0.20 | Variación. |
+| `pt_resonator_send` | 0.70 | Alimenta CR. |
+| `tm_rate_hz` | 0.55 | Base. |
+| `tm_sync` | true | Sincronizado. |
+| `tm_division` | 4 1/16 | Referencia. |
+| `tm_shape` | 2 Saw Up | Movimiento. |
+| `tm_pitch_depth` | 0.10 | Leve. |
+| `tm_cutoff_depth` | 0.35 | Filtro. |
+| `tm_resonance_depth` | 0.15 | Leve. |
+| `tm_pan_depth` | 0.20 | Pan. |
+| `tm_collapse_depth` | 0.20 | Colapso. |
+| `tm_chaos` | 0.15 | Bajo. |
+| `tm_step_count` | 12 | Doce pasos. |
+| `tm_step_smooth` | 0.30 | Suavizado. |
+| `tm2_rate_hz` | 0.05 | Deriva. |
+| `tm2_depth` | 0.15 | Deriva. |
+| `tc_amount` | 0.28 | Rebote. |
+| `tc_freeze` | false | Sin freeze. |
+| `tc_time` | 0.28 | Delay. |
+| `tc_feedback` | 0.40 | Repetición. |
+| `tc_diffusion` | 0.50 | Media. |
+| `tc_blur` | 0.25 | Poco. |
+| `tc_mix` | 0.25 | Wet. |
+| `tc_pulse_division` | 4 1/16 | Referencia. |
+| `tc_pulse_depth` | 0.0 | Sin gate. |
+| `chain_drive` | 0.12 | Color. |
+| `chain_tone` | 0.10 | Abierto. |
+| `chain_eq_high_db` | -0.5 | Damping. |
+| `chorus_mix` | 0.15 | Poco. |
+| `reverb_mode` | 0 Plate | Plate. |
+| `reverb_size` | 0.50 | Media. |
+| `reverb_decay_s` | 2.8 | Media. |
+| `reverb_damping` | 0.50 | Medio. |
+| `reverb_predelay_ms` | 30 | Corto. |
+| `reverb_mix` | 0.24 | Bajo. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 1 Normal | Perfil. |
+| `rng_seed` | 3103 | Reproducible. |
+| `resonator_modes` | 8 | Ocho. |
+| `smoothing_ms` | 10 | Suave. |
+| `phase_random` | 0.30 | Variación. |
+| `osc_drift` | 0.10 | Deriva. |
+| `macro_*` (6) | 0.5 | Neutros. |
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -7.5 | Brillo con headroom. |
-| Main | `master_width` | 1.20 | Muy ancho. |
-| Main | `voice_mode` | 0 Poly | Acordes de vidrio. |
-| Main | `voice_count` | 16 | Polifonía. |
-| Main | `glide_ms` | 0 | Sin glide. |
-| Main | `key_track` | 0.55 | Estable. |
-| Main | `velocity_sens` | 0.55 | Dinámica media. |
-| Main | `aftertouch_collapse` | 0.10 | Leve. |
-| Main | `modwheel_collapse` | 0.10 | Leve. |
-| DF | `df_level` | 0.48 | Excitación. |
-| DF | `df_wave` | 3 Triangle | Suave. |
-| DF | `df_fracture` | 0.18 | Textura. |
-| DF | `df_fold` | 0.05 | Casi limpio. |
-| DF | `df_detune` | 8 ct | Ancho. |
-| DF | `df_sub_level` | 0.0 | Sin sub. |
-| DF | `df_noise_level` | 0.03 | Aire. |
-| DF | `df_drive` | 0.10 | Limpio. |
-| CR | `cr_level` | 0.75 | Protagonista. |
-| CR | `cr_material` | 1 Glass | Vidrio. |
-| CR | `cr_decay_s` | 6.0 | Cola larga. |
-| CR | `cr_damping` | 0.25 | Brillante. |
-| CR | `cr_brightness` | 0.80 | Alto. |
-| CR | `cr_inharmonic` | 0.70 | Muy inarmónico. |
-| CR | `cr_bow` | 0.10 | Casi sin arco. |
-| CR | `cr_spread` | 0.80 | Muy ancho. |
-| CA | `ca_on` | true | Aire. |
-| CA | `ca_level` | 0.35 | Presente. |
-| CA | `ca_evolution` | 0.35 | Deriva. |
-| CA | `ca_choir` | 0.20 | Poco coro. |
-| CA | `ca_formant` | 0.40 | Voz media. |
-| CA | `ca_voices` | 4 | Cuatro air voices. |
-| CA | `ca_octave_mix` | 0.25 | Octava arriba. |
-| PT | `pt_level` | 0.50 | Ataque. |
-| PT | `pt_character` | 1 Strike | Golpe. |
-| PT | `pt_decay_ms` | 220 | Corto. |
-| PT | `pt_random` | 0.10 | Variación. |
-| PT | `pt_resonator_send` | 0.90 | Mucha excitación. |
-| TM | `tm_division` | 2 1/4 | Lento. |
-| TM | `tm_step_count` | 8 | Ocho pasos. |
-| TM | `tm_chaos` | 0.06 | Bajo. |
-| TM | `tm_cutoff_depth` | 0.20 | Apertura. |
-| TM | `tm_collapse_depth` | 0.12 | Leve. |
-| TM | `tm2_depth` | 0.20 | Deriva. |
-| TC | `tc_amount` | 0.20 | Difusión. |
-| TC | `tc_freeze` | false | Sin freeze. |
-| TC | `tc_routing` | 1 Send | Wet paralelo. |
-| TC | `tc_feedback` | 0.38 | Cola. |
-| TC | `tc_diffusion` | 0.60 | Difusión. |
-| TC | `tc_blur` | 0.40 | Smear. |
-| TC | `tc_mix` | 0.22 | Wet bajo. |
-| Chain | `reverb_mode` | 0 Plate | Plate. |
-| Chain | `reverb_mix` | 0.42 | Espacio. |
-| Chain | `reverb_decay_s` | 7.0 | Largo. |
-| Chain | `chorus_mix` | 0.30 | Movimiento. |
-| Chain | `chorus_depth` | 0.50 | Ancho. |
-| Chain | `chain_tone` | 0.25 | Brillante. |
-| Chain | `chain_drive` | 0.06 | Limpio. |
-| Advanced | `oversample` | 1 2× | Normal. |
-| Advanced | `quality` | 2 High | Modos altos. |
-| Advanced | `rng_seed` | 1404 | Reproducible. |
-| Advanced | `resonator_modes` | 12 | Doce modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+#### 3.4.4 Torn Steel — Glass — Fracture
 
-#### 3.4.5 Signal Requiem — Noir
+**Intención.** Metal bajo tensión: pitch que se dobla y se recupera, parciales
+inarmónicos, sin bitcrush ni guitarra distorsionada.
 
-**Intención.** Textura íntima y colapsada, con madera, aire y una cola que se
-deshace. Debe sonar cerca, no épico.
+**Identidad y capas.**
 
-**Motores.** DF triangle, CR Wood y TC Serial. CA aporta apenas aire; PT Strike
-marca el inicio. La voz es mono legato para forzar interpretación.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.55 | Fracture. |
+| `id_shatter` | 0.35 | Ataque. |
+| `id_density` | 0.50 | Base. |
+| `id_instability` | 0.42 | Jitter. |
+| `id_metallic` | 0.82 | Metal. |
+| `id_suction` | 0.18 | Leve. |
+| `id_tearing` | 0.78 | Desgarro. |
+| `id_collapse` | 0.25 | Poco. |
+| `id_evolution` | 0.40 | Deriva. |
+| `id_void` | 0.10 | Poco. |
+| `id_resonance` | 0.62 | Cuerpo. |
+| `layers.a_shatter` | 0.30 | A. |
+| `layers.b_tearing` | 0.85 | B protagonista. |
+| `layers.c_suction` | 0.20 | C. |
+| `layers.d_disintegration` | 0.20 | D. |
+| `layers.e_impact_silence` | 0.10 | E. |
 
-**Demos.** G4 (notas aisladas) y G10 (velocity/AT). En G4 el key tracking y el
-legato deben sostener el timbre sin pelear.
+**Motores y valores.**
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -8.0 | Íntimo. |
-| Main | `master_width` | 0.85 | Estrecho. |
-| Main | `voice_mode` | 2 Legato | Monofónico expresivo. |
-| Main | `voice_count` | 1 | Una voz. |
-| Main | `glide_ms` | 80 | Legato. |
-| Main | `key_track` | 0.60 | Cuerpo. |
-| Main | `velocity_sens` | 0.70 | Expresión. |
-| Main | `aftertouch_collapse` | 0.25 | Presión. |
-| Main | `modwheel_collapse` | 0.35 | Modwheel. |
-| DF | `df_level` | 0.65 | Fuente. |
-| DF | `df_wave` | 3 Triangle | Madera. |
-| DF | `df_fracture` | 0.35 | Textura. |
-| DF | `df_fold` | 0.12 | Leve. |
-| DF | `df_detune` | 4 ct | Estrecho. |
-| DF | `df_sub_level` | 0.25 | Peso. |
-| DF | `df_sub_octave` | 1 | Una octava. |
-| DF | `df_noise_level` | 0.04 | Aire. |
-| DF | `df_noise_color` | 1 Pink | Suave. |
-| DF | `df_drive` | 0.28 | Saturación. |
-| CR | `cr_level` | 0.55 | Cuerpo. |
-| CR | `cr_material` | 3 Wood | Madera. |
-| CR | `cr_decay_s` | 4.0 | Cola media. |
-| CR | `cr_damping` | 0.45 | Oscuro. |
-| CR | `cr_brightness` | 0.30 | Sin brillo. |
-| CR | `cr_inharmonic` | 0.35 | Madera. |
-| CR | `cr_bow` | 0.15 | Poco arco. |
-| CR | `cr_spread` | 0.45 | Estrecho. |
-| CA | `ca_on` | true | Aire. |
-| CA | `ca_level` | 0.15 | Muy bajo. |
-| CA | `ca_evolution` | 0.15 | Deriva. |
-| CA | `ca_choir` | 0.30 | Sombra vocal. |
-| CA | `ca_formant` | 0.25 | Oscuro. |
-| CA | `ca_voices` | 2 | Dos voces. |
-| PT | `pt_level` | 0.35 | Ataque. |
-| PT | `pt_character` | 1 Strike | Golpe. |
-| PT | `pt_decay_ms` | 140 | Corto. |
-| PT | `pt_random` | 0.20 | Variación. |
-| PT | `pt_resonator_send` | 0.80 | Alimenta CR. |
-| TM | `tm_division` | 3 1/8 | Movimiento. |
-| TM | `tm_step_count` | 8 | Ocho pasos. |
-| TM | `tm_chaos` | 0.18 | Moderado. |
-| TM | `tm_cutoff_depth` | 0.18 | Leve. |
-| TM | `tm_collapse_depth` | 0.30 | Colapso. |
-| TM | `tm2_depth` | 0.12 | Deriva. |
-| TC | `tc_amount` | 0.55 | Colapso. |
-| TC | `tc_freeze` | false | Sin freeze. |
-| TC | `tc_routing` | 0 Serial | Crossfade. |
-| TC | `tc_feedback` | 0.50 | Repetición. |
-| TC | `tc_diffusion` | 0.55 | Difusión. |
-| TC | `tc_damping` | 0.70 | Oscuro. |
-| TC | `tc_blur` | 0.50 | Smear. |
-| TC | `tc_mix` | 0.40 | Wet. |
-| Chain | `reverb_mode` | 1 Hall | Sala. |
-| Chain | `reverb_mix` | 0.25 | Poca. |
-| Chain | `reverb_decay_s` | 3.0 | Corta. |
-| Chain | `chorus_mix` | 0.0 | Sin chorus. |
-| Chain | `chain_tone` | -0.30 | Oscuro. |
-| Chain | `chain_drive` | 0.18 | Saturación. |
-| Advanced | `oversample` | 1 2× | Normal. |
-| Advanced | `quality` | 1 Normal | Normal. |
-| Advanced | `rng_seed` | 1505 | Reproducible. |
-| Advanced | `resonator_modes` | 8 | Ocho modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | -9.6 | Ganancia calibrada R10. |
+| `master_width` | 1.0 | Ancho. |
+| `voice_mode` | 0 Poly | Acordes. |
+| `voice_count` | 16 | Polifonía. |
+| `key_track` | 0.60 | Material. |
+| `velocity_sens` | 0.75 | Expresivo. |
+| `aftertouch_collapse` | 0.30 | Presión. |
+| `modwheel_collapse` | 0.30 | Modwheel. |
+| `df_level` | 0.65 | Fuente. |
+| `df_wave` | 0 Saw | Filo. |
+| `df_fracture` | 0.45 | Discontinuidad. |
+| `df_fold` | 0.40 | Fold. |
+| `df_detune` | 11 ct | Ancho. |
+| `df_sub_level` | 0.25 | Peso. |
+| `df_noise_level` | 0.06 | Aire. |
+| `df_drive` | 0.32 | Saturación. |
+| `cr_level` | 0.78 | Protagonista. |
+| `cr_material` | 2 Metal | Metal. |
+| `cr_decay_s` | 3.2 | Cuerpo. |
+| `cr_damping` | 0.35 | Brillante. |
+| `cr_brightness` | 0.70 | Dientes. |
+| `cr_inharmonic` | 0.68 | Muy inarmónico. |
+| `cr_excitation` | 0.80 | Excitación. |
+| `cr_bow` | 0.10 | Poco. |
+| `cr_stretch` | 1.20 | Parciales estirados. |
+| `cr_spread` | 0.85 | Ancho. |
+| `cr_resonance` | 0.70 | Q alto. |
+| `cr_key_track` | 0.70 | Sigue. |
+| `ca_on` | true | Aire. |
+| `ca_level` | 0.18 | Bajo. |
+| `ca_formant` | 0.40 | Media. |
+| `ca_air` | 0.50 | Aire. |
+| `ca_noise` | 0.25 | Poco. |
+| `ca_evolution` | 0.20 | Deriva. |
+| `ca_spread` | 0.75 | Ancho. |
+| `ca_voices` | 2 | Dos. |
+| `pt_level` | 0.55 | Ataque. |
+| `pt_character` | 1 Strike | Golpe. |
+| `pt_decay_ms` | 160 | Corto. |
+| `pt_random` | 0.22 | Variación. |
+| `pt_resonator_send` | 0.90 | Mucha excitación. |
+| `tm_rate_hz` | 0.60 | Base. |
+| `tm_sync` | true | Sync. |
+| `tm_division` | 3 1/8 | Movimiento. |
+| `tm_shape` | 5 Random | Sin LFO. |
+| `tm_pitch_depth` | 0.15 | Leve. |
+| `tm_cutoff_depth` | 0.25 | Filtro. |
+| `tm_chaos` | 0.25 | Moderado. |
+| `tm_step_count` | 12 | Doce. |
+| `tm_step_smooth` | 0.25 | Poco. |
+| `tm2_rate_hz` | 0.08 | Deriva. |
+| `tm2_depth` | 0.20 | Deriva. |
+| `tc_amount` | 0.30 | Difusión. |
+| `tc_freeze` | false | Sin freeze. |
+| `tc_time` | 0.32 | Delay. |
+| `tc_feedback` | 0.45 | Cola. |
+| `tc_diffusion` | 0.55 | Media. |
+| `tc_damping` | 0.45 | Medio. |
+| `tc_blur` | 0.35 | Smear. |
+| `tc_mix` | 0.25 | Wet. |
+| `tc_routing` | 1 Send | Paralelo. |
+| `chain_drive` | 0.22 | Saturación. |
+| `chain_tone` | 0.15 | Brillante. |
+| `chain_eq_high_db` | -1.0 | Damping. |
+| `chorus_mix` | 0.15 | Poco. |
+| `reverb_mode` | 0 Plate | Plate. |
+| `reverb_size` | 0.55 | Media. |
+| `reverb_decay_s` | 3.2 | Media. |
+| `reverb_damping` | 0.45 | Medio. |
+| `reverb_predelay_ms` | 40 | Corto. |
+| `reverb_mix` | 0.28 | Espacio. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 1 Normal | Perfil. |
+| `rng_seed` | 3104 | Reproducible. |
+| `resonator_modes` | 12 | Doce. |
+| `smoothing_ms` | 8 | Sin zipper. |
+| `phase_random` | 0.40 | Variación. |
+| `osc_drift` | 0.12 | Deriva. |
+| `macro_*` (6) | 0.5 | Neutros. |
 
-#### 3.4.6 Orbital Dust — Cosmic
+#### 3.4.5 Gravity Well — Drone — Collapse
 
-**Intención.** Polvo cósmico: aire, ruido y deriva muy lenta, con un espacio
-enorme. No hay ataque claro; el sonido aparece y se va.
+**Intención.** Caída lenta hacia adentro: sub drop, width que se cierra,
+implosión y un hueco con destino. No es un riser de festival.
 
-**Motores.** CA (air/noise/voices) y TM2 (drift). Chain reverb Hall es parte del
-motor, no un adorno. DF y CR son apenas una sombra tonal.
+**Identidad y capas.**
 
-**Demos.** G3 (pad largo) y G7 (sin transporte). En G7 la deriva debe seguir sin
-transporte y sin saltos.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.74 | Collapse. |
+| `id_shatter` | 0.20 | Poco. |
+| `id_density` | 0.38 | Moderado. |
+| `id_instability` | 0.50 | Inestable. |
+| `id_metallic` | 0.45 | Cuerpo. |
+| `id_suction` | 0.85 | Implosión. |
+| `id_tearing` | 0.30 | Leve. |
+| `id_collapse` | 0.68 | Colapso. |
+| `id_evolution` | 0.55 | Deriva. |
+| `id_void` | 0.40 | Huecos. |
+| `id_resonance` | 0.68 | Cuerpo. |
+| `layers.a_shatter` | 0.18 | A. |
+| `layers.b_tearing` | 0.38 | B. |
+| `layers.c_suction` | 0.90 | C protagonista. |
+| `layers.d_disintegration` | 0.65 | D. |
+| `layers.e_impact_silence` | 0.55 | E. |
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -8.0 | Capa amplia. |
-| Main | `master_width` | 1.30 | Muy ancho. |
-| Main | `voice_mode` | 0 Poly | Acordes. |
-| Main | `voice_count` | 16 | Densidad. |
-| Main | `glide_ms` | 40 | Entradas suaves. |
-| Main | `key_track` | 0.50 | Neutro. |
-| Main | `velocity_sens` | 0.35 | Poca dinámica. |
-| Main | `aftertouch_collapse` | 0.10 | Leve. |
-| Main | `modwheel_collapse` | 0.20 | Leve. |
-| DF | `df_level` | 0.35 | Sombra tonal. |
-| DF | `df_wave` | 4 Sine | Suave. |
-| DF | `df_fracture` | 0.10 | Casi limpio. |
-| DF | `df_fold` | 0.0 | Sin fold. |
-| DF | `df_detune` | 6 ct | Ancho. |
-| DF | `df_sub_level` | 0.05 | Casi nada. |
-| DF | `df_noise_level` | 0.08 | Aire. |
-| DF | `df_noise_color` | 1 Pink | Suave. |
-| DF | `df_drive` | 0.08 | Limpio. |
-| CR | `cr_level` | 0.35 | Sombra. |
-| CR | `cr_material` | 4 Stone | Piedra. |
-| CR | `cr_decay_s` | 5.0 | Cola. |
-| CR | `cr_damping` | 0.60 | Oscuro. |
-| CR | `cr_brightness` | 0.35 | Bajo. |
-| CR | `cr_inharmonic` | 0.50 | Inarmónico. |
-| CR | `cr_bow` | 0.20 | Poco arco. |
-| CR | `cr_spread` | 0.70 | Ancho. |
-| CA | `ca_on` | true | Protagonista. |
-| CA | `ca_level` | 0.70 | Alto. |
-| CA | `ca_evolution` | 0.15 | Deriva lenta. |
-| CA | `ca_choir` | 0.35 | Coro. |
-| CA | `ca_formant` | 0.45 | Voz. |
-| CA | `ca_noise` | 0.50 | Ruido. |
-| CA | `ca_voices` | 4 | Cuatro voces. |
-| CA | `ca_detune` | 22 ct | Muy ancho. |
-| PT | `pt_level` | 0.20 | Casi sin ataque. |
-| PT | `pt_character` | 3 Breath | Aire. |
-| PT | `pt_decay_ms` | 600 | Largo. |
-| PT | `pt_random` | 0.25 | Variación. |
-| PT | `pt_resonator_send` | 0.60 | Alimenta CR. |
-| TM | `tm_division` | 0 1/1 | Muy lento. |
-| TM | `tm_step_count` | 8 | Ocho pasos. |
-| TM | `tm_chaos` | 0.05 | Bajo. |
-| TM | `tm_cutoff_depth` | 0.12 | Leve. |
-| TM | `tm_collapse_depth` | 0.10 | Leve. |
-| TM | `tm2_depth` | 0.40 | Drift principal. |
-| TC | `tc_amount` | 0.25 | Difusión. |
-| TC | `tc_freeze` | false | Sin freeze. |
-| TC | `tc_routing` | 1 Send | Wet paralelo. |
-| TC | `tc_feedback` | 0.45 | Cola. |
-| TC | `tc_diffusion` | 0.65 | Difusión. |
-| TC | `tc_blur` | 0.45 | Smear. |
-| TC | `tc_mix` | 0.30 | Wet. |
-| Chain | `reverb_mode` | 1 Hall | Hall enorme. |
-| Chain | `reverb_mix` | 0.45 | Mucho espacio. |
-| Chain | `reverb_decay_s` | 10.0 | Muy largo. |
-| Chain | `chorus_mix` | 0.35 | Movimiento. |
-| Chain | `chorus_depth` | 0.55 | Ancho. |
-| Chain | `chain_tone` | 0.05 | Neutro. |
-| Chain | `chain_drive` | 0.05 | Limpio. |
-| Advanced | `oversample` | 1 2× | Normal. |
-| Advanced | `quality` | 2 High | Calidad alta. |
-| Advanced | `rng_seed` | 1606 | Reproducible. |
-| Advanced | `resonator_modes` | 8 | Ocho modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+**Motores y valores.**
 
-#### 3.4.7 Temporal Rip — Collapse
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | -7.0 | Ganancia calibrada R10. |
+| `master_width` | 1.0 | Centrado. |
+| `voice_mode` | 0 Poly | Acordes. |
+| `voice_count` | 16 | Polifonía. |
+| `glide_ms` | 60 | Lento. |
+| `key_track` | 0.50 | Neutro. |
+| `velocity_sens` | 0.45 | Suave. |
+| `aftertouch_collapse` | 0.35 | Presión. |
+| `modwheel_collapse` | 0.45 | Modwheel. |
+| `df_level` | 0.62 | Fuente. |
+| `df_wave` | 4 Sine | Sub limpio. |
+| `df_fracture` | 0.25 | Leve. |
+| `df_fold` | 0.12 | Leve. |
+| `df_detune` | 4 ct | Estrecho. |
+| `df_sub_level` | 0.92 | Sub enorme. |
+| `df_sub_octave` | 2 | Dos octavas. |
+| `df_noise_level` | 0.08 | Aire. |
+| `df_drive` | 0.20 | Saturación. |
+| `cr_level` | 0.50 | Cuerpo. |
+| `cr_material` | 4 Stone | Piedra. |
+| `cr_decay_s` | 6.0 | Cola. |
+| `cr_damping` | 0.62 | Oscuro. |
+| `cr_brightness` | 0.28 | Bajo. |
+| `cr_inharmonic` | 0.45 | Inarmónico. |
+| `cr_bow` | 0.18 | Poco. |
+| `cr_spread` | 0.55 | Medio. |
+| `cr_resonance` | 0.60 | Q. |
+| `ca_on` | true | Aire. |
+| `ca_level` | 0.38 | Media. |
+| `ca_detune` | 20 ct | Ancho. |
+| `ca_voices` | 4 | Cuatro. |
+| `ca_formant` | 0.30 | Oscuro. |
+| `ca_air` | 0.55 | Aire. |
+| `ca_noise` | 0.35 | Succión. |
+| `ca_evolution` | 0.25 | Deriva. |
+| `ca_spread` | 0.75 | Ancho. |
+| `ca_choir` | 0.25 | Sombra. |
+| `pt_level` | 0.42 | Ataque. |
+| `pt_character` | 1 Strike | Golpe. |
+| `pt_decay_ms` | 280 | Medio. |
+| `pt_random` | 0.15 | Variación. |
+| `pt_resonator_send` | 0.85 | Alimenta CR. |
+| `tm_rate_hz` | 0.25 | Lento. |
+| `tm_sync` | false | Free-run. |
+| `tm_shape` | 1 Triangle | Suave. |
+| `tm_pitch_depth` | 0.06 | Leve. |
+| `tm_cutoff_depth` | 0.12 | Leve. |
+| `tm_collapse_depth` | 0.35 | Colapso. |
+| `tm_chaos` | 0.08 | Bajo. |
+| `tm_step_count` | 8 | Ocho. |
+| `tm_step_smooth` | 0.60 | Suave. |
+| `tm2_rate_hz` | 0.05 | Deriva. |
+| `tm2_depth` | 0.22 | Deriva. |
+| `tc_amount` | 0.68 | Colapso. |
+| `tc_freeze` | false | Sin freeze fijo. |
+| `tc_freeze_amount` | 0.55 | Parcial. |
+| `tc_time` | 0.55 | Delay largo. |
+| `tc_feedback` | 0.58 | Cola. |
+| `tc_diffusion` | 0.70 | Difusión. |
+| `tc_damping` | 0.60 | Oscuro. |
+| `tc_pitch_drift` | 0.45 | Caída. |
+| `tc_blur` | 0.55 | Smear. |
+| `tc_mix` | 0.42 | Wet. |
+| `tc_routing` | 0 Serial | Crossfade. |
+| `chain_drive` | 0.10 | Limpio. |
+| `chain_tone` | -0.15 | Oscuro. |
+| `chain_eq_low_db` | 2.0 | Peso. |
+| `chain_eq_high_db` | -2.0 | Damping. |
+| `chorus_mix` | 0.05 | Casi nada. |
+| `reverb_mode` | 1 Hall | Hall. |
+| `reverb_size` | 0.75 | Grande. |
+| `reverb_decay_s` | 8.0 | Largo. |
+| `reverb_damping` | 0.65 | Oscuro. |
+| `reverb_predelay_ms` | 90 | Separación. |
+| `reverb_mix` | 0.34 | Espacio. |
+| `reverb_width` | 0.90 | Ancho. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 1 Normal | Perfil. |
+| `rng_seed` | 3105 | Reproducible. |
+| `resonator_modes` | 8 | Ocho. |
+| `smoothing_ms` | 12 | Suave. |
+| `phase_random` | 0.30 | Variación. |
+| `osc_drift` | 0.10 | Deriva. |
+| `macro_*` (6) | 0.5 | Neutros. |
 
-**Intención.** Colapso extremo con smear, feedback y repetición difusa. Es la
-firma del instrumento: el tiempo se estira, pero no se rompe.
+#### 3.4.6 Ash Bloom — Cosmic — Void
 
-**Motores.** TC lidera (amount alto, diffusion/blur altos); TM Random alimenta
-el caos; DF Fractured y PT Shatter dan material. CR y CA son el barniz.
+**Intención.** Lo que queda después del evento: polvo, freeze y memoria. No es
+una reverb larga; es materia que recuerda.
 
-**Demos.** G9 (freeze) y G6 (macro sweep). En G9 el freeze debe entrar sin click;
-en G6 el macro_collapse puede tocar el techo y debe seguir estable.
+**Identidad y capas.**
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -9.0 | Mucho wet. |
-| Main | `master_width` | 1.10 | Ancho. |
-| Main | `voice_mode` | 0 Poly | Acordes. |
-| Main | `voice_count` | 16 | Polifonía. |
-| Main | `glide_ms` | 0 | Sin glide. |
-| Main | `key_track` | 0.50 | Neutro. |
-| Main | `velocity_sens` | 0.60 | Media. |
-| Main | `aftertouch_collapse` | 0.60 | Muy expresivo. |
-| Main | `modwheel_collapse` | 0.70 | Muy expresivo. |
-| DF | `df_level` | 0.55 | Fuente. |
-| DF | `df_wave` | 5 Fractured | Roto. |
-| DF | `df_fracture` | 0.70 | Muy fracturado. |
-| DF | `df_fold` | 0.40 | Fold. |
-| DF | `df_detune` | 12 ct | Ancho. |
-| DF | `df_sub_level` | 0.10 | Peso. |
-| DF | `df_noise_level` | 0.10 | Aire. |
-| DF | `df_drive` | 0.30 | Saturación. |
-| CR | `cr_level` | 0.50 | Cuerpo. |
-| CR | `cr_material` | 2 Metal | Metal. |
-| CR | `cr_decay_s` | 5.0 | Cola. |
-| CR | `cr_damping` | 0.50 | Media. |
-| CR | `cr_brightness` | 0.45 | Media. |
-| CR | `cr_inharmonic` | 0.60 | Inarmónico. |
-| CR | `cr_bow` | 0.10 | Poco. |
-| CR | `cr_spread` | 0.70 | Ancho. |
-| CA | `ca_on` | true | Textura. |
-| CA | `ca_level` | 0.30 | Media. |
-| CA | `ca_evolution` | 0.50 | Evolución alta. |
-| CA | `ca_choir` | 0.20 | Poco coro. |
-| CA | `ca_formant` | 0.50 | Voz. |
-| CA | `ca_noise` | 0.30 | Ruido. |
-| PT | `pt_level` | 0.60 | Ataque. |
-| PT | `pt_character` | 4 Shatter | Fragmentos. |
-| PT | `pt_decay_ms` | 350 | Medio. |
-| PT | `pt_random` | 0.30 | Variación. |
-| PT | `pt_resonator_send` | 0.80 | Alimenta CR. |
-| TM | `tm_division` | 4 1/16 | Rápido. |
-| TM | `tm_step_count` | 16 | 16 pasos. |
-| TM | `tm_chaos` | 0.35 | Alto. |
-| TM | `tm_cutoff_depth` | 0.35 | Filtro. |
-| TM | `tm_collapse_depth` | 0.50 | Colapso. |
-| TM | `tm2_depth` | 0.25 | Deriva. |
-| TC | `tc_amount` | 0.85 | Muy alto. |
-| TC | `tc_freeze` | false | Sin freeze. |
-| TC | `tc_routing` | 0 Serial | Crossfade. |
-| TC | `tc_feedback` | 0.70 | Alta. |
-| TC | `tc_diffusion` | 0.80 | Alta. |
-| TC | `tc_damping` | 0.40 | Evita agudos. |
-| TC | `tc_blur` | 0.80 | Mucho smear. |
-| TC | `tc_mix` | 0.70 | Muy wet. |
-| TC | `tc_pulse_division` | 4 1/16 | Pulso. |
-| TC | `tc_pulse_depth` | 0.20 | Leve. |
-| Chain | `reverb_mode` | 1 Hall | Hall. |
-| Chain | `reverb_mix` | 0.35 | Espacio. |
-| Chain | `reverb_decay_s` | 9.0 | Largo. |
-| Chain | `chorus_mix` | 0.20 | Poco. |
-| Chain | `chain_tone` | 0.0 | Neutro. |
-| Chain | `chain_drive` | 0.20 | Saturación. |
-| Advanced | `oversample` | 1 2× | Normal. |
-| Advanced | `quality` | 1 Normal | Normal. |
-| Advanced | `rng_seed` | 1707 | Reproducible. |
-| Advanced | `resonator_modes` | 8 | Ocho modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.90 | Void. |
+| `id_shatter` | 0.12 | Casi nada. |
+| `id_density` | 0.18 | Escaso. |
+| `id_instability` | 0.38 | Deriva. |
+| `id_metallic` | 0.25 | Suave. |
+| `id_suction` | 0.20 | Leve. |
+| `id_tearing` | 0.15 | Leve. |
+| `id_collapse` | 0.55 | Freeze. |
+| `id_evolution` | 0.62 | Evolución. |
+| `id_void` | 0.78 | Vacío. |
+| `id_resonance` | 0.55 | Cuerpo. |
+| `layers.a_shatter` | 0.08 | A. |
+| `layers.b_tearing` | 0.18 | B. |
+| `layers.c_suction` | 0.15 | C. |
+| `layers.d_disintegration` | 0.85 | D protagonista. |
+| `layers.e_impact_silence` | 0.70 | E. |
 
-#### 3.4.8 Carbon Aria — Hybrid
+**Motores y valores.**
 
-**Intención.** Voz sintética sobre madera: formantes de CA, coro y cuerpo de CR
-Wood. Debe sonar orgánico y cercano, no como un pad de coro genérico.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | -3.9 | Ganancia calibrada R10. |
+| `master_width` | 1.10 | Ancho. |
+| `voice_mode` | 0 Poly | Acordes. |
+| `voice_count` | 16 | Polifonía. |
+| `glide_ms` | 50 | Suave. |
+| `key_track` | 0.45 | Neutro. |
+| `velocity_sens` | 0.35 | Poca. |
+| `aftertouch_collapse` | 0.10 | Leve. |
+| `modwheel_collapse` | 0.15 | Leve. |
+| `df_level` | 0.42 | Sombra. |
+| `df_wave` | 4 Sine | Suave. |
+| `df_fracture` | 0.15 | Casi limpio. |
+| `df_fold` | 0.05 | Leve. |
+| `df_detune` | 6 ct | Ancho. |
+| `df_sub_level` | 0.18 | Poco. |
+| `df_noise_level` | 0.10 | Aire. |
+| `df_noise_color` | 1 Pink | Suave. |
+| `df_drive` | 0.08 | Limpio. |
+| `cr_level` | 0.45 | Cuerpo. |
+| `cr_material` | 1 Glass | Vidrio. |
+| `cr_decay_s` | 7.0 | Largo. |
+| `cr_damping` | 0.55 | Medio. |
+| `cr_brightness` | 0.40 | Bajo. |
+| `cr_inharmonic` | 0.55 | Inarmónico. |
+| `cr_bow` | 0.15 | Poco. |
+| `cr_spread` | 0.80 | Ancho. |
+| `cr_resonance` | 0.50 | Q. |
+| `ca_on` | true | Aire. |
+| `ca_level` | 0.55 | Presente. |
+| `ca_detune` | 24 ct | Muy ancho. |
+| `ca_voices` | 4 | Cuatro. |
+| `ca_formant` | 0.45 | Media. |
+| `ca_air` | 0.70 | Aire. |
+| `ca_noise` | 0.40 | Polvo. |
+| `ca_evolution` | 0.25 | Deriva. |
+| `ca_spread` | 0.95 | Muy ancho. |
+| `ca_choir` | 0.30 | Coro. |
+| `ca_octave_mix` | 0.15 | Octava. |
+| `pt_level` | 0.22 | Casi nada. |
+| `pt_character` | 3 Breath | Aire. |
+| `pt_decay_ms` | 650 | Largo. |
+| `pt_random` | 0.25 | Variación. |
+| `pt_resonator_send` | 0.65 | Alimenta CR. |
+| `tm_rate_hz` | 0.18 | Muy lento. |
+| `tm_sync` | false | Free-run. |
+| `tm_shape` | 1 Triangle | Suave. |
+| `tm_pitch_depth` | 0.04 | Leve. |
+| `tm_cutoff_depth` | 0.10 | Leve. |
+| `tm_chaos` | 0.06 | Bajo. |
+| `tm_step_count` | 8 | Ocho. |
+| `tm_step_smooth` | 0.65 | Suave. |
+| `tm2_rate_hz` | 0.04 | Deriva. |
+| `tm2_depth` | 0.35 | Deriva. |
+| `tc_amount` | 0.55 | Colapso. |
+| `tc_freeze` | true | Freeze. |
+| `tc_freeze_amount` | 0.65 | Alto. |
+| `tc_time` | 0.60 | Largo. |
+| `tc_feedback` | 0.55 | Cola. |
+| `tc_diffusion` | 0.75 | Difusión. |
+| `tc_damping` | 0.55 | Medio. |
+| `tc_pitch_drift` | 0.35 | Deriva. |
+| `tc_blur` | 0.60 | Smear. |
+| `tc_mix` | 0.45 | Wet. |
+| `tc_routing` | 1 Send | Paralelo. |
+| `chain_drive` | 0.06 | Limpio. |
+| `chain_tone` | 0.0 | Neutro. |
+| `chain_eq_low_db` | 1.0 | Peso. |
+| `chain_eq_high_db` | -1.5 | Damping. |
+| `chorus_mix` | 0.20 | Coro. |
+| `reverb_mode` | 1 Hall | Hall. |
+| `reverb_size` | 0.85 | Enorme. |
+| `reverb_decay_s` | 10.0 | Muy largo. |
+| `reverb_damping` | 0.55 | Medio. |
+| `reverb_predelay_ms` | 110 | Separación. |
+| `reverb_mix` | 0.40 | Mucho. |
+| `reverb_width` | 1.0 | Muy ancho. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 2 High | Calidad. |
+| `rng_seed` | 3106 | Reproducible. |
+| `resonator_modes` | 12 | Doce. |
+| `smoothing_ms` | 15 | Suave. |
+| `phase_random` | 0.45 | Variación. |
+| `osc_drift` | 0.15 | Deriva. |
+| `macro_*` (6) | 0.5 | Neutros. |
 
-**Motores.** CA (choir/formant) y CR (Wood/bow) son el híbrido. Chain chorus
-pega las capas; PT Breath da entrada. DF es el soporte.
+#### 3.4.7 Signal Void — Collapse — Void
 
-**Demos.** G4 (notas aisladas) y G10 (velocity/AT). En G4 la formante debe
-seguir la nota sin volverse un órgano.
+**Intención.** El silencio como instrumento: cola cortada, ducking, bloom y un
+vacío que sigue sonando. No es un mute ni una reverb que llena.
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -7.0 | Capas. |
-| Main | `master_width` | 1.05 | Ancho. |
-| Main | `voice_mode` | 0 Poly | Acordes. |
-| Main | `voice_count` | 16 | Polifonía. |
-| Main | `glide_ms` | 30 | Suave. |
-| Main | `key_track` | 0.55 | Estable. |
-| Main | `velocity_sens` | 0.60 | Media. |
-| Main | `aftertouch_collapse` | 0.05 | Leve. |
-| Main | `modwheel_collapse` | 0.10 | Leve. |
-| DF | `df_level` | 0.50 | Soporte. |
-| DF | `df_wave` | 0 Saw | Base. |
-| DF | `df_fracture` | 0.20 | Textura. |
-| DF | `df_fold` | 0.05 | Leve. |
-| DF | `df_detune` | 5 ct | Ancho. |
-| DF | `df_sub_level` | 0.10 | Peso. |
-| DF | `df_noise_level` | 0.03 | Aire. |
-| DF | `df_noise_color` | 1 Pink | Suave. |
-| DF | `df_drive` | 0.15 | Color. |
-| CR | `cr_level` | 0.60 | Cuerpo. |
-| CR | `cr_material` | 3 Wood | Madera. |
-| CR | `cr_decay_s` | 5.0 | Cola. |
-| CR | `cr_damping` | 0.40 | Media. |
-| CR | `cr_brightness` | 0.40 | Media. |
-| CR | `cr_inharmonic` | 0.30 | Madera. |
-| CR | `cr_bow` | 0.50 | Arco. |
-| CR | `cr_spread` | 0.60 | Ancho. |
-| CA | `ca_on` | true | Voz. |
-| CA | `ca_level` | 0.55 | Presente. |
-| CA | `ca_evolution` | 0.25 | Deriva. |
-| CA | `ca_choir` | 0.90 | Coro. |
-| CA | `ca_formant` | 0.65 | Formante. |
-| CA | `ca_voices` | 3 | Tres voces. |
-| PT | `pt_level` | 0.30 | Entrada. |
-| PT | `pt_character` | 3 Breath | Aire. |
-| PT | `pt_decay_ms` | 400 | Medio. |
-| PT | `pt_random` | 0.12 | Variación. |
-| PT | `pt_resonator_send` | 0.70 | Alimenta CR. |
-| TM | `tm_division` | 2 1/4 | Lento. |
-| TM | `tm_step_count` | 8 | Ocho pasos. |
-| TM | `tm_chaos` | 0.06 | Bajo. |
-| TM | `tm_cutoff_depth` | 0.20 | Leve. |
-| TM | `tm_collapse_depth` | 0.08 | Leve. |
-| TM | `tm2_depth` | 0.15 | Deriva. |
-| TC | `tc_amount` | 0.20 | Difusión. |
-| TC | `tc_freeze` | false | Sin freeze. |
-| TC | `tc_routing` | 1 Send | Wet paralelo. |
-| TC | `tc_feedback` | 0.35 | Cola. |
-| TC | `tc_diffusion` | 0.45 | Media. |
-| TC | `tc_blur` | 0.25 | Poco. |
-| TC | `tc_mix` | 0.20 | Wet bajo. |
-| Chain | `reverb_mode` | 1 Hall | Hall. |
-| Chain | `reverb_mix` | 0.32 | Espacio. |
-| Chain | `reverb_decay_s` | 5.0 | Medio. |
-| Chain | `chorus_mix` | 0.40 | Coro. |
-| Chain | `chorus_depth` | 0.45 | Movimiento. |
-| Chain | `chain_tone` | -0.05 | Cálido. |
-| Chain | `chain_drive` | 0.10 | Color. |
-| Advanced | `oversample` | 1 2× | Normal. |
-| Advanced | `quality` | 1 Normal | Normal. |
-| Advanced | `rng_seed` | 1808 | Reproducible. |
-| Advanced | `resonator_modes` | 8 | Ocho modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+**Identidad y capas.**
 
-#### 3.4.9 Event Horizon — Drone
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.90 | Void. |
+| `id_shatter` | 0.08 | Casi nada. |
+| `id_density` | 0.12 | Muy escaso. |
+| `id_instability` | 0.30 | Bajo. |
+| `id_metallic` | 0.15 | Casi nada. |
+| `id_suction` | 0.25 | Leve. |
+| `id_tearing` | 0.10 | Leve. |
+| `id_collapse` | 0.60 | Freeze. |
+| `id_evolution` | 0.40 | Deriva. |
+| `id_void` | 0.92 | Silencio. |
+| `id_resonance` | 0.42 | Seco. |
+| `layers.a_shatter` | 0.05 | A. |
+| `layers.b_tearing` | 0.10 | B. |
+| `layers.c_suction` | 0.20 | C. |
+| `layers.d_disintegration` | 0.45 | D. |
+| `layers.e_impact_silence` | 1.00 | E protagonista. |
 
-**Intención.** Sub enorme, freeze y gravedad. El aire se vuelve presión física;
-el sonido no avanza, pesa.
+**Motores y valores.**
 
-**Motores.** DF sub (dos octavas) y TC freeze. CR Stone da cuerpo; CA y reverb
-construyen el espacio. PT Strike es el único evento.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | 0.6 | Ganancia calibrada R10. |
+| `master_width` | 0.90 | Estrecho. |
+| `voice_mode` | 0 Poly | Acordes. |
+| `voice_count` | 16 | Polifonía. |
+| `glide_ms` | 80 | Lento. |
+| `key_track` | 0.45 | Neutro. |
+| `velocity_sens` | 0.35 | Poca. |
+| `aftertouch_collapse` | 0.10 | Leve. |
+| `modwheel_collapse` | 0.10 | Leve. |
+| `df_level` | 0.35 | Sombra. |
+| `df_wave` | 4 Sine | Suave. |
+| `df_fracture` | 0.10 | Casi limpio. |
+| `df_fold` | 0.0 | Sin fold. |
+| `df_detune` | 3 ct | Estrecho. |
+| `df_sub_level` | 0.30 | Peso. |
+| `df_noise_level` | 0.06 | Aire. |
+| `df_noise_color` | 1 Pink | Suave. |
+| `df_drive` | 0.05 | Limpio. |
+| `cr_level` | 0.30 | Poco cuerpo. |
+| `cr_material` | 4 Stone | Piedra. |
+| `cr_decay_s` | 8.0 | Largo. |
+| `cr_damping` | 0.70 | Oscuro. |
+| `cr_brightness` | 0.22 | Muy bajo. |
+| `cr_inharmonic` | 0.35 | Leve. |
+| `cr_bow` | 0.10 | Poco. |
+| `cr_spread` | 0.45 | Estrecho. |
+| `ca_on` | true | Aire. |
+| `ca_level` | 0.28 | Bajo. |
+| `ca_detune` | 10 ct | Suave. |
+| `ca_voices` | 2 | Dos. |
+| `ca_formant` | 0.25 | Oscuro. |
+| `ca_air` | 0.35 | Poco. |
+| `ca_noise` | 0.20 | Poco. |
+| `ca_evolution` | 0.10 | Casi estático. |
+| `ca_spread` | 0.50 | Estrecho. |
+| `pt_level` | 0.18 | Casi nada. |
+| `pt_character` | 3 Breath | Aire. |
+| `pt_decay_ms` | 700 | Largo. |
+| `pt_random` | 0.15 | Variación. |
+| `pt_resonator_send` | 0.60 | Alimenta CR. |
+| `tm_rate_hz` | 0.10 | Muy lento. |
+| `tm_sync` | false | Free-run. |
+| `tm_shape` | 1 Triangle | Suave. |
+| `tm_pitch_depth` | 0.03 | Leve. |
+| `tm_cutoff_depth` | 0.06 | Leve. |
+| `tm_chaos` | 0.04 | Bajo. |
+| `tm_step_count` | 8 | Ocho. |
+| `tm_step_smooth` | 0.70 | Suave. |
+| `tm2_rate_hz` | 0.03 | Deriva. |
+| `tm2_depth` | 0.20 | Deriva. |
+| `tc_amount` | 0.60 | Colapso. |
+| `tc_freeze` | true | Freeze. |
+| `tc_freeze_amount` | 0.72 | Alto. |
+| `tc_time` | 0.70 | Muy largo. |
+| `tc_feedback` | 0.60 | Cola. |
+| `tc_diffusion` | 0.80 | Difusión. |
+| `tc_damping` | 0.60 | Oscuro. |
+| `tc_pitch_drift` | 0.25 | Deriva. |
+| `tc_blur` | 0.65 | Smear. |
+| `tc_mix` | 0.40 | Wet. |
+| `tc_routing` | 0 Serial | Crossfade. |
+| `chain_drive` | 0.04 | Limpio. |
+| `chain_tone` | -0.20 | Oscuro. |
+| `chain_eq_low_db` | 1.0 | Peso. |
+| `chain_eq_high_db` | -3.0 | Damping. |
+| `chorus_mix` | 0.0 | Sin chorus. |
+| `reverb_mode` | 1 Hall | Hall. |
+| `reverb_size` | 0.90 | Enorme. |
+| `reverb_decay_s` | 12.0 | Muy largo. |
+| `reverb_damping` | 0.70 | Muy oscuro. |
+| `reverb_predelay_ms` | 120 | Separación. |
+| `reverb_mix` | 0.38 | Espacio. |
+| `reverb_width` | 0.85 | Ancho. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 1 Normal | Perfil. |
+| `rng_seed` | 3107 | Reproducible. |
+| `resonator_modes` | 8 | Ocho. |
+| `smoothing_ms` | 15 | Suave. |
+| `phase_random` | 0.35 | Variación. |
+| `osc_drift` | 0.08 | Deriva. |
+| `macro_*` (6) | 0.5 | Neutros. |
 
-**Demos.** G3 (pad) y G9 (freeze). En G9 el freeze debe congelar sin llenar de
-DC ni disparar el limiter.
+#### 3.4.8 Iron Choir — Hybrid — Collapse
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -9.0 | Sub con headroom. |
-| Main | `master_width` | 1.0 | Centrado. |
-| Main | `voice_mode` | 0 Poly | Acordes. |
-| Main | `voice_count` | 16 | Polifonía. |
-| Main | `glide_ms` | 60 | Lento. |
-| Main | `key_track` | 0.50 | Neutro. |
-| Main | `velocity_sens` | 0.40 | Poca dinámica. |
-| Main | `aftertouch_collapse` | 0.30 | Presión. |
-| Main | `modwheel_collapse` | 0.40 | Modwheel. |
-| DF | `df_level` | 0.70 | Fuente. |
-| DF | `df_wave` | 4 Sine | Sub limpio. |
-| DF | `df_fracture` | 0.20 | Textura. |
-| DF | `df_fold` | 0.10 | Leve. |
-| DF | `df_detune` | 3 ct | Estrecho. |
-| DF | `df_sub_level` | 0.90 | Sub enorme. |
-| DF | `df_sub_octave` | 2 | Dos octavas. |
-| DF | `df_noise_level` | 0.02 | Aire. |
-| DF | `df_drive` | 0.20 | Saturación. |
-| CR | `cr_level` | 0.45 | Cuerpo. |
-| CR | `cr_material` | 4 Stone | Piedra. |
-| CR | `cr_decay_s` | 8.0 | Cola. |
-| CR | `cr_damping` | 0.60 | Oscuro. |
-| CR | `cr_brightness` | 0.25 | Bajo. |
-| CR | `cr_inharmonic` | 0.40 | Inarmónico. |
-| CR | `cr_bow` | 0.20 | Poco. |
-| CR | `cr_spread` | 0.55 | Medio. |
-| CA | `ca_on` | true | Aire. |
-| CA | `ca_level` | 0.30 | Media. |
-| CA | `ca_evolution` | 0.10 | Casi estático. |
-| CA | `ca_choir` | 0.30 | Sombra. |
-| CA | `ca_formant` | 0.25 | Oscuro. |
-| CA | `ca_noise` | 0.25 | Ruido. |
-| PT | `pt_level` | 0.50 | Ataque. |
-| PT | `pt_character` | 1 Strike | Golpe. |
-| PT | `pt_decay_ms` | 300 | Medio. |
-| PT | `pt_random` | 0.10 | Variación. |
-| PT | `pt_resonator_send` | 0.85 | Alimenta CR. |
-| TM | `tm_division` | 0 1/1 | Muy lento. |
-| TM | `tm_step_count` | 8 | Ocho pasos. |
-| TM | `tm_chaos` | 0.04 | Bajo. |
-| TM | `tm_cutoff_depth` | 0.10 | Leve. |
-| TM | `tm_collapse_depth` | 0.20 | Colapso. |
-| TM | `tm2_depth` | 0.20 | Deriva. |
-| TC | `tc_amount` | 0.40 | Colapso. |
-| TC | `tc_freeze` | true | Freeze. |
-| TC | `tc_freeze_amount` | 0.70 | Freeze alto. |
-| TC | `tc_routing` | 0 Serial | Crossfade. |
-| TC | `tc_feedback` | 0.65 | Alta. |
-| TC | `tc_diffusion` | 0.70 | Alta. |
-| TC | `tc_damping` | 0.65 | Oscuro. |
-| TC | `tc_blur` | 0.50 | Smear. |
-| TC | `tc_mix` | 0.40 | Wet. |
-| Chain | `reverb_mode` | 1 Hall | Hall. |
-| Chain | `reverb_mix` | 0.30 | Espacio. |
-| Chain | `reverb_decay_s` | 12.0 | Muy largo. |
-| Chain | `chorus_mix` | 0.0 | Sin chorus. |
-| Chain | `chain_tone` | -0.20 | Oscuro. |
-| Chain | `chain_drive` | 0.08 | Limpio. |
-| Advanced | `oversample` | 1 2× | Normal. |
-| Advanced | `quality` | 1 Normal | Normal. |
-| Advanced | `rng_seed` | 1909 | Reproducible. |
-| Advanced | `resonator_modes` | 8 | Ocho modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+**Intención.** Metal y coro congelado: material inarmónico con formantes y una
+cola que no avanza. No es un órgano ni un pad genérico.
 
-#### 3.4.10 Last Light — Noir
+**Identidad y capas.**
 
-**Intención.** Textura escasa, final de película: madera, aire y silencio
-activo. Debe dejar espacio; el oyente completa lo que falta.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.70 | Collapse. |
+| `id_shatter` | 0.15 | Poco. |
+| `id_density` | 0.30 | Moderado. |
+| `id_instability` | 0.45 | Jitter. |
+| `id_metallic` | 0.70 | Metal. |
+| `id_suction` | 0.30 | Leve. |
+| `id_tearing` | 0.55 | Desgarro. |
+| `id_collapse` | 0.58 | Freeze. |
+| `id_evolution` | 0.50 | Neutro. |
+| `id_void` | 0.30 | Huecos. |
+| `id_resonance` | 0.75 | Cuerpo. |
+| `layers.a_shatter` | 0.12 | A. |
+| `layers.b_tearing` | 0.65 | B. |
+| `layers.c_suction` | 0.30 | C. |
+| `layers.d_disintegration` | 0.70 | D. |
+| `layers.e_impact_silence` | 0.35 | E. |
 
-**Motores.** CA y CR son el centro; Chain reverb Hall y PT Breath dan la
-sensación de sala. DF apenas sostiene.
+**Motores y valores.**
 
-**Demos.** G4 (notas aisladas) y G6 (macro sweep). En G6 el macro_atmosphere
-debe abrir sin tapar el silencio.
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | -8.9 | Ganancia calibrada R10. |
+| `master_width` | 1.05 | Ancho. |
+| `voice_mode` | 0 Poly | Acordes. |
+| `voice_count` | 16 | Polifonía. |
+| `glide_ms` | 25 | Suave. |
+| `key_track` | 0.55 | Estable. |
+| `velocity_sens` | 0.55 | Media. |
+| `aftertouch_collapse` | 0.20 | Leve. |
+| `modwheel_collapse` | 0.25 | Leve. |
+| `df_level` | 0.55 | Soporte. |
+| `df_wave` | 0 Saw | Base. |
+| `df_fracture` | 0.35 | Textura. |
+| `df_fold` | 0.30 | Fold. |
+| `df_detune` | 9 ct | Ancho. |
+| `df_sub_level` | 0.20 | Peso. |
+| `df_noise_level` | 0.05 | Aire. |
+| `df_drive` | 0.25 | Saturación. |
+| `cr_level` | 0.70 | Cuerpo. |
+| `cr_material` | 2 Metal | Metal. |
+| `cr_decay_s` | 5.5 | Largo. |
+| `cr_damping` | 0.45 | Medio. |
+| `cr_brightness` | 0.55 | Medio. |
+| `cr_inharmonic` | 0.60 | Inarmónico. |
+| `cr_excitation` | 0.75 | Excitación. |
+| `cr_bow` | 0.40 | Arco. |
+| `cr_stretch` | 1.15 | Estirado. |
+| `cr_spread` | 0.80 | Ancho. |
+| `cr_resonance` | 0.75 | Q alto. |
+| `ca_on` | true | Voz. |
+| `ca_level` | 0.48 | Presente. |
+| `ca_detune` | 16 ct | Coro. |
+| `ca_voices` | 3 | Tres. |
+| `ca_formant` | 0.60 | Formante. |
+| `ca_air` | 0.50 | Aire. |
+| `ca_noise` | 0.18 | Poco. |
+| `ca_evolution` | 0.25 | Deriva. |
+| `ca_spread` | 0.80 | Ancho. |
+| `ca_choir` | 0.75 | Coro. |
+| `ca_octave_mix` | 0.10 | Octava. |
+| `pt_level` | 0.40 | Ataque. |
+| `pt_character` | 2 Bow | Arco. |
+| `pt_decay_ms` | 600 | Largo. |
+| `pt_random` | 0.18 | Variación. |
+| `pt_resonator_send` | 0.80 | Alimenta CR. |
+| `tm_rate_hz` | 0.35 | Lento. |
+| `tm_sync` | true | Sync. |
+| `tm_division` | 2 1/4 | Lento. |
+| `tm_shape` | 1 Triangle | Suave. |
+| `tm_pitch_depth` | 0.08 | Leve. |
+| `tm_cutoff_depth` | 0.18 | Leve. |
+| `tm_chaos` | 0.12 | Bajo. |
+| `tm_step_count` | 16 | Dieciséis. |
+| `tm_step_smooth` | 0.45 | Suave. |
+| `tm2_rate_hz` | 0.06 | Deriva. |
+| `tm2_depth` | 0.25 | Deriva. |
+| `tc_amount` | 0.58 | Colapso. |
+| `tc_freeze` | true | Freeze. |
+| `tc_freeze_amount` | 0.55 | Medio. |
+| `tc_time` | 0.50 | Delay. |
+| `tc_feedback` | 0.55 | Cola. |
+| `tc_diffusion` | 0.65 | Difusión. |
+| `tc_damping` | 0.50 | Medio. |
+| `tc_pitch_drift` | 0.30 | Deriva. |
+| `tc_blur` | 0.50 | Smear. |
+| `tc_mix` | 0.38 | Wet. |
+| `tc_routing` | 1 Send | Paralelo. |
+| `chain_drive` | 0.14 | Color. |
+| `chain_tone` | -0.05 | Cálido. |
+| `chain_eq_mid_db` | 1.0 | Cuerpo. |
+| `chain_eq_high_db` | -1.0 | Damping. |
+| `chorus_mix` | 0.25 | Coro. |
+| `reverb_mode` | 1 Hall | Hall. |
+| `reverb_size` | 0.70 | Grande. |
+| `reverb_decay_s` | 6.5 | Largo. |
+| `reverb_damping` | 0.50 | Medio. |
+| `reverb_predelay_ms` | 70 | Separación. |
+| `reverb_mix` | 0.32 | Espacio. |
+| `reverb_width` | 0.95 | Ancho. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 1 Normal | Perfil. |
+| `rng_seed` | 3108 | Reproducible. |
+| `resonator_modes` | 12 | Doce. |
+| `smoothing_ms` | 10 | Suave. |
+| `phase_random` | 0.35 | Variación. |
+| `osc_drift` | 0.12 | Deriva. |
+| `macro_*` (6) | 0.5 | Neutros. |
 
-| Grupo | ID | Valor | Comentario |
-| --- | --- | --- | --- |
-| Main | `master_gain` | -7.0 | Headroom. |
-| Main | `master_width` | 0.95 | Casi mono. |
-| Main | `voice_mode` | 0 Poly | Acordes. |
-| Main | `voice_count` | 16 | Polifonía. |
-| Main | `glide_ms` | 0 | Sin glide. |
-| Main | `key_track` | 0.50 | Neutro. |
-| Main | `velocity_sens` | 0.45 | Suave. |
-| Main | `aftertouch_collapse` | 0.10 | Leve. |
-| Main | `modwheel_collapse` | 0.10 | Leve. |
-| DF | `df_level` | 0.50 | Sombra. |
-| DF | `df_wave` | 3 Triangle | Suave. |
-| DF | `df_fracture` | 0.10 | Casi limpio. |
-| DF | `df_fold` | 0.0 | Sin fold. |
-| DF | `df_detune` | 6 ct | Ancho. |
-| DF | `df_sub_level` | 0.05 | Casi nada. |
-| DF | `df_noise_level` | 0.04 | Aire. |
-| DF | `df_noise_color` | 1 Pink | Suave. |
-| DF | `df_drive` | 0.10 | Limpio. |
-| CR | `cr_level` | 0.40 | Cuerpo. |
-| CR | `cr_material` | 3 Wood | Madera. |
-| CR | `cr_decay_s` | 6.0 | Cola. |
-| CR | `cr_damping` | 0.55 | Oscuro. |
-| CR | `cr_brightness` | 0.30 | Bajo. |
-| CR | `cr_inharmonic` | 0.25 | Madera. |
-| CR | `cr_bow` | 0.25 | Poco arco. |
-| CR | `cr_spread` | 0.50 | Estrecho. |
-| CA | `ca_on` | true | Aire. |
-| CA | `ca_level` | 0.35 | Presente. |
-| CA | `ca_evolution` | 0.12 | Casi estático. |
-| CA | `ca_choir` | 0.40 | Coro. |
-| CA | `ca_formant` | 0.30 | Oscuro. |
-| CA | `ca_voices` | 2 | Dos voces. |
-| PT | `pt_level` | 0.20 | Casi nada. |
-| PT | `pt_character` | 3 Breath | Aire. |
-| PT | `pt_decay_ms` | 500 | Largo. |
-| PT | `pt_random` | 0.15 | Variación. |
-| PT | `pt_resonator_send` | 0.60 | Alimenta CR. |
-| TM | `tm_division` | 0 1/1 | Muy lento. |
-| TM | `tm_step_count` | 8 | Ocho pasos. |
-| TM | `tm_chaos` | 0.03 | Casi estático. |
-| TM | `tm_cutoff_depth` | 0.10 | Leve. |
-| TM | `tm_collapse_depth` | 0.08 | Leve. |
-| TM | `tm2_depth` | 0.10 | Deriva. |
-| TC | `tc_amount` | 0.22 | Difusión. |
-| TC | `tc_freeze` | false | Sin freeze. |
-| TC | `tc_routing` | 1 Send | Wet paralelo. |
-| TC | `tc_feedback` | 0.40 | Cola. |
-| TC | `tc_diffusion` | 0.60 | Difusión. |
-| TC | `tc_blur` | 0.40 | Smear. |
-| TC | `tc_mix` | 0.25 | Wet bajo. |
-| Chain | `reverb_mode` | 1 Hall | Hall. |
-| Chain | `reverb_mix` | 0.45 | Mucho espacio. |
-| Chain | `reverb_decay_s` | 6.0 | Largo. |
-| Chain | `chorus_mix` | 0.15 | Poco. |
-| Chain | `chain_tone` | -0.10 | Cálido. |
-| Chain | `chain_drive` | 0.06 | Limpio. |
-| Advanced | `oversample` | 1 2× | Normal. |
-| Advanced | `quality` | 1 Normal | Normal. |
-| Advanced | `rng_seed` | 2010 | Reproducible. |
-| Advanced | `resonator_modes` | 8 | Ocho modos. |
-| Macros | `macro_fracture` | 0.5 | Neutro. |
-| Macros | `macro_resonance` | 0.5 | Neutro. |
-| Macros | `macro_atmosphere` | 0.5 | Neutro. |
-| Macros | `macro_collapse` | 0.5 | Neutro. |
-| Macros | `macro_motion` | 0.5 | Neutro. |
-| Macros | `macro_tone` | 0.5 | Neutro. |
+#### 3.4.9 Collapse Cascade — Drone — Collapse
+
+**Intención.** Pérdida de tiempo por acumulación: densidad que acelera, freeze,
+caída de centro y recuperación. No es un loop ni una pared.
+
+**Identidad y capas.**
+
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.80 | Collapse. |
+| `id_shatter` | 0.45 | Pulsos. |
+| `id_density` | 0.78 | Denso. |
+| `id_instability` | 0.62 | Muy inestable. |
+| `id_metallic` | 0.55 | Metal. |
+| `id_suction` | 0.60 | Succión. |
+| `id_tearing` | 0.50 | Desgarro. |
+| `id_collapse` | 0.82 | Freeze. |
+| `id_evolution` | 0.70 | Deriva. |
+| `id_void` | 0.35 | Huecos. |
+| `id_resonance` | 0.60 | Cuerpo. |
+| `layers.a_shatter` | 0.18 | A mínimo; el colapso viene de C/D/E. |
+| `layers.b_tearing` | 0.55 | B. |
+| `layers.c_suction` | 0.65 | C. |
+| `layers.d_disintegration` | 0.60 | D. |
+| `layers.e_impact_silence` | 0.45 | E. |
+
+**Motores y valores.**
+
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | -3.4 | Ganancia calibrada R10. |
+| `master_width` | 1.0 | Centrado. |
+| `voice_mode` | 0 Poly | Acordes. |
+| `voice_count` | 16 | Polifonía. |
+| `glide_ms` | 10 | Corto. |
+| `key_track` | 0.50 | Neutro. |
+| `velocity_sens` | 0.65 | Expresivo. |
+| `aftertouch_collapse` | 0.50 | Muy expresivo. |
+| `modwheel_collapse` | 0.55 | Muy expresivo. |
+| `df_level` | 0.60 | Fuente. |
+| `df_wave` | 5 Fractured | Roto. |
+| `df_fracture` | 0.55 | Discontinuidad. |
+| `df_fold` | 0.35 | Fold. |
+| `df_detune` | 12 ct | Ancho. |
+| `df_sub_level` | 0.40 | Peso. |
+| `df_noise_level` | 0.12 | Aire. |
+| `df_drive` | 0.30 | Saturación. |
+| `cr_level` | 0.58 | Cuerpo. |
+| `cr_material` | 2 Metal | Metal. |
+| `cr_decay_s` | 3.5 | Medio. |
+| `cr_damping` | 0.45 | Medio. |
+| `cr_brightness` | 0.50 | Medio. |
+| `cr_inharmonic` | 0.55 | Inarmónico. |
+| `cr_spread` | 0.75 | Ancho. |
+| `cr_resonance` | 0.60 | Q. |
+| `ca_on` | true | Textura. |
+| `ca_level` | 0.30 | Media. |
+| `ca_detune` | 20 ct | Ancho. |
+| `ca_voices` | 3 | Tres. |
+| `ca_formant` | 0.45 | Media. |
+| `ca_air` | 0.55 | Aire. |
+| `ca_noise` | 0.30 | Ruido. |
+| `ca_evolution` | 0.35 | Deriva. |
+| `ca_spread` | 0.85 | Ancho. |
+| `pt_level` | 0.52 | Ataque. |
+| `pt_character` | 4 Shatter | Fragmentos. |
+| `pt_decay_ms` | 220 | Medio. |
+| `pt_random` | 0.30 | Variación. |
+| `pt_resonator_send` | 0.85 | Alimenta CR. |
+| `tm_rate_hz` | 0.80 | Rápido. |
+| `tm_sync` | true | Sync. |
+| `tm_division` | 4 1/16 | Referencia. |
+| `tm_shape` | 5 Random | Sin grilla. |
+| `tm_pitch_depth` | 0.15 | Leve. |
+| `tm_cutoff_depth` | 0.25 | Filtro. |
+| `tm_chaos` | 0.35 | Alto. |
+| `tm_step_count` | 16 | Dieciséis. |
+| `tm_step_smooth` | 0.25 | Poco. |
+| `tm2_rate_hz` | 0.08 | Deriva. |
+| `tm2_depth` | 0.30 | Deriva. |
+| `tc_amount` | 0.82 | Muy alto. |
+| `tc_freeze` | false | Sin freeze fijo. |
+| `tc_freeze_amount` | 0.60 | Parcial. |
+| `tc_time` | 0.65 | Largo. |
+| `tc_feedback` | 0.62 | Alta. |
+| `tc_diffusion` | 0.78 | Alta. |
+| `tc_damping` | 0.50 | Medio. |
+| `tc_pitch_drift` | 0.55 | Caída. |
+| `tc_blur` | 0.70 | Smear. |
+| `tc_mix` | 0.45 | Wet. |
+| `tc_routing` | 0 Serial | Crossfade. |
+| `chain_drive` | 0.18 | Color. |
+| `chain_tone` | 0.0 | Neutro. |
+| `chain_eq_high_db` | -1.5 | Damping. |
+| `chorus_mix` | 0.10 | Poco. |
+| `reverb_mode` | 1 Hall | Hall. |
+| `reverb_size` | 0.80 | Grande. |
+| `reverb_decay_s` | 7.0 | Largo. |
+| `reverb_damping` | 0.55 | Medio. |
+| `reverb_predelay_ms` | 70 | Separación. |
+| `reverb_mix` | 0.32 | Espacio. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 1 Normal | Perfil. |
+| `rng_seed` | 3109 | Reproducible. |
+| `resonator_modes` | 12 | Doce. |
+| `smoothing_ms` | 10 | Suave. |
+| `phase_random` | 0.40 | Variación. |
+| `osc_drift` | 0.12 | Deriva. |
+| `macro_*` (6) | 0.5 | Neutros. |
+
+#### 3.4.10 Last Transmission — Noir — Void
+
+**Intención.** Textura escasa y final: madera, aire y silencio activo. El oyente
+completa lo que falta; no hay épica.
+
+**Identidad y capas.**
+
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `id_fracture` | 0.90 | Void. |
+| `id_shatter` | 0.10 | Casi nada. |
+| `id_density` | 0.16 | Muy escaso. |
+| `id_instability` | 0.35 | Bajo. |
+| `id_metallic` | 0.30 | Poco. |
+| `id_suction` | 0.20 | Leve. |
+| `id_tearing` | 0.18 | Leve. |
+| `id_collapse` | 0.40 | Freeze parcial. |
+| `id_evolution` | 0.30 | Deriva. |
+| `id_void` | 0.70 | Vacío. |
+| `id_resonance` | 0.40 | Seco. |
+| `layers.a_shatter` | 0.05 | A. |
+| `layers.b_tearing` | 0.15 | B. |
+| `layers.c_suction` | 0.12 | C. |
+| `layers.d_disintegration` | 0.55 | D. |
+| `layers.e_impact_silence` | 0.75 | E. |
+
+**Motores y valores.**
+
+| ID | Valor | Comentario |
+| --- | ---: | --- |
+| `master_gain` | 4.1 | Ganancia calibrada R10. |
+| `master_width` | 0.92 | Casi mono. |
+| `voice_mode` | 0 Poly | Acordes. |
+| `voice_count` | 16 | Polifonía. |
+| `glide_ms` | 40 | Suave. |
+| `key_track` | 0.50 | Neutro. |
+| `velocity_sens` | 0.40 | Suave. |
+| `aftertouch_collapse` | 0.08 | Leve. |
+| `modwheel_collapse` | 0.08 | Leve. |
+| `df_level` | 0.38 | Sombra. |
+| `df_wave` | 3 Triangle | Suave. |
+| `df_fracture` | 0.12 | Casi limpio. |
+| `df_fold` | 0.0 | Sin fold. |
+| `df_detune` | 4 ct | Estrecho. |
+| `df_sub_level` | 0.12 | Poco. |
+| `df_noise_level` | 0.05 | Aire. |
+| `df_noise_color` | 1 Pink | Suave. |
+| `df_drive` | 0.08 | Limpio. |
+| `cr_level` | 0.38 | Cuerpo. |
+| `cr_material` | 3 Wood | Madera. |
+| `cr_decay_s` | 5.0 | Cola. |
+| `cr_damping` | 0.58 | Oscuro. |
+| `cr_brightness` | 0.28 | Bajo. |
+| `cr_inharmonic` | 0.30 | Madera. |
+| `cr_bow` | 0.25 | Poco arco. |
+| `cr_spread` | 0.50 | Estrecho. |
+| `cr_resonance` | 0.45 | Q. |
+| `ca_on` | true | Aire. |
+| `ca_level` | 0.40 | Presente. |
+| `ca_detune` | 14 ct | Suave. |
+| `ca_voices` | 2 | Dos. |
+| `ca_formant` | 0.30 | Oscuro. |
+| `ca_air` | 0.45 | Aire. |
+| `ca_noise` | 0.22 | Poco. |
+| `ca_evolution` | 0.15 | Deriva. |
+| `ca_spread` | 0.60 | Medio. |
+| `ca_choir` | 0.35 | Coro. |
+| `pt_level` | 0.20 | Casi nada. |
+| `pt_character` | 3 Breath | Aire. |
+| `pt_decay_ms` | 550 | Largo. |
+| `pt_random` | 0.15 | Variación. |
+| `pt_resonator_send` | 0.60 | Alimenta CR. |
+| `tm_rate_hz` | 0.15 | Muy lento. |
+| `tm_sync` | false | Free-run. |
+| `tm_shape` | 1 Triangle | Suave. |
+| `tm_pitch_depth` | 0.03 | Leve. |
+| `tm_cutoff_depth` | 0.08 | Leve. |
+| `tm_chaos` | 0.05 | Bajo. |
+| `tm_step_count` | 8 | Ocho. |
+| `tm_step_smooth` | 0.60 | Suave. |
+| `tm2_rate_hz` | 0.04 | Deriva. |
+| `tm2_depth` | 0.18 | Deriva. |
+| `tc_amount` | 0.40 | Colapso. |
+| `tc_freeze` | false | Sin freeze. |
+| `tc_time` | 0.45 | Delay. |
+| `tc_feedback` | 0.45 | Cola. |
+| `tc_diffusion` | 0.65 | Difusión. |
+| `tc_damping` | 0.60 | Oscuro. |
+| `tc_blur` | 0.45 | Smear. |
+| `tc_mix` | 0.30 | Wet. |
+| `tc_routing` | 1 Send | Paralelo. |
+| `chain_drive` | 0.05 | Limpio. |
+| `chain_tone` | -0.12 | Oscuro. |
+| `chain_eq_high_db` | -2.0 | Damping. |
+| `chorus_mix` | 0.05 | Casi nada. |
+| `reverb_mode` | 1 Hall | Hall. |
+| `reverb_size` | 0.80 | Grande. |
+| `reverb_decay_s` | 8.0 | Largo. |
+| `reverb_damping` | 0.65 | Oscuro. |
+| `reverb_predelay_ms` | 100 | Separación. |
+| `reverb_mix` | 0.36 | Espacio. |
+| `reverb_width` | 0.85 | Ancho. |
+| `limiter_on` | true | Protección. |
+| `limiter_ceiling_db` | -1.0 | Techo. |
+| `oversample` | 1 2× | Calidad. |
+| `quality` | 1 Normal | Perfil. |
+| `rng_seed` | 3110 | Reproducible. |
+| `resonator_modes` | 8 | Ocho. |
+| `smoothing_ms` | 15 | Suave. |
+| `phase_random` | 0.30 | Variación. |
+| `osc_drift` | 0.08 | Deriva. |
+| `macro_*` (6) | 0.5 | Neutros. |
 
 ---
 
-## 4. Init, defaults y convivencia con los macros
+## 4. Init, identidad y mapeos
 
 ### 4.1 Preset `Init`
 
-`Init` es el estado de fábrica `FractureParams::default()`. **No** forma parte
-de los 10 presets del banco y no cuenta para el conteo inicial.
+`Init` es el estado de fábrica `FractureParams::default()`:
 
-- Se usa al crear una instancia nueva.
-- Se ofrece en la UI como “Init” / “Reset to factory”.
-- Todos los parámetros toman el default de §7.
-- Los seis macros quedan en `0.5`.
-- No tiene categoría propia; si el usuario lo guarda como preset, se usa
-  `category: "Hybrid"` y `tags: ["init","factory"]`.
-- El banco de fábrica no lo lista; si se agrega, el validador lo excluye del
-  conteo de 10.
+- 133 defaults de §7;
+- `id_density = 0.50`; el resto de `id_* = 0.00`;
+- los seis macros legacy en `0.5`;
+- `layers` A–E en 0.00;
+- `stage_hint = "instability"` como metadata, sin activar el scheduler.
+
+`Init` no cuenta como uno de los 10 presets del core. Se ofrece como “Init” /
+“Reset to factory”. Si el usuario lo guarda, usa `category: "Hybrid"` y
+`tags: ["init","factory"]`.
 
 Valores neutros clave de `Init`:
 
 | ID | Valor | Por qué es neutro |
-| --- | --- | --- |
+| --- | ---: | --- |
 | `master_gain` | -6.0 dB | Headroom estándar. |
 | `master_width` | 1.0 | Sin ensanche artificial. |
 | `limiter_on` | true | Protección. |
@@ -1228,77 +1610,88 @@ Valores neutros clave de `Init`:
 | `tc_freeze` | false | Sin freeze. |
 | `tc_amount` | 0.25 | Colapso suave. |
 | `reverb_mix` | 0.30 | Espacio moderado. |
+| `id_fracture` … `id_resonance` | 0 excepto `id_density` | Bypass de identidad. |
 | `macro_*` | 0.5 | Neutros. |
 
-### 4.2 Macros: offsets, no reemplazos
+### 4.2 Mapeo de los 11 controles
 
-Los macros son **offsets de performance**. No reemplazan el valor base del
-preset. La fórmula es:
+Fórmulas conceptuales; el DSP las implementa con clamp y smoothing.
+
+| Control | Mapeo | Rango efectivo |
+| --- | --- | --- |
+| `id_fracture` | `stage_target = clamp(x, 0, 1)`; presencia A/B/C; `λ_stage`; tilt; `p_reset` | 0..1 |
+| `id_shatter` | `K = 1 + floor(6·x·u)`; ganancia A; `p_burst`; varianza de duración | 1–7 pulsos |
+| `id_density` | `λ = λ_stage · 2^(2·(x−0.5))`; `λ = clamp(λ, 0.5, 32)` | 0.5–32 ev/s |
+| `id_instability` | `σ = 0.18 + 0.65·x`; `p_reset = 0.03 + 0.55·x`; drift C1–C4 | σ 0.18–0.83 |
+| `id_metallic` | mezcla de material; `cr_inharmonic`; ganancia B; índice PM; tilt 2–8 kHz | 0..1 |
+| `id_suction` | nivel C; rise; profundidad de sub drop; width target; ducking previo | 0..1 |
+| `id_tearing` | índice PM; profundidad de reset; ganancia 2–8 kHz; pitch no lineal | 0..1 |
+| `id_collapse` | `tc_amount`; `tc_freeze`; `tc_time`; feedback; blur; capa D; centro | 0..1 |
+| `id_evolution` | velocidad de etapa; drift D; movimiento de centro; `p_transition` | 0..1 |
+| `id_void` | `p_silence`; duración de silencio; ducking A/B/C; reverb mix; corte high-mid | 0..1 |
+| `id_resonance` | `cr_level`; `cr_decay_s`; `cr_brightness`; `cr_excitation`; B/D | 0..1 |
+
+Curvas de referencia:
 
 ```text
-d = (macro - 0.5) * 2        // [-1, +1]
-macro en 0.5 => d = 0        // neutro
+σ            = 0.18 + 0.65 · id_instability
+p_reset      = 0.03 + 0.55 · id_instability
+λ            = λ_stage · 2^(2 · (id_density − 0.5))
+p_gap        = 0.05 + 0.55 · id_void + 0.20 · id_instability
+p_silence    = 0.02 + 0.40 · id_void
+silence_ms   = 40 + 560 · id_void · u
+pitch_drop   = 0.2 + 0.8 · id_suction
+width_peak   = 1.0 − 0.95 · id_suction
 ```
 
-Mapeo exacto de §7.11:
+### 4.3 Macros legacy: offsets, no reemplazos
+
+Los seis macros existentes se conservan como offsets de performance y
+compatibilidad. No reemplazan los `id_*` ni el valor base.
+
+```text
+d = (macro − 0.5) · 2          // [-1, +1]
+macro en 0.5 => d = 0          // neutro
+```
 
 | Macro | Primario | Secundarios |
 | --- | --- | --- |
-| `macro_fracture` | `df_level += 1.0 * d` | `df_fracture += 0.6 * d`; `df_fold += 0.5 * d` |
-| `macro_resonance` | `cr_level += 1.0 * d` | `cr_excitation += 0.5 * d`; `cr_decay_s *= 2^(1.5 * d)` |
-| `macro_atmosphere` | `ca_level += 1.0 * d` | `ca_air += 0.5 * d`; `ca_evolution += 0.4 * d` |
-| `macro_collapse` | `tc_amount += 1.0 * d` | `tc_feedback += 0.35 * d`; `tc_blur += 0.5 * d` |
-| `macro_motion` | `tm_cutoff_depth += 0.5 * d` | `tm_pitch_depth += 0.5 * d`; `tm_chaos += 0.35 * d`; `tm_rate_hz *= 2^(2.0 * d)` |
-| `macro_tone` | `chain_tone += 1.0 * d` | `chain_eq_high_db += 6.0 * d`; `reverb_damping -= 0.4 * d`; `df_drive += 0.3 * d` |
+| `macro_fracture` | `df_level += 1.0·d` | `df_fracture += 0.6·d`; `df_fold += 0.5·d` |
+| `macro_resonance` | `cr_level += 1.0·d` | `cr_excitation += 0.5·d`; `cr_decay_s *= 2^(1.5·d)` |
+| `macro_atmosphere` | `ca_level += 1.0·d` | `ca_air += 0.5·d`; `ca_evolution += 0.4·d` |
+| `macro_collapse` | `tc_amount += 1.0·d` | `tc_feedback += 0.35·d`; `tc_blur += 0.5·d` |
+| `macro_motion` | `tm_cutoff_depth += 0.5·d` | `tm_pitch_depth += 0.5·d`; `tm_chaos += 0.35·d`; `tm_rate_hz *= 2^(2·d)` |
+| `macro_tone` | `chain_tone += 1.0·d` | `chain_eq_high_db += 6.0·d`; `reverb_damping −= 0.4·d`; `df_drive += 0.3·d` |
 
-Después de los macros se suman performance y `ModFrame`:
+Orden determinista: valores base → macros legacy → `id_*` → TM → AT/MW. Todo se
+clampea al rango del contrato; NaN/Inf prohibidos.
 
-```text
-tc_amount_eff   = clamp(tc_amount + tm_collapse + at_collapse + mw_collapse)
-cr_res_eff      = clamp(cr_resonance + tm_resonance + at_resonance)
-df_fracture_eff = clamp(df_fracture + at_timbre + macro_fracture_offset)
-```
+### 4.4 Coherencia de capas y silencio
 
-Todos los resultados se limitan a los rangos de §7. El cálculo se hace una vez
-por bloque en `mod_matrix.rs`, no por sample.
+`layers` es una proyección de `id_*`, `stage_hint` y los motores. El validador
+recalcula la presencia esperada y rechaza desviaciones mayores a 0.10.
 
-### 4.3 Reglas de convivencia
+| Etapa | A | B | C | D | E |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Instability | 0.15 | 0.10 | 0.05 | 0.05 | 0.00 |
+| Temporal Distortion | 0.35 | 0.30 | 0.15 | 0.15 | 0.05 |
+| Fracture | 0.55 | 0.75 | 0.45 | 0.25 | 0.30 |
+| Collapse | 0.35 | 0.55 | 0.85 | 0.70 | 0.65 |
+| Void | 0.05 | 0.10 | 0.20 | 0.45 | 1.00 |
 
-1. **Macro 0.5 = neutro.** No cambia el sonido. En el banco inicial todos los
-   presets están en 0.5; por eso las tablas de §3.4 son el sonido efectivo al
-   cargar.
-2. **El preset guarda la posición del macro.** Si un usuario guarda un preset
-   con `macro_collapse = 0.7`, al recargar se aplica el offset correspondiente.
-   El validador calcula los valores efectivos.
-3. **El macro no reescribe el parámetro base.** Si el usuario mueve
-   `macro_fracture`, `df_level` base sigue siendo el del preset; la UI muestra
-   base y efectivo.
-4. **Suma determinista.** Si varios moduladores tocan el mismo destino, se
-   aplican en orden fijo: macros (fracture, resonance, atmosphere, collapse,
-   motion, tone), luego TM, luego AT/MW. No hay orden dependiente de la UI.
-5. **Clamp permitido, NaN prohibido.** Un macro puede llevar un parámetro al
-   límite; el clamp es legal. Un macro no puede producir NaN, Inf, inestabilidad
-   del feedback ni un salto audible mayor a 3 dB en un bloque.
-6. **Automatización por bloque.** Los macros son automatizables; se aplican por
-   bloque y el smoothing evita zipper. No se recalcula el preset por sample.
-7. **Carga sin click.** Al cargar un preset se reinitializan smoothers y se
-   aplican los valores con el smoothing de §7.12. No se permite un click de
-   carga.
-8. **Init resetea macros.** “Init” vuelve a 0.5. “Save as” guarda la posición
-   actual; el usuario decide si el macro forma parte del sonido.
-9. **Sin macros “correctivos”.** Si un preset necesita `macro_tone = 0.8` para
-   sonar bien, el diseño debe mover `chain_tone`/EQ base, no el macro.
-10. **Macros y freeze.** `macro_collapse` puede subir `tc_feedback`; si el
-    preset tiene `tc_freeze=true`, el peor caso (macro=1) debe renderizarse y
-    pasar validación de estabilidad.
+Reglas:
 
-### 4.4 Valores neutros y presets
-
-- `Init`: 133 defaults, macros 0.5.
-- 10 presets: 133 valores explícitos, macros 0.5.
-- Un preset de usuario puede usar macros no neutros; se valida igual.
-- Un pack de fábrica debe declarar si algún macro no está en 0.5; por defecto,
-  la política es 0.5.
+1. Máximo 3 capas con presencia ≥ 0.50; al menos una ≤ 0.20.
+2. Si `id_void ≥ 0.60`, E ≥ 0.50 y la reverb debe duckearse o cortarse.
+3. Si `id_suction ≥ 0.50`, C ≥ 0.50 y debe existir destino E (impacto o
+   silencio) con E ≥ 0.20.
+4. Si `id_collapse ≥ 0.60`, D ≥ 0.40 y `tc_freeze`/`tc_blur` deben tener
+   recuperación.
+5. Si `id_metallic ≥ 0.60`, B ≥ 0.55 y `cr_material` debe ser Glass, Metal o
+   Stone.
+6. Si `id_shatter ≥ 0.60`, A ≥ 0.55 y `id_density` no puede ser < 0.20.
+7. Si `id_fracture = 0`, todas las capas A–E deben ser 0.00 y los `id_*` (salvo
+   `id_density`) deben ser 0.00; es el path de compatibilidad v0.2.1.
 
 ---
 
@@ -1306,56 +1699,58 @@ por bloque en `mod_matrix.rs`, no por sample.
 
 ### 5.1 Objetivo y herramientas
 
-La validación tiene dos capas:
+Dos capas:
 
 1. **Contrato Rust**: `parameter_contract.rs` falla si el conteo, la unicidad,
-   los tipos, los rangos o los defaults cambian.
-2. **Validador de presets**: `presets/validate.py` lee el banco, el manifiesto
-   exportado por el contrato y los renders offline.
+   tipos, rangos, defaults o el orden cambian.
+2. **Validador de presets**: `presets/validate.py` lee el banco, el manifiesto y
+   los renders offline.
 
-Comando objetivo (no implementado en este documento):
+Comando objetivo (no implementado aquí):
 
 ```bash
 python3 presets/validate.py \
   --bank presets/presets.json \
   --manifest target/parameter_manifest.json \
-  --render-dir /tmp/fracture-preset-renders \
+  --render-dir /tmp/fracture-identity-renders \
   --report /tmp/fracture-preset-report.json
 ```
 
-Salidas:
-- `0`: todo válido.
-- `1`: error de schema/contrato/rango/coherencia/audio.
-- `2`: error de infraestructura (no se pudo renderizar, falta el manifiesto).
+Salidas: `0` válido; `1` error de schema/contrato/rango/coherencia/audio; `2`
+error de infraestructura. El reporte incluye `status`, `bank_hash`,
+`manifest_hash`, `presets`, `errors`, `warnings`, `coverage`, `layers`,
+`silence`, `renders`, `macro_clamps`, `contrast`.
 
-El reporte JSON debe incluir: `status`, `bank_hash`, `manifest_hash`, `presets`,
-`errors`, `warnings`, `coverage`, `renders`, `macro_clamps`, `contrast`.
-
-### 5.2 Validación de schema
+### 5.2 Validación de schema v2
 
 | Código | Regla | Severidad |
 | --- | --- | --- |
 | `SCH-001` | `schema` exacto `klyntone.fracture.presets`. | Error |
-| `SCH-002` | `version` entero `1`. | Error |
-| `SCH-003` | `engine` string no vacío y compatible. | Error |
-| `SCH-004` | `value_format` exacto `native`. | Error |
-| `SCH-005` | `categories` exactamente las 8, sin duplicados. | Error |
-| `SCH-006` | `presets` es array; core exactamente 10. | Error |
-| `SCH-007` | `name` único, 1–48 chars, sin espacios extremos. | Error |
-| `SCH-008` | `description` 1–160 chars. | Error |
-| `SCH-009` | `tags` 1–8 slugs, sin duplicados. | Error |
-| `SCH-010` | `category` en la lista. | Error |
-| `SCH-011` | `author` opcional, 1–64 chars. | Error si presente inválido |
-| `SCH-012` | `macros` solo si existe; 6 claves exactas. | Error |
-| `SCH-013` | Sin claves duplicadas en JSON. | Error |
-| `SCH-014` | Sin archivos de audio/samples en `presets/`. | Error |
+| `SCH-002` | `version` entero `2`. | Error |
+| `SCH-003` | `identity_version` entero `1`. | Error |
+| `SCH-004` | `engine` string no vacío y compatible. | Error |
+| `SCH-005` | `value_format` exacto `native`. | Error |
+| `SCH-006` | `categories` exactamente las 8, sin duplicados. | Error |
+| `SCH-007` | `presets` es array; core exactamente 10. | Error |
+| `SCH-008` | `name` único, 1–48 chars, sin espacios extremos. | Error |
+| `SCH-009` | `description` 1–160 chars. | Error |
+| `SCH-010` | `tags` 1–8 slugs, sin duplicados. | Error |
+| `SCH-011` | `category` en la lista. | Error |
+| `SCH-012` | `stage_hint` en el enum de §1.3. | Error |
+| `SCH-013` | `author` opcional, 1–64 chars. | Error si presente inválido |
+| `SCH-014` | `macros` solo si existe; 6 claves exactas. | Error |
+| `SCH-015` | `identity` exactamente 11 claves `id_*`. | Error |
+| `SCH-016` | `layers` exactamente 5 claves A–E. | Error |
+| `SCH-017` | Sin claves duplicadas en JSON. | Error |
+| `SCH-018` | Sin archivos de audio/samples en `presets/`. | Error |
+| `SCH-019` | Sin `include_bytes!` de audio ni rutas externas. | Error |
 
-### 5.3 Cobertura de los 133 IDs
+### 5.3 Cobertura de los 144 IDs
 
 El manifiesto se agrupa exactamente así:
 
 | Grupo | IDs | Conteo |
-| --- | --- | --- |
+| --- | --- | ---: |
 | Main + Performance | `master_gain` … `macro_tone` | 21 |
 | Digital Fracture | `df_on` … `df_drive` | 15 |
 | Cinematic Resonance | `cr_on` … `cr_key_track` | 14 |
@@ -1365,16 +1760,17 @@ El manifiesto se agrupa exactamente así:
 | Temporal Collapse | `tc_on` … `tc_routing` | 15 |
 | Chain | `chain_drive` … `reverb_width` | 17 |
 | Advanced | `oversample` … `osc_drift` | 11 |
-| **Total** |  | **133** |
+| Identity | `id_fracture` … `id_resonance` | 11 |
+| **Total** |  | **144** |
 
 Reglas:
 
 - `set(values) == set(manifest)` para cada preset de fábrica.
-- La unión de IDs explícitos del banco es exactamente 133.
+- La unión de IDs explícitos del banco es exactamente 144.
 - No hay IDs extra, alias, IDs normalizados ni IDs nuevos.
-- Cada ID aparece una sola vez por preset (claves duplicadas = error).
-- `Init` resuelve los 133 defaults; no se cuenta como preset del banco.
-- El conteo por grupo debe coincidir con §7.2–§7.10.
+- Cada ID aparece una sola vez por preset.
+- `Init` resuelve los 144 defaults; no se cuenta como preset del core.
+- El orden del contrato es: 133 existentes + 11 `id_*` al final.
 
 ### 5.4 Tipos, rangos y defaults
 
@@ -1384,7 +1780,7 @@ Reglas:
 | `PAR-002` | `I32` es entero; enums en dominio. | Error |
 | `PAR-003` | `Bool` es booleano. | Error |
 | `PAR-004` | Valor dentro de `[min, max]` inclusivo. | Error |
-| `PAR-005` | Default de `Init` coincide con §7. | Error |
+| `PAR-005` | Default de `Init` coincide con §7 y §2.4. | Error |
 | `PAR-006` | `tc_feedback <= 0.95`. | Error |
 | `PAR-007` | `df_pulse_width` en 0.05..0.95. | Error |
 | `PAR-008` | `cr_stretch` en 0.5..2.0. | Error |
@@ -1392,9 +1788,7 @@ Reglas:
 | `PAR-010` | `midi_channel` en 0..16. | Error |
 | `PAR-011` | `NaN`/`Inf`/`null`/string en `values` rechazados. | Error |
 | `PAR-012` | Precisión estable: máximo 6 decimales al serializar. | Warning |
-
-Los rangos exactos están en el Apéndice A. No se aceptan “rangos de UI”
-distintos de los rangos nativos.
+| `PAR-013` | Los 11 `id_*` son F32 0..1; `id_density` default 0.50. | Error |
 
 ### 5.5 Duplicados y ambigüedad
 
@@ -1406,89 +1800,77 @@ distintos de los rangos nativos.
 | `DUP-004` | `tags` duplicados dentro de un preset. | Error |
 | `DUP-005` | `macros` no coincide con `values`. | Error |
 | `DUP-006` | Clave de `values` repetida. | Error |
-| `DUP-007` | Descripciones idénticas o casi idénticas. | Warning |
+| `DUP-007` | `identity` no coincide con `values`. | Error |
+| `DUP-008` | `layers` fuera de tolerancia de §4.4. | Error |
+| `DUP-009` | Descripciones idénticas o casi idénticas. | Warning |
 
-### 5.6 Coherencia sonora
-
-Estas reglas no sustituyen la escucha, pero atrapan combinaciones peligrosas.
-
-| Código | Regla | Severidad |
-| --- | --- | --- |
-| `COH-001` | `tc_amount >= 0.8` exige `tc_damping >= 0.4` y `tc_feedback <= 0.8`. | Error |
-| `COH-002` | `tc_freeze == true` exige `tc_freeze_amount >= 0.5` y `tc_mix >= 0.3`. | Error |
-| `COH-003` | `tc_freeze == true` y `tc_amount >= 0.8` es error salvo freeze parcial (`tc_freeze_amount <= 0.5`). | Error |
-| `COH-004` | `cr_inharmonic >= 0.6` exige material Glass/Metal/Stone y `cr_damping >= 0.25`. | Error |
-| `COH-005` | `df_fold >= 0.5` exige `df_drive <= 0.6` y `master_gain <= -6`. | Error |
-| `COH-006` | `df_sub_level >= 0.7` exige `df_sub_octave` explícito y `master_gain <= -7`. | Error |
-| `COH-007` | `reverb_mix >= 0.45` exige `reverb_damping >= 0.5` y `reverb_decay_s <= 12`. | Error |
-| `COH-008` | `tm_chaos >= 0.3` exige `tm_step_smooth >= 0.2` y `tm_per_voice == true`. | Error |
-| `COH-009` | `pt_character == 4 Shatter` exige `pt_random <= 0.35` y `pt_level <= 0.65`. | Error |
-| `COH-010` | `ca_choir >= 0.8` exige `ca_formant >= 0.2` y `ca_voices >= 2`. | Error |
-| `COH-011` | `voice_mode == 2 Legato` exige `glide_ms > 0` y `voice_count == 1`. | Error |
-| `COH-012` | `tc_pulse_depth > 0` exige `tc_pulse_division` explícito. | Error |
-| `COH-013` | `reverb_mode == 2 Gated` exige `reverb_decay_s <= 4` y `tc_freeze == false`. | Error |
-| `COH-014` | `master_gain > -3` exige `limiter_on == true`. | Error |
-| `COH-015` | `tm_sync == true` exige `tm_division` explícito. | Error |
-| `COH-016` | Macro fuera de 0.5 en fábrica exige justificación y render de extremos. | Warning |
-
-Chequeo de consistencia de los 10 presets actuales:
-
-- `Temporal Rip`: `tc_amount=0.85`, `tc_damping=0.40`, `tc_feedback=0.70` →
-  cumple `COH-001`; no tiene freeze → `COH-003` no aplica.
-- `Event Horizon`: `tc_freeze=true`, `tc_freeze_amount=0.70`, `tc_mix=0.40` →
-  cumple `COH-002`; `tc_amount=0.40` → `COH-003` no aplica.
-- `Glass Cathedral`: `cr_inharmonic=0.70`, material 1, `cr_damping=0.25` →
-  cumple `COH-004`.
-- `Obsidian Choir` y `Carbon Aria`: `ca_choir` 0.8/0.9, formant 0.20/0.65,
-  voices 3 → cumplen `COH-010`.
-- `Signal Requiem`: `voice_mode=2`, `glide_ms=80`, `voice_count=1` → cumple
-  `COH-011`.
-- `Chronos Bloom`, `Signal Requiem`, `Temporal Rip`: `tc_pulse_depth > 0` con
-  división explícita → cumplen `COH-012`.
-
-### 5.7 Validación de macros
-
-Para cada preset, el validador evalúa los macros en `0, 0.25, 0.5, 0.75, 1` y
-calcula los valores efectivos con las fórmulas de §4.2.
+### 5.6 Coherencia de identidad, capas y silencio
 
 | Código | Regla | Severidad |
 | --- | --- | --- |
-| `MAC-001` | Los 6 macros están en 0..1. | Error |
+| `COH-001` | `id_fracture = 0` exige `id_shatter = id_metallic = id_suction = id_tearing = id_collapse = id_evolution = id_void = id_resonance = 0` y capas A–E en 0. | Error |
+| `COH-002` | `id_fracture > 0` exige al menos una capa ≥ 0.15. | Error |
+| `COH-003` | `id_void ≥ 0.60` exige E ≥ 0.50 y `reverb_mix ≤ 0.45`. | Error |
+| `COH-004` | `id_suction ≥ 0.50` exige C ≥ 0.50 y E ≥ 0.20. | Error |
+| `COH-005` | `id_collapse ≥ 0.60` exige D ≥ 0.40 y recuperación (`tc_freeze = false` o `tc_freeze_amount ≤ 0.75`). | Error |
+| `COH-006` | `id_metallic ≥ 0.60` exige material Glass/Metal/Stone y `cr_inharmonic ≥ 0.45`. | Error |
+| `COH-007` | `id_tearing ≥ 0.70` exige `chain_eq_high_db ≤ -1.0` y `cr_damping ≥ 0.35`. | Error |
+| `COH-008` | `id_shatter ≥ 0.60` exige `id_density ≥ 0.20` e `id_instability ≥ 0.25`. | Error |
+| `COH-009` | `id_density ≥ 0.85` exige `id_instability ≥ 0.45` para evitar machine-gun. | Warning |
+| `COH-010` | `df_sub_level ≥ 0.70` exige `df_sub_octave` explícito y `master_gain ≤ -7`. | Error |
+| `COH-011` | `tc_amount ≥ 0.80` exige `tc_damping ≥ 0.40` y `tc_feedback ≤ 0.80`. | Error |
+| `COH-012` | `tc_freeze = true` exige `tc_freeze_amount ≥ 0.50` y `tc_mix ≥ 0.30`. | Error |
+| `COH-013` | `tc_freeze = true` y `tc_amount ≥ 0.80` es error salvo freeze parcial (`tc_freeze_amount ≤ 0.50`). | Error |
+| `COH-014` | `cr_inharmonic ≥ 0.60` exige material Glass/Metal/Stone y `cr_damping ≥ 0.25`. | Error |
+| `COH-015` | `df_fold ≥ 0.5` exige `df_drive ≤ 0.6` y `master_gain ≤ -6`. | Error |
+| `COH-016` | `reverb_mix ≥ 0.45` exige `reverb_damping ≥ 0.50` y `reverb_decay_s ≤ 12`. | Error |
+| `COH-017` | `tm_chaos ≥ 0.30` exige `tm_step_smooth ≥ 0.20` y `tm_per_voice = true`. | Error |
+| `COH-018` | `pt_character = 4 Shatter` exige `pt_random ≤ 0.35` y `pt_level ≤ 0.65`. | Error |
+| `COH-019` | `ca_choir ≥ 0.80` exige `ca_formant ≥ 0.20` y `ca_voices ≥ 2`. | Error |
+| `COH-020` | `voice_mode = 2 Legato` exige `glide_ms > 0` y `voice_count = 1`. | Error |
+| `COH-021` | `tc_pulse_depth > 0` exige `tc_pulse_division` explícito; en identidad se prefiere 0. | Error/Warning |
+| `COH-022` | `reverb_mode = 2 Gated` exige `reverb_decay_s ≤ 4` y `tc_freeze = false`. | Error |
+| `COH-023` | `master_gain > -3` exige `limiter_on = true`. | Error |
+| `COH-024` | `id_*` fuera de 0.5 en fábrica exige justificación y render de extremos. | Warning |
+| `COH-025` | Un preset con `id_void ≥ 0.40` debe declarar silencio esperado 5–30 % del gesto. | Warning |
+
+### 5.7 Validación de macros y extremos
+
+Para cada preset, el validador evalúa los macros legacy y cada `id_*` en
+`0, 0.25, 0.5, 0.75, 1` y calcula los valores efectivos.
+
+| Código | Regla | Severidad |
+| --- | --- | --- |
+| `MAC-001` | Los 6 macros y los 11 `id_*` están en 0..1. | Error |
 | `MAC-002` | `macros` coincide con `values` si existe. | Error |
 | `MAC-003` | Valores efectivos post-clamp finitos y dentro de rango. | Error |
 | `MAC-004` | `tc_feedback_eff <= 0.95`. | Error |
 | `MAC-005` | Sin NaN/Inf en ningún punto del barrido. | Error |
-| `MAC-006` | Clamps registrados; más de 3 clamps simultáneos en un preset es warning. | Warning |
+| `MAC-006` | Clamps registrados; más de 3 clamps simultáneos es warning. | Warning |
 | `MAC-007` | Salto audible > 3 dB entre bloques durante un barrido. | Error |
-| `MAC-008` | `macro_collapse` con freeze no desestabiliza el feedback. | Error |
+| `MAC-008` | `id_fracture = 0` con cualquier `id_*` no default es error. | Error |
+| `MAC-009` | `id_collapse` con freeze no desestabiliza el feedback. | Error |
 
-Notas esperadas:
-- `Temporal Rip` llega a `tc_feedback` 0.95 con `macro_collapse=1`; es un clamp
-  permitido, pero debe renderizar sin NaN.
-- `Obsidian Choir` y `Event Horizon` llegan a `cr_decay_s` 20 s con
-  `macro_resonance=1`; el clamp es legal.
-- `Orbital Dust` llega a `ca_level=1.0` con `macro_atmosphere=1`; el limiter y
-  el master -8 deben mantener el peak.
+### 5.8 Validación de audio (sin audio embebido)
 
-### 5.8 Validación de audio
-
-Cada preset se renderiza offline con G1–G10 a 48 kHz, 2×, 16 voces, semilla
-fija. Se repite a 44.1 y 96 kHz para sample-rate independence.
+Cada preset se renderiza offline con R1–R6 a 48 kHz, 2×, 16 voces, semilla fija.
+Se repite a 44.1 y 96 kHz para sample-rate independence.
 
 | Código | Regla | Severidad |
 | --- | --- | --- |
 | `AUD-001` | Sin NaN/Inf en ninguna muestra. | Error |
-| `AUD-002` | True peak ≤ -0.8 dBTP (ceiling -1.0 + tolerancia). | Error |
+| `AUD-002` | True peak ≤ -0.8 dBTP. | Error |
 | `AUD-003` | Sin DC > 0.001 tras 1 s. | Error |
-| `AUD-004` | Sin denormals en el estado (flush). | Error |
+| `AUD-004` | Sin denormals en el estado. | Error |
 | `AUD-005` | Cola cae a -90 dBFS dentro de `max(reverb_decay, cr_decay) + 2 s`. | Error |
-| `AUD-006` | Sin click de carga/cambio > -30 dBFS sobre el steady state. | Error |
-| `AUD-007` | CPU del preset peor caso ≤ 60 % de un núcleo a 48 kHz/2×, 16 voces. | Error |
-| `AUD-008` | TC ≤ 1.5 % y Chain ≤ 3 % del núcleo. | Warning |
-| `AUD-009` | Freeze sin acumulación de DC ni crecimiento indefinido. | Error |
-| `AUD-010` | G7 sin transporte usa 120 BPM o tempo válido, sin crash. | Error |
+| `AUD-006` | Sin click de carga/cambio > -30 dBFS. | Error |
+| `AUD-007` | CPU peor caso ≤ 60 % de un núcleo a 48 kHz/2×, 16 voces. | Error |
+| `AUD-008` | `id_fracture = 0` reproduce v0.2.1 con diferencia ≤ -60 dBFS. | Error |
+| `AUD-009` | Freeze sin DC ni crecimiento indefinido. | Error |
+| `AUD-010` | Sin transporte usa 120 BPM, sin crash. | Error |
+| `AUD-011` | Un preset no puede depender de archivos de audio externos. | Error |
 
-### 5.9 Determinismo y reproducibilidad
+### 5.9 Determinismo
 
 | Código | Regla | Severidad |
 | --- | --- | --- |
@@ -1500,12 +1882,10 @@ fija. Se repite a 44.1 y 96 kHz para sample-rate independence.
 
 ### 5.10 CI y bloqueo de release
 
-Pipeline mínimo:
-
-1. `cargo test --test parameter_contract` → 133 IDs, rangos, defaults.
-2. `python3 presets/validate.py --bank presets/presets.json --manifest ...` →
-   schema, cobertura, duplicados, coherencia, macros.
-3. Render offline G1–G10 → audio, peak, NaN, tail, CPU.
+1. `cargo test --test parameter_contract` → 144 IDs, grupos, rangos, defaults.
+2. `python3 presets/validate.py` → schema v2, cobertura 144, duplicados,
+   coherencia de capas/silencio, macros.
+3. Render offline R1–R6 → audio, peak, NaN, tail, CPU.
 4. Contraste perceptual → matriz de distancia.
 5. Reporte firmado con `bank_hash` y `manifest_hash`.
 
@@ -1513,63 +1893,230 @@ Sin los cinco pasos en verde, el banco no se empaqueta.
 
 ---
 
-## 6. Estrategia de expansión y packs
+## 6. Recetas de los 6 estímulos de render
 
-### 6.1 Modelo de packs
+Estas recetas traducen la identidad a **qué parámetros producen qué**. No son
+presets adicionales: son los estímulos R1–R6 del plan de pruebas y la base del
+preset de firma.
 
-- **Core Pack**: los 10 presets de este documento, embebidos y de solo lectura.
-- **Expansion Pack**: 8–12 presets, mismo schema, `pack` y `pack_version`
-  obligatorios, `engine_min_version` recomendado.
-- **User Presets**: fuera de v1; mismo schema, ruta
-  `$XDG_DATA_HOME/klyntone/temporal-fracture/presets/` o
-  `~/.local/share/klyntone/temporal-fracture/presets/`.
-- Un pack no puede redefinir IDs, defaults ni categorías.
-- Un pack no puede introducir samples, IRs, scripts ni parámetros nuevos.
+### 6.1 Mapa general
 
-### 6.2 Versionado
-
-| Cambio | Acción |
-| --- | --- |
-| Nuevo preset en un pack | `pack_version += 1`; no cambia `version` del schema. |
-| Nuevo campo de metadata opcional | Compatible; documentar y validar. |
-| Nuevo parámetro | `version: 2`, migrador, contrato nuevo; nunca reutilizar ID. |
-| Cambio de rango/default | `version: 2` y migración; no silencioso. |
-| ID obsoleto | Hidden/deprecated o eliminar con migración. |
-| Cambio de nombre de preset | Permitido solo si se conserva un alias de búsqueda. |
-
-### 6.3 Curación y quality gate
-
-Cada pack pasa por:
-
-1. **Brief**: 2–3 motores protagonistas, 1 gesto, 1 categoría dominante.
-2. **Contraste**: no más de 2 presets de la misma categoría si son similares;
-   distancia perceptual mínima.
-3. **Validación**: schema, 133 IDs, rangos, coherencia, audio, determinismo.
-4. **Escucha ciega**: 5 oyentes, categoría identificable, utilidad ≥ 3/5.
-5. **Legal**: nombres originales, sin marcas, sin material de terceros.
-6. **CPU**: peor caso dentro del presupuesto.
-
-### 6.4 Roadmap de packs
-
-| Pack | Tema | Presets | Categorías | Estado |
+| Estímulo | Objetivo perceptual | Capas | Receta fuente (sound design reference) | Parámetros que lo hacen |
 | --- | --- | --- | --- | --- |
-| Core | Banco inicial | 10 | Todas | Este documento |
-| Pack 1 | Impact & Glass | 8 | Impact, Glass, Hybrid | Futuro |
-| Pack 2 | Noir & Drone | 8 | Noir, Drone | Futuro |
-| Pack 3 | Collapse & Pulse | 8 | Collapse, Pulse | Futuro |
-| Pack 4 | Cosmic & Hybrid | 8 | Cosmic, Hybrid | Futuro |
+| **R1 Shatter** | Micro-stutter irregular, vidrio/hielo, sin machine-gun | A | A1 Ice splinter, A2 Static discharge | `id_shatter`, `id_density`, `id_instability`, `pt_character=4`, `pt_random`, `df_fracture` |
+| **R2 Tearing** | Metal que se dobla y se rompe; pitch inestable | B | B1 Torn steel, B2 Strained glass | `id_metallic`, `id_tearing`, `cr_material`, `cr_inharmonic`, `df_fold`, `chain_drive` |
+| **R3 Suction** | El aire se va, el suelo se abre; sub drop | C | C1 Gravity well, C2 Reverse inhale | `id_suction`, `id_collapse`, `df_sub_level`, `df_sub_octave`, `tc_time`, `tc_pitch_drift`, `reverb_predelay_ms`, `master_width` |
+| **R4 Disintegration** | Polvo, freeze, memoria; no reverb | D | D1 Ash cloud, D3 Dust field | `id_collapse`, `id_evolution`, `tc_freeze`, `tc_blur`, `ca_air`, `ca_evolution`, `reverb_decay_s` |
+| **R5 Full Fracture** | Rotura completa: A+B+C+D+E en 8 s | A–E | A1 + B1 + C1 + E1 | El preset `Temporal Shatter` completo |
+| **R6 Collapse** | Todo cae, se congela y queda el vacío | C/D/E | E1 Event horizon hit, E2 Cut to void | `id_collapse`, `id_void`, `tc_freeze`, `tc_feedback`, `tc_blur`, `reverb_mix` |
 
-Cada pack debe incluir al menos un preset que no sea variación de otro del core
-y un gesto de demo propio.
+Los seis gestos de preset del sound design reference (§8.1–§8.6) se usan como
+referencia de **proceso**, no como valores a copiar:
 
-### 6.5 Presets de usuario
+| Gesto de referencia | Qué aporta a R1–R6 | Render que lo cubre |
+| --- | --- | --- |
+| §8.1 Fractura / rotura temporal | Arco completo A+B+C+D+E | R5 |
+| §8.2 Caída lenta hacia un vacío | Sub drop, width, bloom | R3/R4 |
+| §8.3 Gravedad invertida | Reverse swell y succión | R3 |
+| §8.4 Ceniza después del silencio | Freeze, polvo, silencio | R4/R6 |
+| §8.5 Reloj de agujas | Micro-pulsos irregulares | R1 |
+| §8.6 Coro en el vacío | Freeze espectral y formantes | R4 |
 
-- Mismo schema y validación; no pueden usar samples.
-- Se cargan en UI/background, nunca en el hilo de audio.
-- Si un preset de usuario tiene un ID desconocido, se ignora con warning.
-- Si tiene valores fuera de rango, se rechaza con mensaje claro.
-- El usuario puede guardar macros no neutros; el validador lo advierte.
-- No se permite ejecutar código ni rutas externas desde un preset.
+Ningún nombre, valor ni gesto de esos seis se copia al banco. El banco de §3 es
+nuevo; la tabla solo documenta la relación perceptual.
+
+### 6.2 R1 — Shatter
+
+**Intención.** Varias roturas, no un loop. IOI CV 0.35–0.70, densidad 8–18/s,
+gaps 8–35 %.
+
+| ID | Valor | Por qué |
+| --- | ---: | --- |
+| `id_fracture` | 0.50 | Etapa Fracture. |
+| `id_shatter` | 0.85 | 4–7 pulsos por burst. |
+| `id_density` | 0.65 | ~14 ev/s. |
+| `id_instability` | 0.55 | σ ≈ 0.54; CV ≈ 0.58. |
+| `id_metallic` | 0.35 | Vidrio, no metal pesado. |
+| `id_tearing` | 0.30 | Poco desgarro. |
+| `id_collapse` | 0.15 | Sin freeze. |
+| `id_void` | 0.18 | Gaps. |
+| `pt_character` | 4 Shatter | Micro-fragmentos. |
+| `pt_decay_ms` | 60 | Muy corto. |
+| `pt_random` | 0.30 | Variación por evento. |
+| `df_fracture` | 0.50 | Discontinuidad. |
+| `df_fold` | 0.15 | Diente leve. |
+| `cr_material` | 1 Glass | Vidrio. |
+| `cr_inharmonic` | 0.55 | Inarmónico. |
+| `tm_chaos` | 0.25 | Sin periodicidad. |
+| `chain_eq_high_db` | -1.0 | Cupo high-mid. |
+| `layers.a_shatter` | 0.90 | A domina. |
+| `layers.b_tearing` | 0.25 | B apoyo. |
+| `layers.c_suction` | 0.05 | C mínimo. |
+| `layers.d_disintegration` | 0.10 | D mínimo. |
+| `layers.e_impact_silence` | 0.10 | E mínimo. |
+
+**Evitar:** `id_density > 0.85` con `id_instability < 0.40` (machine-gun), eventos
+idénticos, 1/16 exacto, high-mid constante.
+
+### 6.3 R2 — Tearing
+
+**Intención.** “Una viga que se dobla y vuelve”. Inharmonicidad > 0.35, crest
+6–14 dB, centro 2–8 kHz, sin espejos de bitcrush.
+
+| ID | Valor | Por qué |
+| --- | ---: | --- |
+| `id_fracture` | 0.55 | Fracture. |
+| `id_metallic` | 0.85 | Metal tenso. |
+| `id_tearing` | 0.85 | PM y fase altos. |
+| `id_shatter` | 0.20 | Poco A. |
+| `id_density` | 0.42 | Menos eventos. |
+| `id_instability` | 0.45 | Pitch inestable. |
+| `id_suction` | 0.15 | Poca C. |
+| `id_collapse` | 0.20 | Poco D. |
+| `id_void` | 0.08 | Sin huecos grandes. |
+| `cr_material` | 2 Metal | Material. |
+| `cr_inharmonic` | 0.72 | Muy inarmónico. |
+| `cr_decay_s` | 3.0 | Cuerpo. |
+| `cr_damping` | 0.35 | Brillante controlado. |
+| `cr_stretch` | 1.20 | Parciales estirados. |
+| `df_fold` | 0.45 | Fold. |
+| `df_drive` | 0.32 | Saturación. |
+| `chain_drive` | 0.22 | Color. |
+| `chain_eq_high_db` | -1.0 | Cupo. |
+| `layers.a_shatter` | 0.20 | A apoyo. |
+| `layers.b_tearing` | 0.90 | B domina. |
+| `layers.c_suction` | 0.15 | C bajo. |
+| `layers.d_disintegration` | 0.20 | D bajo. |
+| `layers.e_impact_silence` | 0.10 | E bajo. |
+
+**Evitar:** `df_drive` alto con `df_fold` alto (bitcrush), LFO periódico de
+cutoff (wobble), `cr_decay_s` largo con `cr_damping` bajo (fatiga).
+
+### 6.4 R3 — Suction
+
+**Intención.** El pitch baja antes de que suba el nivel; el estéreo se cierra y
+el gesto termina en un hueco.
+
+| ID | Valor | Por qué |
+| --- | ---: | --- |
+| `id_fracture` | 0.62 | Fracture/Collapse. |
+| `id_suction` | 0.90 | Implosión. |
+| `id_collapse` | 0.55 | Caída. |
+| `id_metallic` | 0.35 | Poco metal. |
+| `id_tearing` | 0.25 | Leve. |
+| `id_void` | 0.40 | Hueco. |
+| `df_level` | 0.62 | Sub. |
+| `df_sub_level` | 0.88 | Presión. |
+| `df_sub_octave` | 1 | Una octava; 55→28 Hz posibles. |
+| `df_noise_level` | 0.12 | Aire de succión. |
+| `tc_time` | 0.58 | Delay largo. |
+| `tc_pitch_drift` | 0.50 | Caída. |
+| `tc_diffusion` | 0.70 | Vórtice. |
+| `reverb_predelay_ms` | 90 | Separación. |
+| `reverb_decay_s` | 7.0 | Espacio. |
+| `reverb_mix` | 0.34 | Cola. |
+| `master_width` | 0.80 | Se cierra. |
+| `layers.a_shatter` | 0.15 | A bajo. |
+| `layers.b_tearing` | 0.30 | B bajo. |
+| `layers.c_suction` | 0.95 | C domina. |
+| `layers.d_disintegration` | 0.35 | D apoyo. |
+| `layers.e_impact_silence` | 0.45 | E destino. |
+
+**Evitar:** `id_suction` alto sin E (riser), ruido blanco con fade-in, width que
+no se cierra, sub sin armónicos 60–120 Hz.
+
+### 6.5 R4 — Disintegration
+
+**Intención.** Conserva pitch pero pierde ritmo; el freeze no avanza. No es una
+reverb larga.
+
+| ID | Valor | Por qué |
+| --- | ---: | --- |
+| `id_fracture` | 0.78 | Collapse/Void. |
+| `id_collapse` | 0.72 | Freeze. |
+| `id_evolution` | 0.65 | Evolución. |
+| `id_shatter` | 0.10 | Casi nada. |
+| `id_density` | 0.22 | Escaso. |
+| `id_instability` | 0.40 | Deriva. |
+| `id_void` | 0.55 | Espacio. |
+| `tc_freeze` | true | Congelar. |
+| `tc_freeze_amount` | 0.70 | Alto. |
+| `tc_blur` | 0.70 | Smear. |
+| `tc_feedback` | 0.55 | Cola. |
+| `tc_diffusion` | 0.75 | Difusión. |
+| `ca_air` | 0.65 | Aire. |
+| `ca_evolution` | 0.30 | Deriva. |
+| `ca_noise` | 0.35 | Polvo. |
+| `reverb_mode` | 1 Hall | Hall. |
+| `reverb_decay_s` | 9.0 | Largo. |
+| `reverb_mix` | 0.40 | Espacio. |
+| `layers.a_shatter` | 0.08 | A mínimo. |
+| `layers.b_tearing` | 0.20 | B bajo. |
+| `layers.c_suction` | 0.15 | C bajo. |
+| `layers.d_disintegration` | 0.90 | D domina. |
+| `layers.e_impact_silence` | 0.65 | E. |
+
+**Evitar:** reverb sin freeze (solo cola), `tc_freeze` sin recuperación, freeze
+total sin `tc_freeze_amount` limitado, ruido sin pitch.
+
+### 6.6 R5 — Full Fracture (preset de firma)
+
+**Intención.** Un solo gesto de 8 s que cumple los siete criterios:
+
+1. micro-stutter irregular: IOI CV 0.35–0.70, densidad 8–18/s;
+2. tearing metálico: inarmonicidad > 0.35, centro 2–8 kHz;
+3. suction: sub 20–60 Hz con caída ≥ 20 %;
+4. fragmentación: A+B activos y eventos variables;
+5. silencios: 5–30 % del gesto, hold 40–600 ms;
+6. desintegración: freeze/grano con fase que cambia;
+7. collapse: centro baja mientras el sub sube, con recuperación.
+
+Parámetros: el preset `Temporal Shatter` de §3.4.1. Línea de tiempo:
+
+| Tramo | Comportamiento | Parámetros |
+| --- | --- | --- |
+| 0–80 ms | Shatter de hielo, 3–4 pulsos | `id_shatter=0.72`, `pt_character=4`, `pt_random=0.25` |
+| 80–600 ms | Metal que se tensa; pitch ±3 st | `id_metallic=0.62`, `id_tearing=0.58`, `cr_inharmonic=0.48` |
+| 0.6–1.6 s | Sub drop 55→35 Hz; succión | `id_suction=0.35`, `df_sub_level=0.55`, `tc_pitch_drift=0.25` |
+| 1.6–2.4 s | Gap 25–40 ms; phase reset | `id_void=0.28`, `id_instability=0.46`, `p_gap` |
+| 2.4–3.2 s | Silencio 180 ms; reverb duckeada | `id_void`, E layer, `reverb_mix=0.26` |
+| 3.2–6 s | Bloom de polvo; D aparece | `id_collapse=0.42`, `tc_blur=0.35`, `ca_air=0.55` |
+| 6–8 s | Cola; el gesto se apaga | `tc_mix=0.28`, `reverb_decay_s=3.8` |
+
+**Escuchar:** “se rompió, cayó y quedó un hueco”. **Evitar:** exceso de clicks,
+sub ausente, reverb que llena el silencio, densidad constante.
+
+### 6.7 R6 — Collapse
+
+**Intención.** Todo cae hacia adentro, se congela y deja un vacío con bloom. No
+es un riser ni un braam.
+
+| ID | Valor | Por qué |
+| --- | ---: | --- |
+| `id_fracture` | 0.88 | Collapse/Void. |
+| `id_collapse` | 0.90 | Freeze/caída. |
+| `id_suction` | 0.70 | Implosión. |
+| `id_void` | 0.65 | Silencio. |
+| `id_metallic` | 0.50 | Metal. |
+| `id_tearing` | 0.45 | Desgarro. |
+| `id_density` | 0.55 | Activo antes del corte. |
+| `id_instability` | 0.60 | Inestable. |
+| `tc_amount` | 0.85 | Colapso. |
+| `tc_freeze` | true | Congelar. |
+| `tc_freeze_amount` | 0.65 | Parcial. |
+| `tc_feedback` | 0.65 | Cola. |
+| `tc_blur` | 0.80 | Smear. |
+| `tc_pitch_drift` | 0.55 | Caída. |
+| `reverb_mix` | 0.35 | Duckeada. |
+| `master_width` | 0.95 | Se cierra. |
+| `layers.a_shatter` | 0.25 | A. |
+| `layers.b_tearing` | 0.50 | B. |
+| `layers.c_suction` | 0.85 | C domina. |
+| `layers.d_disintegration` | 0.75 | D. |
+| `layers.e_impact_silence` | 0.80 | E domina. |
+
+**Evitar:** freeze sin recuperación, reverb constante durante el hold, nuevos
+ataques brillantes en Collapse, sub que no baja de pitch.
 
 ---
 
@@ -1577,47 +2124,48 @@ y un gesto de demo propio.
 
 ### 7.1 Contraste
 
-- Cada preset tiene un **engine mask** distinto: no hay dos con los mismos 2–3
-  motores protagonistas y la misma categoría.
+- Cada preset tiene un engine mask distinto: no hay dos con los mismos 2–3
+  motores protagonistas y la misma etapa.
 - Distancia perceptual entre pares ≥ 0.15 en el vector normalizado:
   `attack_ms`, `decay_s`, `spectral_centroid`, `inharmonicity`, `noise`,
-  `stereo_width`, `mod_rate`, `collapse_amount`.
+  `stereo_width`, `mod_rate`, `collapse_amount`, `ioi_cv`, `silence_ratio`.
 - Dentro de una categoría, distancia ≥ 0.08; si no, se diferencia el gesto o se
   mueve a otra categoría.
 - No más de 2 presets pueden compartir > 80 % de valores no-default.
 
 ### 7.2 Sin clipping
 
-- True peak ≤ -0.8 dBTP en todos los gestos, a 4× de oversampling.
-- `limiter_on=true` y `limiter_ceiling_db=-1.0` en todos los presets de fábrica.
+- True peak ≤ -0.8 dBTP en todos los estímulos, a 4× de oversampling.
+- `limiter_on = true` y `limiter_ceiling_db = -1.0` en todo el banco.
 - Sin muestras |x| > 1.0, sin DC audible, sin denormals.
 - El limiter no debe bombear más de 1.5 dB en G3/G5.
-- El sub de Event Horizon no debe enmascarar el ataque de PT.
+- El sub de Gravity Well no debe enmascarar el ataque de PT.
 
-### 7.3 Evolución
+### 7.3 Evolución y contraste temporal
 
 - En G3 (12 s), al menos 3 de 6 descriptores cambian ≥ 5 %.
-- La evolución es audible sin ser un LFO obvio: `ca_evolution`, `tm2_depth`,
-  `tm_chaos` y `tc_blur` deben aportar, no solo el reverb.
-- Un preset estático solo se acepta en `Impact` (G1), y aun así debe tener
-  cola/microvariación.
-- Sin zipper, sin saltos de fase, sin “steps” no intencionales.
+- La evolución es audible sin LFO obvio: `ca_evolution`, `tm2_depth`,
+  `tm_chaos`, `id_evolution` y `tc_blur` deben aportar.
+- Un preset estático solo se acepta en Impact (G1), y aun así con
+  microvariación y cola.
+- Sin zipper, sin saltos de fase no intencionales, sin “steps”.
 
 ### 7.4 Reproducibilidad
 
-- Mismo seed, mismo estado, mismo MIDI → bit-identical.
+- Mismo seed, estado y MIDI → bit-identical.
 - A 44.1/48/96 kHz: pitch ±1 cent, decay ±2 %, descriptores ±5 %.
-- `quality` y `oversample` pueden cambiar el render, pero no el preset guardado.
+- `quality` y `oversample` pueden cambiar el render, no el preset guardado.
 - Sin dependencia de wall-clock, orden de UI, memoria o hash aleatorio.
-- El reporte de validación incluye `bank_hash` y `manifest_hash`.
+- El reporte incluye `bank_hash` y `manifest_hash`.
 
 ### 7.5 Escucha y utilidad
 
-- 5 oyentes, prueba ciega, 4/5 identifican la categoría correcta.
+- 5 oyentes, prueba ciega, 4/5 identifican la etapa/categoría correcta.
 - 4/5 puntúan la utilidad musical ≥ 3/5.
 - Ningún preset por debajo de 2/5; si ocurre, se rediseña o se retira.
-- En una comparación A/B contra `Init`, el preset debe ser claramente más
-  útil para su categoría, no solo “más fuerte”.
+- En A/B contra `Init`, el preset debe ser claramente más útil para su etapa, no
+  solo “más fuerte”.
+- El oyente debe poder describir el gesto sin decir “glitch” o “ruido”.
 
 ### 7.6 Matriz de aceptación
 
@@ -1626,60 +2174,64 @@ y un gesto de demo propio.
 | Contraste | Distancia de descriptores | ≥ 0.15 entre pares | `contrast.json` |
 | No clipping | True peak 4× | ≤ -0.8 dBTP | `renders/*.wav` + análisis |
 | Evolución | Delta de descriptores en G3 | ≥ 3 de 6 con ≥ 5 % | `evolution.json` |
+| Stutter | IOI CV en R1/R5 | 0.25–0.70 | `ioi.json` |
+| Silencio | Silence ratio en R5/R6 | 5–30 % | `silence.json` |
 | Reproducibilidad | Dos renders idénticos | Bit-identical | `hash` |
 | Categoría | Escucha ciega | 4/5 | `blind_test.md` |
 | CPU | Peor caso 16 voces | ≤ 60 % núcleo | `cpu.json` |
-| Estéreo | Mono fold | Sin cancelación > 6 dB | `stereo.json` |
+| Estéreo | Mono fold | Pérdida ≤ 3 dB; correlación > -0.2 | `stereo.json` |
 | Cola | -90 dBFS | ≤ max decay + 2 s | `tail.json` |
 | Carga | Cambio de preset | Sin click > -30 dBFS | `load_test.json` |
 | Legal | Auditoría de nombres | 0 marcas | `legal.md` |
 
 ---
 
-## 8. Riesgos de diseño sonoro y prototipos
+## 8. Riesgos y prototipos
 
-### 8.1 Riesgos
+### 8.1 Riesgos de la nueva identidad
 
 | # | Riesgo | Impacto | Mitigación | Prototipo |
 | --- | --- | --- | --- | --- |
-| R1 | Todos los presets suenan al mismo pad | Banco sin contraste | Engine masks, gestos, matriz de distancia | P8 |
-| R2 | Macros saturan y clipean | Pérdida de headroom | Macros neutros, limiter, render de extremos | P7 |
-| R3 | Freeze + reverb se convierte en lodo | Pérdida de definición | `tc_damping`, EQ low, predelay, freeze parcial | P6 |
-| R4 | CR modal suena metálico o aliasea | Fatiga auditiva | `resonator_modes`, oversampling, damping, material | P2 |
-| R5 | CA coro/formant suena barato | Identidad débil | Formantes calibrados, detune, noise, chorus | P3 |
-| R6 | PT Shatter/Click produce clicks o clip | Ataque sucio | Envelope, random, level, limiter | P4 |
-| R7 | Sub + drive + limiter bombea | Inestabilidad de nivel | Gain staging, DC block, sub octave, master bajo | P1/P7 |
-| R8 | Reproducibilidad entre sample rates | Preset no confiable | Tests 44.1/48/96, seed fijo | P8 |
-| R9 | Sync sin transporte se rompe | Pulse inconsistente | Fallback 120 BPM, free-run, badge UI | P5 |
-| R10 | Estéreo se cancela en mono | Mezcla impredecible | Spread/width, mono fold test | P8 |
-| R11 | Nombres o material no original | Riesgo legal | Auditoría, nombres propios, sin samples; revisar colisiones de título y uso descriptivo (p. ej. “Event Horizon” es un término astrofísico) | P8 |
-| R12 | CPU alta en 16 voces | Dropouts | Draft/Normal/High, modes, voice count | P8 |
+| R1 | Stutter suena a grilla 1/16 | Identidad genérica | Log-normal, jitter por stream, refractory | P1 |
+| R2 | Machine-gun | Fatiga | Variación de duración/pitch/pan; cupo de densidad | P1 |
+| R3 | Metal suena a bitcrush | Textura digital | Phase reset + tear; sin bajar sample rate | P2 |
+| R4 | Succión suena a riser | Efecto de festival | Pitch antes que nivel; sub drop; silencio | P3 |
+| R5 | Freeze suena a reverb | No hay tiempo | Freeze de magnitud + grano; recuperación | P4 |
+| R6 | Silencio suena a mute | No hay vacío | Corte/hold/release/bloom; reverb duckeada | P5 |
+| R7 | Capas compiten en 2–8 kHz | Fatiga | Separación por bandas; máximo 3 dominantes | P6 |
+| R8 | Macros saturan y clipean | Pérdida de headroom | Macros neutros; limiter; render de extremos | P7 |
+| R9 | Presets se parecen | Banco sin contraste | Engine masks, gestos, matriz de distancia | P8 |
+| R10 | Mono se hunde | Mezcla impredecible | Sub mono; width; fold test | P8 |
+| R11 | Nombres o material no original | Riesgo legal | Auditoría; nombres propios; sin samples | P8 |
+| R12 | CPU alta en 16 voces | Dropouts | Draft/Normal/High; modes; voice count | P8 |
 
 ### 8.2 Prototipos necesarios
 
-| ID | Prototipo | Objetivo | Método | Criterio de salida |
-| --- | --- | --- | --- | --- |
-| P1 | DF fracture/wavefold | Fracture y fold musicales, sin aliasing | Barrido de `df_fracture`, `df_fold`, `df_drive`; análisis espectral | Sin alias > -60 dBFS; fold audible sin clip |
-| P2 | CR materials/inharmonic | Cinco materiales distinguibles | Render de 5 materiales con misma excitación | Identificables 4/5; decay estable |
-| P3 | CA choir/formant | Coro sintético no genérico | Barrido de formant/choir/voices | Diferencia clara vs pad; sin fase rara |
-| P4 | PT characters | 5 ataques distinguibles | Render de Click/Strike/Bow/Breath/Shatter | 5/5 identificables; sin clicks |
-| P5 | TM sync/step/chaos | Sync musical y free-run estable | G5 con/sin transporte; step 1..16 | Sync exacto; sin crash sin host |
-| P6 | TC freeze/diffusion/routing | Freeze controlado y 3 routings | G9 en Serial/Send/Parallel | Sin DC; tail finito; sin clip |
-| P7 | Macro matrix/clamp | Macros musicales y seguros | Barrido 0..1 de los 6 macros | Sin NaN; clamp documentado; ≤3 dB salto |
-| P8 | Preset render/validator | Validación automática | 10 presets × G1–G10 | Reporte verde; contraste y headroom |
+| ID | Prototipo | Objetivo | Criterio de salida |
+| --- | --- | --- | --- |
+| P1 | Scheduler irregular | IOI log-normal, gaps, refractory | CV 0.25–0.70; sin picos de grilla |
+| P2 | Tearing espectral | Inarmónico dinámico, sin bitcrush | Inharmonicidad > 0.35; sin espejos estables |
+| P3 | Succión y sub | Pitch drop, width, destino | Sub −6..−18 dB; caída ≥ 20 %; mono |
+| P4 | Freeze/grano | Memoria con fase que cambia | Freeze 0.5–8 s; recuperación |
+| P5 | Void/silencio | Silencio con forma | Silence ratio 5–30 %; ducking ≥ 12 dB |
+| P6 | Mezcla de capas | Una domina, una cede | Máximo 3 dominantes; bandas separadas |
+| P7 | Macros e identidad | Barrido seguro | Sin NaN; clamps documentados |
+| P8 | Render/validator | Validación automática | Reporte verde; contraste y headroom |
 
 ### 8.3 Go/No-Go
 
-- **Go** solo si: contrato 133 verde, P1–P8 pasan, los 10 presets pasan
+- **Go** solo si: contrato 144 verde, P1–P8 pasan, los 10 presets pasan
   validación, escucha ciega ≥ 4/5, CPU ≤ 60 %, legal OK.
-- **No-Go** si: hay NaN, clip, preset duplicado, categoría no identificable,
-  freeze inestable, o cualquier sample/IR en `presets/`.
+- **No-Go** si: hay NaN, clip, preset duplicado, etapa no identificable, freeze
+  inestable, stutter con grilla, o cualquier sample/IR en `presets/`.
 
 ---
 
-## Apéndice A — Manifiesto de los 133 IDs
+## Apéndice A — Manifiesto de los 144 IDs
 
-Copia normativa de §7. Si hay divergencia, §7 y `parameter_contract.rs` ganan.
+Copia normativa de §7 más los 11 `id_*`. Si hay divergencia, §7 y
+`parameter_contract.rs` ganan. El orden del contrato es el de A.1–A.9 (133) y
+luego A.10 (11 nuevos).
 
 ### A.1 Main y Performance (21)
 
@@ -1859,6 +2411,22 @@ Copia normativa de §7. Si hay divergencia, §7 y `parameter_contract.rs` ganan.
 | `midi_channel` | I32 | 0..16 | 0 | ch | Advanced | GLOBAL |
 | `osc_drift` | F32 | 0..1 | 0.15 | % | Advanced | DF |
 
+### A.10 Identity (11, al final del contrato)
+
+| ID | Tipo | Rango | Default | Unidad | Categoría | Motor |
+| --- | --- | --- | --- | --- | --- | --- |
+| `id_fracture` | F32 | 0..1 | 0.00 | % | Identity | SCHED |
+| `id_shatter` | F32 | 0..1 | 0.00 | % | Identity | A |
+| `id_density` | F32 | 0..1 | 0.50 | % | Identity | SCHED |
+| `id_instability` | F32 | 0..1 | 0.00 | % | Identity | SCHED |
+| `id_metallic` | F32 | 0..1 | 0.00 | % | Identity | B |
+| `id_suction` | F32 | 0..1 | 0.00 | % | Identity | C |
+| `id_tearing` | F32 | 0..1 | 0.00 | % | Identity | B |
+| `id_collapse` | F32 | 0..1 | 0.00 | % | Identity | TC/D |
+| `id_evolution` | F32 | 0..1 | 0.00 | % | Identity | STAGE |
+| `id_void` | F32 | 0..1 | 0.00 | % | Identity | E |
+| `id_resonance` | F32 | 0..1 | 0.00 | % | Identity | CR/B/D |
+
 ---
 
 ## Apéndice B — Resolución de valores
@@ -1866,21 +2434,24 @@ Copia normativa de §7. Si hay divergencia, §7 y `parameter_contract.rs` ganan.
 Para cada preset:
 
 ```text
-valores_efectivos = default(§7)
+valores_efectivos = default(§7 y §2.4)
                     + values(preset)          // sobrescribe
                     + macro_offsets(0.5)      // neutro en fábrica
-                    + tm/at/mw_offsets        // en performance
+                    + id_offsets              // identidad
+                    + tm/at/mw_offsets        // performance
 ```
 
 Reglas:
 
-1. Un ID ausente en `values` usa el default de §7.
+1. Un ID ausente en `values` usa el default del contrato.
 2. `values` nunca se normaliza; se usa el valor nativo.
 3. Los macros se aplican después de los valores base.
-4. Los offsets de performance se aplican después de los macros.
-5. Todo resultado se clampa al rango de §7.
-6. El banco de fábrica serializa los 133 IDs; la resolución anterior es la
-   misma, pero sin dependencia del default histórico.
+4. Los `id_*` se aplican después de los macros legacy.
+5. Los offsets de performance se aplican al final.
+6. Todo resultado se clampa al rango del contrato.
+7. El banco de fábrica serializa los 144; la resolución es la misma, sin
+   dependencia del default histórico.
+8. `identity` y `layers` se recalculan y validan; no son fuente de audio.
 
 ---
 
@@ -1892,7 +2463,7 @@ Reglas:
   "bank_hash": "sha256:...",
   "manifest_hash": "sha256:...",
   "coverage": {
-    "ids": 133,
+    "ids": 144,
     "groups": {
       "main_performance": 21,
       "df": 15,
@@ -1902,18 +2473,23 @@ Reglas:
       "tm": 18,
       "tc": 15,
       "chain": 17,
-      "advanced": 11
+      "advanced": 11,
+      "identity": 11
     }
   },
   "presets": [
     {
-      "name": "First Fracture",
+      "name": "Temporal Shatter",
       "category": "Impact",
+      "stage": "fracture",
       "peak_dbtp": -1.2,
       "nan": false,
-      "cpu_percent": 12.4,
+      "cpu_percent": 18.4,
       "macro_clamps": [],
-      "contrast_min": 0.21
+      "contrast_min": 0.21,
+      "layers": {"a": 0.70, "b": 0.75, "c": 0.45, "d": 0.25, "e": 0.20},
+      "silence_ratio": 0.18,
+      "ioi_cv": 0.52
     }
   ],
   "errors": [],
@@ -1925,14 +2501,20 @@ Reglas:
 
 ## Apéndice D — Checklist de release
 
-- [ ] `parameter_contract.rs` verde con 133 IDs.
-- [ ] `presets/presets.json` con 10 presets y 133 valores por preset.
-- [ ] `validate.py` sin errores.
-- [ ] G1–G10 renderizados a 44.1/48/96 kHz.
+- [ ] `parameter_contract.rs` verde con 144 IDs; orden 133 + 11.
+- [ ] `presets/presets.json` con schema v2, `identity_version: 1`, 10 presets y
+      144 valores por preset.
+- [ ] `validate.py` sin errores: schema, cobertura, duplicados, capas, silencio.
+- [ ] R1–R6 renderizados a 44.1/48/96 kHz.
 - [ ] True peak ≤ -0.8 dBTP en todos.
 - [ ] Sin NaN/Inf/DC/denormals.
+- [ ] IOI CV 0.25–0.70 y sin machine-gun en R1/R5.
+- [ ] Inharmonicidad > 0.35 en R2.
+- [ ] Sub −6..−18 dB y pitch drop ≥ 20 % en R3.
+- [ ] Freeze 0.5–8 s con recuperación en R4.
+- [ ] Silence ratio 5–30 % en R5/R6.
 - [ ] Contraste ≥ 0.15 entre pares.
-- [ ] Escucha ciega ≥ 4/5 por categoría.
+- [ ] Escucha ciega ≥ 4/5 por etapa/categoría.
 - [ ] CPU ≤ 60 % peor caso 16 voces.
 - [ ] Sin samples/IRs/melodías/marcas.
 - [ ] Nombres y descripciones originales.

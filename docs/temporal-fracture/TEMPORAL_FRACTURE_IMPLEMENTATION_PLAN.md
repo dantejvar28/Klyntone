@@ -1,14 +1,24 @@
 # Fracture — Plan de implementación
 
-**Producto:** Klyntone Fracture  
-**Documento fuente:** `docs/temporal-fracture/TEMPORAL_FRACTURE_ARCHITECTURE.md`  
-**Estado:** plan de ejecución multiagente, previo a código  
-**Versión de parámetros:** 1 (133 IDs estables)  
-**Schema de presets:** `klyntone.fracture.presets` v1  
-**Baseline del repo:** `main` @ `814f645`  
-**Fecha:** 2026-12-04
+| Campo | Valor |
+| --- | --- |
+| Producto | Klyntone Fracture |
+| Documento fuente (Fase A) | `docs/temporal-fracture/TEMPORAL_FRACTURE_ARCHITECTURE.md` |
+| Documentos fuente (Fase B) | `TEMPORAL_FRACTURE_SONIC_IDENTITY.md`, `TEMPORAL_FRACTURE_SOUND_DESIGN_REFERENCE.md`, arquitectura y DSP spec (baseline v0.2.1 + extensiones v2) |
+| Estado | Fase A (baseline v0.2.1) completada; Fase B (identidad “Cinematic Temporal Distortion”, R0–R10) implementada hasta R9, con bundle/probe local; R10 perceptual y host/DAW pendientes |
+| Versión de parámetros | 1 = 133 IDs (baseline) → 2 = 144 IDs (identidad) |
+| Schema de presets | `klyntone.fracture.presets` v1 (baseline) → v2 (identidad, aditivo) |
+| Baseline del repo | `main` @ `814f645` + release v0.2.1 |
+| Fecha | 2026-12-05 |
 
 ---
+
+> **Estado de ejecución (árbol de trabajo, 2026-12-05).** R1–R9 están
+> implementados: contrato 144, bypass bit-exacto, motor `dsp/identity`, capas
+> A–E, scheduler C0–C4, presets v2, página IDENTITY, tests, renders, bundle y
+> probe local. R0 tiene el baseline documental y los estímulos, pero la escucha
+> A/B real sigue pendiente. R10 (escucha perceptual, host/DAW, fatiga y
+> AppImage final) es el gate abierto.
 
 ## 0. Control del documento
 
@@ -20,7 +30,18 @@ complejidad para agentes, estrategia de ramas y criterios de aceptación. No
 implementa código ni modifica archivos existentes. El único entregable de esta
 fase es este documento.
 
-La arquitectura sigue siendo la fuente de verdad funcional. Este plan no
+El plan tiene dos fases explícitas:
+
+- **Fase A — baseline v0.2.1:** WP0–WP14, ya ejecutados y cerrados. Se conserva
+  como referencia de contrato (133 IDs), comportamiento y evidencia.
+- **Fase B — ola v2 “Cinematic Temporal Distortion”:** R0–R10, rediseño del
+  motor alrededor de cinco capas perceptuales (A–E), cinco etapas, scheduler
+  multi-reloj, 11 controles de identidad y contrato de 144 IDs. Se ejecuta de
+  forma aditiva y detrás de un bypass exacto; no reescribe la Fase A.
+
+La arquitectura y el DSP spec siguen siendo la fuente de verdad funcional del
+baseline. La identidad v2 se define en `TEMPORAL_FRACTURE_SONIC_IDENTITY.md` y se
+traduce a sonido en `TEMPORAL_FRACTURE_SOUND_DESIGN_REFERENCE.md`. Este plan no
 reinterpreta el producto: lo secuencia para que un conjunto de agentes no se
 bloquee, no duplique trabajo y no rompa el contrato de parámetros.
 
@@ -30,10 +51,11 @@ Estas restricciones aplican a todos los WPs y a todas las revisiones:
 
 | Restricción | Consecuencia ejecutable |
 | --- | --- |
-| **133 parámetros exactos** | Ningún WP puede agregar, quitar o renombrar IDs. El conteo por grupo es 21 + 15 + 14 + 13 + 9 + 18 + 15 + 17 + 11 = 133. El test `parameter_contract.rs` es bloqueante. |
-| **Sin samples** | No hay WAV/SFZ/SF2/grabaciones en runtime ni en presets. `presets/validate.py` falla si aparece un archivo de audio. |
+| **133 IDs en Fase A / 144 IDs en Fase B** | La Fase A no se renombra: su contrato es 21 + 15 + 14 + 13 + 9 + 18 + 15 + 17 + 11 = 133. La Fase B **solo agrega** 11 IDs al final (`id_*`), sin quitar, renombrar ni reutilizar. El test `parameter_contract.rs` es bloqueante en ambas fases. |
+| **Sin samples** | No hay WAV/SFZ/SF2/grabaciones en runtime ni en presets. `presets/validate.py` falla si aparece un archivo de audio. Los renders de QA no son contenido del instrumento. |
 | **Sin audio input** | `main_input_channels = None`; una salida estéreo. No hay sidechain, aux, multi-out ni entrada de audio. |
-| **Sin slicing/granular externo** | El freeze y los delays son DSP interno sobre la señal sintetizada. No se granula ni se estira audio importado. |
+| **Sin slicing/granular externo** | El freeze y los delays son DSP interno sobre la señal sintetizada. La capa D v2 puede granular la señal sintetizada en curso, nunca un buffer grabado o audio importado. |
+| **Bypass exacto** | Con `id_fracture = 0` y el resto de `id_*` en sus defaults de compatibilidad, la ruta de audio debe ser la de v0.2.1. El null test es bloqueante antes de cualquier promoción de presets. |
 | **Sin red/I/O/locks/allocs en audio** | Todo buffer se reserva en `prepare()`. `process_block` no aloca, no bloquea, no imprime, no hace syscalls por sample. |
 | **NOCTYRA no se toca** | `plugins/klyntone-noctyra/**` queda intacto. Se copian patrones y primitivas, no se modifica su engine ni sus IDs. |
 | **VST3 primero** | El bundle VST3 es el entregable obligatorio. CLAP es opcional y no bloquea M5. |
@@ -69,15 +91,30 @@ Las referencias de §2.7 de la arquitectura ("Work package") usan la numeración
 vieja; se traducen con esta tabla. No es un blocker documental, pero todo PR
 debe citar el WP de este plan, no el de §14.
 
+**Fase B — ola v2.** La identidad “Cinematic Temporal Distortion” no reutiliza
+números WP: usa **R0–R10** para que un PR, un test o un riesgo no confundan una
+corrección del baseline con un rediseño del motor. Reglas:
+
+| Prefijo | Uso | Fuente autoritativa |
+| --- | --- | --- |
+| `WP0`–`WP14` | Baseline v0.2.1, cerrado | §2 y §0.6 de este plan |
+| `R0`–`R10` | Ola v2 de identidad, aditiva | §12 de este plan |
+| `V-G0`–`V-G6` | Gates de la ola v2 | §12.15 |
+| `S11`–`S18` | Spikes de la ola v2 | `TEMPORAL_FRACTURE_RISKS.md` §7.2 |
+| `D-11`–`D-18` | Decisiones abiertas v2 | `TEMPORAL_FRACTURE_RISKS.md` §5 |
+
+Un PR de Fase B cita `Rn` y el WP baseline que toca; nunca un WP fuera de
+`WP0`–`WP14`.
+
 ### 0.4 Convenciones de complejidad
 
-- Cada WP declara **complejidad para agentes**: **Alta**, **Media** o **Baja**.
-  Mide cuánta incertidumbre, superficie de contrato y verificación requiere, no
-  cuánto tarda.
+- Cada WP y cada R declara **complejidad para agentes**: **Alta**, **Media** o
+  **Baja**. Mide cuánta incertidumbre, superficie de contrato y verificación
+  requiere, no cuánto tarda.
 - La complejidad no se traduce en duración: este plan no cuantifica tiempo ni
   esfuerzo.
-- Cada WP declara **dependencias** y **paralelización**: qué debe estar congelado
-  antes de empezar y con qué otros WPs puede correr a la vez.
+- Cada WP/R declara **dependencias** y **paralelización**: qué debe estar
+  congelado antes de empezar y con qué otros puede correr a la vez.
 - El avance se mide por **gates y evidencia** (§1.6, §4, §7), no por antigüedad
   del trabajo.
 - Un WP no se considera terminado por "compila": se considera terminado por su
@@ -88,7 +125,8 @@ debe citar el WP de este plan, no el de §14.
 ### 0.5 Estado de ejecución de v0.2.1
 
 La ejecución real se registra en
-`docs/temporal-fracture/TEMPORAL_FRACTURE_STATUS.md`. Resumen:
+`docs/temporal-fracture/TEMPORAL_FRACTURE_STATUS.md`. La Fase A está cerrada y
+se trata como **baseline congelado** para la ola v2:
 
 - WP0–WP13 cerrados; WP14 cerrado con desviaciones documentadas.
 - Gate G0 cumplido en `klyntone-synth-core` y `klyntone-fracture`:
@@ -107,6 +145,36 @@ La ejecución real se registra en
   3 LU, CPU de 1 voz a 2×/1× por encima de su línea de fallo en el APU de
   4 núcleos usado, y 4× con 16 voces como ajuste offline en ese host.
 
+La Fase A no se reabre para la identidad v2. Cualquier cambio de comportamiento
+del baseline se considera regresión y bloquea la promoción de la ola v2.
+
+### 0.6 Baseline v0.2.1 — WP0–WP14 completado
+
+| WP | Entrega baseline | Estado | Evidencia de cierre |
+| --- | --- | --- | --- |
+| WP0 | Scaffolding, `klyntone-synth-core`, CI | **Completado** | Dos workspaces; 12 tests de primitivas; workflow de plugins |
+| WP1 | Contrato de 133 parámetros | **Completado** | `parameter_contract.rs`; conteo 21/15/14/13/9/18/15/17/11; golden de IDs/defaults |
+| WP2 | Voice/engine skeleton, MPE, shared state | **Completado** | `voice_allocation`, `engine_smoke`, `block_split`, `latency`, `event_mapping` |
+| WP3 | Digital Fracture | **Completado** | Pitch A4, alias 2×/4×, fold, sub, ruido, fase y determinismo; renders |
+| WP4 | Cinematic Resonance | **Completado** | Ratios, T60, inarmonicidad, stretch, spread, key track, modos/quality, NaN, soak |
+| WP5 | Cosmic Atmosphere | **Completado** | Air voices, formantes, choir/octava, evolución, spread, denormals, CPU |
+| WP6 | Procedural Transient | **Completado** | Cinco caracteres, decay, velocity, routing, random determinista, CPU |
+| WP7 | Temporal Modulation | **Completado** | Divisiones, free-run/fallback 120, sync, fase por voz, chaos, smoothing, depths |
+| WP8 | Temporal Collapse | **Completado** | Routing, time mapping, freeze, feedback máximo, pulso, quantize, tail; soak 600 s |
+| WP9 | Chain y limiter | **Completado** | Drive, EQ, chorus, reverb, width, limiter, DC, reset; ceiling −1 dBFS |
+| WP10 | Wrapper VST3, estado y latencia | **Completado** | Probe VST3; latencia 0/50/50; estado 3548 bytes; 133 parámetros host |
+| WP11 | Editor de 8 páginas | **Completado** | 26 tests UI headless; cobertura 133; layout 1280×800; snapshots |
+| WP12 | Presets y validador | **Completado** | 11 presets × 133 IDs; `validate.py` limpio; 10 WAV de QA |
+| WP13 | Packaging, scanner e instalación | **Completado** | `PKGBUILD`, `install-user.sh`, AppDir, scanner con hint `fracture` |
+| WP14 | QA, performance, soak y renders | **Completado con desviaciones** | `performance`, `long_run`, `sample_rate_matrix`, `preset_cycles`, `loudness_mono`; soak 600 s |
+
+Desviaciones vigentes del baseline que la ola v2 hereda como restricciones:
+CPU medida en APU de 4 núcleos (no en la máquina de referencia de 8), 4× con 16
+voces como ajuste offline, matriz manual de host/DAW/MPE/escucha pendiente,
+`appimagetool` ausente, fuzz/property y RSS por instancia no medidos. Ninguna de
+estas desviaciones se corrige dentro de R0–R10; se registran como riesgos
+residuales.
+
 ---
 
 ## 1. Estrategia de ejecución y estado actual
@@ -114,7 +182,8 @@ La ejecución real se registra en
 ### 1.1 Principios de ejecución
 
 1. **Contrato antes que sonido, sonido antes que UI, UI antes que packaging.**
-   El orden evita rehacer 133 parámetros, páginas y presets.
+   El orden evita rehacer parámetros, páginas y presets. En Fase B, el contrato
+   de 144 IDs y el bypass exacto preceden a cualquier capa.
 2. **Un dueño por archivo compartido.** Los módulos de motor tienen dueño
    único; los `mod.rs` y los archivos raíz se tocan en PRs pequeños y
    coordinados.
@@ -129,7 +198,8 @@ La ejecución real se registra en
    completo y verde; si un WP no puede integrarse sin romper interfaces, se
    parte o se reduce el alcance.
 7. **Nada de scope creep.** CLAP, presets de usuario, formatos extra y
-   visualizadores sofisticados quedan fuera del camino crítico.
+   visualizadores sofisticados quedan fuera del camino crítico. La ola v2 no
+   agrega motores fuera de A–E ni páginas fuera de IDENTITY/ADVANCED.
 
 ### 1.2 Supuestos
 
@@ -201,18 +271,27 @@ La ejecución real se registra en
 ### 1.6 Estrategia de calidad y gates
 
 - **Gate de contrato (M1):** ningún motor ni página de UI avanza si el
-  manifiesto de 133 IDs no está congelado.
+  manifiesto de 133 IDs no está congelado. En Fase B, el gate equivalente
+  `V-G1` exige 144 IDs, bypass exacto y migración.
 - **Gate de audio (M2):** cada motor debe producir audio no silencioso, sin
   NaN, con test unitario y un render de referencia.
 - **Gate de identidad (M3):** el colapso debe sonar a colapso, no a reverb
-  genérica; se decide con A/B y presets extremos.
+  genérica; se decide con A/B y presets extremos. En Fase B, `V-G4` exige
+  etapas, 11 controles y A/B contra v0.2.1.
 - **Gate de producto (M4):** probe, estado, UI y 10 presets funcionando juntos.
 - **Gate de release (M5):** métricas de §13, soak de 10 minutos, packaging y
   CI verde.
+- **Gates de identidad v2 (`V-G0`–`V-G6`):** se definen en §12.15. El protocolo
+  perceptual de `TEMPORAL_FRACTURE_SONIC_IDENTITY.md` §9 es la única vía para
+  promover presets de identidad.
 
 ---
 
 ## 2. Grafo de work packages
+
+> **Estado:** WP0–WP14 son la **Fase A (baseline v0.2.1)** y están completados.
+> Esta sección se conserva como registro de alcance, interfaces y criterios de
+> aceptación ejecutados. La ola v2 no agrega WPs: usa R0–R10 en §12.
 
 ### 2.0 Grafo y olas de ejecución
 
@@ -1791,6 +1870,10 @@ La integración se hace contra `tf/integration`, no contra `main`, hasta M5.
 | **M4 — Producto** | WP10 + WP11 + WP12 | Plugin carga, estado, UI 8 páginas, 10 presets; probe completo; snapshot UI | `renders/m4/preset_01..10.wav`, `ui_snapshot_1280x800.png`, probe.txt | Integración de tres frentes; WP12a desde WP1 |
 | **M5 — Release candidate** | WP13 + WP14 | Packaging, 10 min soak, matriz de sample rates, métricas §13, bundle instalable | `renders/m5/release_suite/`, `cpu_profile.csv`, `soak_10min.log`, bundle hash | WP13 y WP14 en paralelo al cierre |
 
+Los hitos M0–M5 pertenecen a la Fase A y están cerrados. La Fase B no los
+reabre: usa hitos propios `V-M0`–`V-M6` y gates `V-G0`–`V-G6` en §12.15. Un
+release de identidad solo puede declararse después de `V-G6`.
+
 ### 4.2 Detalle de M0 — Repo listo
 
 - **Demo:** CI con jobs nuevos; `cargo test --release` en
@@ -1882,6 +1965,10 @@ distintos:
 | **Motores DSP** | WP2–WP9 | Tras WP2a, WP3–WP6 y WP9 corren en paralelo; WP7–WP8 comparten frame |
 | **Producto/UI** | WP11, WP12 | El shell de UI y el schema de presets arrancan desde WP1; las páginas por motor |
 | **Calidad** | WP14 | Tests y umbrales se escriben antes; la certificación espera a los motores |
+
+La Fase B reemplaza este mapa por el de §12.14: R0 y R1 serializan; R2 congela
+`texture_core`; R3–R6 corren en paralelo; R7–R10 serializan la integración, la
+UI y la validación perceptual. La complejidad de R0–R10 se detalla en §12.1.
 
 ### 5.2 Ruta de dependencias y frentes paralelos
 
@@ -2117,6 +2204,10 @@ Todo WP debe cumplir:
 - [ ] `plugins/klyntone-noctyra/**` sin cambios.
 - [ ] Documentación de instalación, presets, parámetros y limitaciones.
 
+El DoD de la Fase B es adicional y no sustituye este: ver §12.18. Un R no se
+cierra por compilar ni por pasar tests unitarios; necesita su gate y su
+evidencia perceptual cuando corresponda.
+
 ---
 
 ## 8. Orden recomendado y qué NO hacer antes del core
@@ -2172,6 +2263,9 @@ páginas sobre parámetros que todavía cambian.
 | G4 (M4) | Plugin/UI/presets integrados; probe completo | WP10–WP12 | Líder + QA |
 | G5 (M5) | Métricas §13, soak y packaging | WP13 + WP14 | Líder + release |
 
+En Fase B, `G1`–`G5` no se reabren. Las decisiones de identidad se toman en
+`V-G0`–`V-G6` (§12.15), y ningún preset nuevo se promueve antes de `V-G6`.
+
 ---
 
 ## 9. Matriz de trazabilidad spec → WP → tests
@@ -2213,7 +2307,15 @@ páginas sobre parámetros que todavía cambian.
 | Clicks/DC/clip | §13.5–13.6 | WP9, WP14 | `clicks`, `chain`, `soak` |
 | Estabilidad 10 min | §13.7 | WP8, WP14 | `soak` |
 | Presets 4 s | §13.8 | WP12, WP14 | `preset_render` |
-| Work packages/critical path | §14 | Este plan | §2, §3, §4 |
+| Identidad v2: 5 capas A–E | Sonic identity §2 | R2–R6 | `identity_shatter`, `identity_tearing`, `identity_suction`, `identity_disintegration`, `identity_impact_void` |
+| Identidad v2: 5 etapas e histéresis | Sonic identity §5 | R7 | `identity_stage` |
+| Identidad v2: scheduler C0–C4 | Sonic identity §6 | R2, R7 | `identity_scheduler`, `ioi_distribution` |
+| Identidad v2: 11 controles | Sonic identity §7 | R1, R7, R9 | `parameter_contract_v2`, `identity_controls`, `ui_identity_coverage` |
+| Identidad v2: contrato 144 | Sonic identity §7.15 | R1 | `parameter_contract_v2`, probe 144 |
+| Identidad v2: bypass `id_fracture=0` | Sonic identity §8.4 | R1, R8 | `identity_bypass_null` |
+| Identidad v2: protocolo perceptual | Sonic identity §9 | R0, R10 | `identity_perceptual`, informe A/B |
+| Identidad v2: promoción de presets | Sonic identity §9.5 | R9, R10 | `preset_promotion_gate` |
+| Work packages/critical path | §14 | Este plan | §2, §3, §4, §12 |
 | Riesgos/decisiones abiertas | §15 | Este plan | §10 |
 | Enums/divisiones/materiales | Apéndices A | WP1, WP7, WP8, WP12 | `parameter_contract`, `modulation`, `collapse` |
 | Comandos de validación | Apéndice B | WP13, WP14 | §11 de este plan |
@@ -2224,26 +2326,30 @@ páginas sobre parámetros que todavía cambian.
 
 ### 10.1 Registro de riesgos
 
+Los riesgos de ejecución de la Fase A usan el prefijo **`XR`** para no colisionar
+con los IDs de la ola v2 (`R0`–`R10`). El registro de producto/técnico sigue en
+`TEMPORAL_FRACTURE_RISKS.md`.
+
 | # | Riesgo | P | Impacto | Señal temprana | Mitigación | Dueño |
 | --- | --- | --- | --- | --- | --- | --- |
-| R1 | El banco modal de 16 modos no entra en CPU | M | Alto | 16 voces/2× >70 % en M2 | Prototipo 4/8/16; `quality`; `resonator_modes`; decidir 8 por defecto | WP4/WP14 |
-| R2 | El colapso suena a reverb rara | M | Alto | A/B de M3 no convence | Prototipo acotado de freeze/difusión/pitch drift; presets extremos; decisión en G3 | WP8 |
-| R3 | 16 voces/2× no son viables | M | Alto | Benchmark M3/M4 | Bajar a 12 voces u 8 modos; `voice_count`/`quality`; documentar | Líder |
-| R4 | Wavefold/fracture aliasa | M | Medio | `alias` > umbral | 2×/4×, ADAA, límite de fold | WP3 |
-| R5 | `klyntone-synth-core` diverge de NOCTYRA | B | Medio | Tests de primitivas distintos | Copia con tests; no tocar NOCTYRA; comparar métricas | WP0 |
-| R6 | Presets con loudness inconsistente | M | Medio | Saltos al cambiar preset en M4 | Peak/RMS/LUFS; normalizar `master_gain`; limiter | WP12 |
-| R7 | UI de 8 páginas demasiado densa | A | Medio | Snapshot/feedback de M4 | Macros fijos; Advanced colapsado; recortar visualizadores | WP11 |
-| R8 | Scanner clasifica como efecto | B | Bajo | Probe `is_instrument=false` | Agregar `"fracture"` a `INSTRUMENT_HINTS` + test | WP13 |
-| R9 | CLAP no se puede probar | M | Bajo | Probe CLAP falla | No incluir en packaging; feature opcional | WP10/WP13 |
-| R10 | Host no manda transporte | M | Medio | Sync no avanza en probe | Fallback 120 BPM; free-run; UI ámbar | WP7 |
-| R11 | Zipper por automatización por bloque | M | Medio | `clicks` >0.05 | Smoothing 12–30 ms; tests de macro/cutoff | WP2/WP14 |
-| R12 | Freeze deja el instrumento trabado | B | Medio | Usuario no puede salir | Toggle, amount, panic, reset de preset | WP8 |
-| R13 | Conflictos de merge entre agentes | A | Medio | PRs tocando los mismos archivos | Worktrees; dueño único; PRs pequeños | Líder |
-| R14 | CI lento o flaky | A | Bajo | Jobs >30 min | Cache; tests release solo en plugin; nightly soak | WP0/WP14 |
-| R15 | AppImage no disponible | M | Bajo | `appimagetool` ausente | VST3/PKGBUILD son gate; AppDir fallback | WP13 |
-| R16 | Tests de alias/perf frágiles | M | Medio | Resultados distintos por máquina | Local baseline; tolerancias; método documentado | WP14 |
-| R17 | Scope creep (user presets, CLAP, VST2) | M | Medio | PRs fuera de alcance | Rechazar en review; v1 congelado | Líder |
-| R18 | Dependencia de samples por accidente | B | Alto | `hound`/`sfizz` en Cargo | Regla de review; `cargo tree`; `validate.py` | WP0/WP12 |
+| XR1 | El banco modal de 16 modos no entra en CPU | M | Alto | 16 voces/2× >70 % en M2 | Prototipo 4/8/16; `quality`; `resonator_modes`; decidir 8 por defecto | WP4/WP14 |
+| XR2 | El colapso suena a reverb rara | M | Alto | A/B de M3 no convence | Prototipo acotado de freeze/difusión/pitch drift; presets extremos; decisión en G3 | WP8 |
+| XR3 | 16 voces/2× no son viables | M | Alto | Benchmark M3/M4 | Bajar a 12 voces u 8 modos; `voice_count`/`quality`; documentar | Líder |
+| XR4 | Wavefold/fracture aliasa | M | Medio | `alias` > umbral | 2×/4×, ADAA, límite de fold | WP3 |
+| XR5 | `klyntone-synth-core` diverge de NOCTYRA | B | Medio | Tests de primitivas distintos | Copia con tests; no tocar NOCTYRA; comparar métricas | WP0 |
+| XR6 | Presets con loudness inconsistente | M | Medio | Saltos al cambiar preset en M4 | Peak/RMS/LUFS; normalizar `master_gain`; limiter | WP12 |
+| XR7 | UI de 8 páginas demasiado densa | A | Medio | Snapshot/feedback de M4 | Macros fijos; Advanced colapsado; recortar visualizadores | WP11 |
+| XR8 | Scanner clasifica como efecto | B | Bajo | Probe `is_instrument=false` | Agregar `"fracture"` a `INSTRUMENT_HINTS` + test | WP13 |
+| XR9 | CLAP no se puede probar | M | Bajo | Probe CLAP falla | No incluir en packaging; feature opcional | WP10/WP13 |
+| XR10 | Host no manda transporte | M | Medio | Sync no avanza en probe | Fallback 120 BPM; free-run; UI ámbar | WP7 |
+| XR11 | Zipper por automatización por bloque | M | Medio | `clicks` >0.05 | Smoothing 12–30 ms; tests de macro/cutoff | WP2/WP14 |
+| XR12 | Freeze deja el instrumento trabado | B | Medio | Usuario no puede salir | Toggle, amount, panic, reset de preset | WP8 |
+| XR13 | Conflictos de merge entre agentes | A | Medio | PRs tocando los mismos archivos | Worktrees; dueño único; PRs pequeños | Líder |
+| XR14 | CI lento o flaky | A | Bajo | Jobs >30 min | Cache; tests release solo en plugin; nightly soak | WP0/WP14 |
+| XR15 | AppImage no disponible | M | Bajo | `appimagetool` ausente | VST3/PKGBUILD son gate; AppDir fallback | WP13 |
+| XR16 | Tests de alias/perf frágiles | M | Medio | Resultados distintos por máquina | Local baseline; tolerancias; método documentado | WP14 |
+| XR17 | Scope creep (user presets, CLAP, VST2) | M | Medio | PRs fuera de alcance | Rechazar en review; v1 congelado | Líder |
+| XR18 | Dependencia de samples por accidente | B | Alto | `hound`/`sfizz` en Cargo | Regla de review; `cargo tree`; `validate.py` | WP0/WP12 |
 
 ### 10.2 Decisiones abiertas y gate de decisión
 
@@ -2262,19 +2368,19 @@ páginas sobre parámetros que todavía cambian.
 
 ### 10.3 Riesgos de complejidad y respuesta
 
-- Si **R1/R3** se materializan, se reduce `voice_count`/`resonator_modes` antes
+- Si **XR1/XR3** se materializan, se reduce `voice_count`/`resonator_modes` antes
   de tocar la UI; el contrato de 133 IDs no cambia.
-- Si **R2** se materializa, se congela el alcance del colapso en una versión
+- Si **XR2** se materializa, se congela el alcance del colapso en una versión
   "freeze + difusión + pulso" y se posponen pitch quantize/blur avanzados a
   v0.2, sin romper IDs.
-- Si **R7** se materializa, se recortan visualizadores decorativos; las 8
+- Si **XR7** se materializa, se recortan visualizadores decorativos; las 8
   páginas y la cobertura de parámetros quedan.
-- Si **R13** se materializa, se serializan los WPs que comparten archivo y sube
+- Si **XR13** se materializa, se serializan los WPs que comparten archivo y sube
   la complejidad del frente de integración; no se agregan agentes sobre el mismo
   archivo.
-- Si **R14/R16** se materializan, los benchmarks pasan a nightly y el gate de
+- Si **XR14/XR16** se materializan, los benchmarks pasan a nightly y el gate de
   release usa la máquina de referencia local.
-- Si **R15** se materializa, el AppImage se entrega como script documentado y
+- Si **XR15** se materializa, el AppImage se entrega como script documentado y
   el gate queda en bundle VST3 + PKGBUILD.
 
 ---
@@ -2333,6 +2439,10 @@ state save  : ok
 Criterio de éxito: render offline no silencioso, sin NaN, y `is_instrument=true`
 en el scanner.
 
+En Fase B el probe debe reportar **144 parámetros host** (133 baseline + 11
+`id_*`), además de los MIDI CC que agrega nice-plug. El render de bypass debe
+compararse contra el bundle v0.2.1, no contra el propio bundle nuevo.
+
 ### 11.3 Plantilla de handoff por WP
 
 ```text
@@ -2361,7 +2471,1182 @@ Reviewer:
 | Temporal Collapse | 15 | §7.8 |
 | Chain | 17 | §7.9 |
 | Advanced | 11 | §7.10 |
-| **Total** | **133** | §7 |
+| **Total Fase A** | **133** | §7 |
 
 Cualquier PR que cambie esta tabla requiere aprobación explícita del líder y un
 bump de schema; no se acepta como parte de un WP normal.
+
+**Contrato Fase B — 144 IDs (aditivo, sin renombrar):**
+
+| Grupo | IDs | Default de compatibilidad | Fuente |
+| --- | ---: | --- | --- |
+| Baseline Fase A | 133 | Los de §7 | Arquitectura §7 |
+| `id_fracture` | 1 | 0,00 | Sonic identity §7.2 |
+| `id_shatter` | 1 | 0,00 | Sonic identity §7.2 |
+| `id_density` | 1 | 0,50 | Sonic identity §7.2 |
+| `id_instability` | 1 | 0,00 | Sonic identity §7.2 |
+| `id_metallic` | 1 | 0,00 | Sonic identity §7.2 |
+| `id_suction` | 1 | 0,00 | Sonic identity §7.2 |
+| `id_tearing` | 1 | 0,00 | Sonic identity §7.2 |
+| `id_collapse` | 1 | 0,00 | Sonic identity §7.2 |
+| `id_evolution` | 1 | 0,00 | Sonic identity §7.2 |
+| `id_void` | 1 | 0,00 | Sonic identity §7.2 |
+| `id_resonance` | 1 | 0,00 | Sonic identity §7.2 |
+| **Total Fase B** | **144** | 133 + 11 | Sonic identity §7.15 |
+
+Reglas del contrato v2: los 11 IDs se agregan al final, en el orden de la tabla;
+no se renombra ningún ID baseline; no se reutilizan `macro_fracture`,
+`macro_resonance` ni `macro_collapse`; los 6 macros legacy siguen existiendo como
+offsets de performance. `id_density = 0,50` es el único default no cero porque el
+scheduler solo existe cuando la identidad está activa; con todos los `id_*` en
+default no hay scheduler ni stutter.
+
+---
+
+## 12. Fase B — Ola v2: identidad “Cinematic Temporal Distortion” (R0–R10)
+
+### 12.0 Propósito, fuentes y reglas duras
+
+La Fase A entregó un sintetizador cinematográfico completo y estable. La Fase B
+no agrega “más synth”: cambia la organización perceptual para que Fracture suene
+a **un objeto que pierde y recupera el tiempo**, no a “un sintetizador con
+efectos”. El objetivo se mide con el protocolo de escucha de
+`TEMPORAL_FRACTURE_SONIC_IDENTITY.md` §9, no con preferencia interna.
+
+Fuentes normativas de la ola:
+
+| Fuente | Uso |
+| --- | --- |
+| `TEMPORAL_FRACTURE_SONIC_IDENTITY.md` | Capas A–E, etapas, scheduler C0–C4, 11 controles, contrato 144, bypass, protocolo A/B, criterios de rechazo |
+| `TEMPORAL_FRACTURE_SOUND_DESIGN_REFERENCE.md` | Recetas por capa, cadena, gain staging, ducking, curvas de los 11 controles, presets de referencia |
+| `TEMPORAL_FRACTURE_ARCHITECTURE.md` | Baseline WP0–WP14, Voice/Engine, contrato 133, RT safety, CPU, UI, presets, packaging |
+| `TEMPORAL_FRACTURE_DSP_SPEC.md` | DF/CR/CA/PT/TM/TC/Chain reales; fórmulas que la ola v2 reutiliza |
+| `TEMPORAL_FRACTURE_STATUS.md` | Evidencia de cierre v0.2.1 y desviaciones que se heredan |
+
+Reglas duras que aplican a todo R:
+
+1. **Aditivo y reversible.** Nada de la Fase A se renombra ni se elimina. La ola
+   v2 vive detrás del gate de identidad: cualquier `id_*` no-default la activa;
+   con todos los `id_*` en default, el audio es el de v0.2.1.
+2. **Tiempo, no textura.** El gesto debe ser audible sin reverb, sin saturación
+   y sin chorus. La prueba seca de la identidad es un criterio de gate.
+3. **Irregularidad determinista.** Toda variación usa semillas por voz/stream;
+   nada depende de `Instant::now`, del block size, del orden de la UI ni de
+   números aleatorios no reproducibles.
+4. **Contraste.** Debe haber impacto, silencio y densidad; no una pared
+   constante. Una capa domina, una contrapunta, una desaparece.
+5. **Separación espectral y mono seguro.** Cada capa tiene banda y función; el
+   sub y el impacto son mono; el ancho no destruye la suma.
+6. **Originalidad.** Sin samples, sin IRs, sin melodías, sin citas, sin nombres
+   de terceros. La referencia es una descripción pública, no audio.
+7. **Sin promoción anticipada.** Ningún preset v2 entra al bundle ni se presenta
+   como “identidad Fracture” antes de pasar `V-G6`.
+
+### 12.1 Mapa R0–R10
+
+| R | Objetivo | Capas/etapas | Depende de | Paraleliza con | Gate | Complejidad | Agente sugerido |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **R0** | Research, baseline A/B y protocolo perceptual | Todas (escucha) | Fase A cerrada | — | `V-G0` | Media | Research/QA + PROD |
+| **R1** | Contrato 144, bypass y migración | Contrato | R0 | R0 (cierre documental) | `V-G1` | Alta | Contract/Params |
+| **R2** | `texture_core` + Shatter (A) | A | R1 | — (funda R3–R6) | `V-G2` | Alta | DSP A |
+| **R3** | Tearing (B) | B | R2 | R4, R5, R6 | `V-G3` | Alta | DSP B |
+| **R4** | Suction (C) | C | R2 | R3, R5, R6 | `V-G3` | Alta | DSP C |
+| **R5** | Disintegration (D) | D | R2 | R3, R4, R6 | `V-G3` | Alta | DSP D |
+| **R6** | Impact / Void (E) | E | R2, R4 | R3, R5 | `V-G3` | Alta | DSP E |
+| **R7** | Collapse choreography + 11 controles | Etapas + scheduler + mix | R2–R6 | R8a (stub de integración) | `V-G4` | Alta | Identity/DSP lead |
+| **R8** | Integración/plugin y bypass runtime | Todas | R7 | R9a (UI shell) | `V-G5` | Alta | Engine/Plugin |
+| **R9** | UI/presets de identidad | Todas | R7, R8 | R10a (harness) | `V-G5` | Alta | UI + Presets |
+| **R10** | QA perceptual y renders | Todas | R8, R9 | — | `V-G6` | Alta | QA/PROD + DSP |
+
+**Relación con el baseline.** R2–R6 no reescriben DF/CR/CA/PT/TM/TC/Chain: los
+usan como fuentes, cuerpos y etapas. R7 reemplaza la lógica de “macro offset”
+por una máquina de etapas, pero conserva los 6 macros legacy. R8 envuelve el
+`Engine` existente; no cambia la firma de `process_block` ni la latencia. R9
+agrega una página IDENTITY; no borra las 8 páginas existentes.
+
+### 12.2 Contrato 144, bypass `id_fracture=0` y migración
+
+#### 12.2.1 Los 11 controles (fuente de verdad)
+
+| Control | Tipo | ID | Rango | Default | Capa/etapa | Curva |
+| --- | --- | --- | --- | ---: | --- | --- |
+| **FRACTURE** | M | `id_fracture` | 0–1 | 0,00 | Etapa + A/B/C | S con meseta 0,42–0,68 |
+| **SHATTER** | E | `id_shatter` | 0–1 | 0,00 | A | Exponencial |
+| **DENSITY** | E | `id_density` | 0–1 | 0,50 | Scheduler | Logarítmica |
+| **INSTABILITY** | E | `id_instability` | 0–1 | 0,00 | Clocks C1–C4 + resets | Lineal con umbral 0,15 |
+| **METALLIC** | E | `id_metallic` | 0–1 | 0,00 | B + CR | Exponencial |
+| **SUCTION** | E | `id_suction` | 0–1 | 0,00 | C | Cuadrática |
+| **TEARING** | E | `id_tearing` | 0–1 | 0,00 | B + PM/fase | Exponencial |
+| **COLLAPSE** | M | `id_collapse` | 0–1 | 0,00 | TC + C/D | S con histéresis |
+| **EVOLUTION** | M | `id_evolution` | 0–1 | 0,00 | Etapa/drift | Lineal lenta |
+| **VOID** | M | `id_void` | 0–1 | 0,00 | E + reverb | Cuadrática |
+| **RESONANCE** | H | `id_resonance` | 0–1 | 0,00 | CR + B/D | Logarítmica |
+
+Conteo de tipos: 4 macros (FRACTURE, COLLAPSE, EVOLUTION, VOID), 1 híbrido
+(RESONANCE) y 6 motores (SHATTER, DENSITY, INSTABILITY, METALLIC, SUCTION,
+TEARING). Total: 11. La agrupación UI es GESTO (FRACTURE, EVOLUTION, VOID),
+TIEMPO (DENSITY, INSTABILITY, COLLAPSE), MATERIA (SHATTER, METALLIC, TEARING),
+GRAVEDAD (SUCTION, RESONANCE).
+
+#### 12.2.2 Bypass exacto
+
+Condición de bypass:
+
+```text
+bypass = (id_fracture == 0.0)
+         && (id_shatter, id_instability, id_metallic, id_suction,
+             id_tearing, id_collapse, id_evolution, id_void,
+             id_resonance == 0.0)
+         && (id_density == 0.50)
+```
+
+Reglas:
+
+- **Estático por preset.** El bypass se evalúa al cargar el preset y al cambiar
+  un `id_*`; no se automatiza sample a sample.
+- **Ruta baseline separada.** Si `bypass` es verdadero, el engine no ejecuta
+  scheduler, capas, ducking ni gates de identidad; renderiza exactamente la
+  ruta v0.2.1.
+- **Null test bloqueante.** Misma semilla, mismo MIDI, misma ganancia y mismo
+  sample rate: la diferencia con el bundle v0.2.1 debe ser ≤ −120 dBFS en el
+  estado estacionario, o bit-exacta si la ruta es idéntica. Un click al
+  conmutar se mide con `max_abs_diff ≤ 0,05`.
+- **Conmutación.** Si el usuario pasa de bypass a activo (o al revés), el cambio
+  se aplica en frontera de bloque con crossfade de 10–30 ms. El crossfade no
+  cuenta como “audio de bypass”: el null test se hace en estado estable.
+- **CPU.** En bypass, el costo de identidad debe ser 0; el contador de CPU no
+  puede subir más de 1 % sobre v0.2.1.
+- **Activación por cualquier control.** Si un `id_*` distinto de FRACTURE deja su
+  default, la identidad se activa aunque `id_fracture = 0`; la etapa base es
+  Instability y `stage_target` se calcula con FRACTURE/EVOLUTION. Esto permite
+  probar Tearing o Suction aislados sin mover el macro de etapa.
+
+#### 12.2.3 Migración de presets y estado
+
+- **v1 intacto.** Los 11 presets baseline conservan sus 133 valores y su
+  `schema` v1. Cargan con `identity_version = 0`; los 11 `id_*` toman sus
+  defaults y suenan igual.
+- **Schema v2 aditivo.** Un preset v2 agrega `identity_version: 1`, `stage_hint`
+  y el bloque `controls.id_*`; los campos desconocidos se ignoran y los
+  faltantes usan default. El parser sigue siendo tolerante.
+- **Migración explícita, no automática.** `presets/migrate_identity.py` propone
+  valores a partir de la etapa y del preset v1, pero no escribe el banco de
+  fábrica. El usuario/host decide. La migración nunca reutiliza IDs ni cambia
+  el significado de `macro_*`.
+- **Estado del host.** `PluginState` guarda los 144 valores y
+  `identity_version`. Un estado v1 se restaura con defaults v2; un estado v2 en
+  un build sin identidad se rechaza con error explícito, no se corrompe.
+- **Probe.** Debe reportar 144 parámetros host (más los MIDI CC de nice-plug) y
+  hacer state round-trip de los 11 nuevos.
+
+### 12.3 R0 — Research, baseline A/B y protocolo perceptual
+
+**Objetivo.** Congelar v0.2.1 como baseline perceptual y técnico, construir el
+harness A/B y definir los estímulos, la rúbrica y los criterios de rechazo antes
+de escribir una sola línea de DSP v2.
+
+**Alcance.**
+- Analizar la **descripción pública** de la referencia y traducirla a relaciones
+  perceptuales (masa, estiramiento, desgarro, implosión, vacío, memoria); no se
+  analiza ni se usa su audio, melodía, armonía ni ritmo.
+- Renderizar los 8 estímulos S1–S8 y los 11 presets baseline con semilla, MIDI y
+  ganancia fijos.
+- Implementar un harness offline de A/B (test-only o `tools/`) que aleatorice
+  etiquetas, ciegue versiones y exporte WAV/CSV/JSON.
+- Definir extracción de métricas: IOI CV, densidad, gap ratio, silence ratio,
+  sub 20–60 Hz, inarmonicidad, crest, centro espectral, correlación mono, LUFS,
+  true peak y fatiga 4–8 kHz.
+- Documentar el protocolo ciego: 6–10 oyentes, al menos 2 sin contexto de sound
+  design, tres sistemas (monitoreo cercano, campo lejano, auriculares), orden
+  aleatorio y descripción libre antes de la rúbrica.
+- Revisar anti-targets y criterios de rechazo de la identidad; no se investiga
+  “qué preset suena mejor”, se investiga si el target es reconocible.
+
+**Dependencias.** Fase A cerrada (`WP14`). No depende de R1.
+
+**Archivos/módulos.**
+- `tests/identity_ab.rs` o `tools/identity_ab/` (harness, fuera de producción).
+- `renders/v2/baseline/` (WAV de S1–S8 y presets).
+- `docs/temporal-fracture/evidence/r0/README.md`, `manifest.json`,
+  `metrics.csv`, `rubric.md`.
+
+**Interfaces.** Solo de test/herramienta:
+
+```rust
+pub struct AbCase { pub id: String, pub midi: Vec<u8>, pub seed: u32, pub gain_db: f32 }
+pub struct AbRender { pub case: String, pub version: String, pub path: PathBuf }
+pub struct AbMetricSet { pub ioi_cv: f32, pub density: f32, pub gap_ratio: f32,
+                         pub silence_ratio: f32, pub sub_db: f32, pub inharmonicity: f32,
+                         pub crest_db: f32, pub centroid_hz: f32, pub mono_corr: f32,
+                         pub lufs: f32, pub true_peak_db: f32 }
+pub struct AbReport { pub cases: Vec<AbCase>, pub metrics: Vec<AbMetricSet> }
+```
+
+**Contrato I/O.**
+- Entrada: presets baseline, MIDI, semilla, sample rate, ganancia de comparación.
+- Salida: WAV, CSV, JSON y manifiesto con hash/commit/máquina.
+- No entra al binario; no se empaqueta; no usa audio de terceros.
+
+**Criterios de aceptación.**
+1. S1–S8 y los 11 presets baseline renderizados y repetibles con la misma
+   semilla.
+2. El harness reproduce el mismo resultado en dos pasadas y documenta la
+   varianza.
+3. Rúbrica, orden ciego y criterios de rechazo aprobados por PROD/QA.
+4. Cero archivos de audio de referencia en el repo; si se usa una referencia,
+   es propia o licenciada y no se distribuye.
+5. El manifiesto permite reconstruir cada render con comando, commit y máquina.
+
+**Tests.**
+- `identity_ab::manifest_complete`.
+- `identity_ab::same_seed_same_render`.
+- `identity_ab::metrics_finite`.
+- `identity_ab::no_external_audio_assets`.
+
+**Integración.** R10 consume el harness y la rúbrica; R2–R7 usan los estímulos
+para escuchar cada capa antes de integrarla.
+
+**Riesgos.** `VAL-01` (protocolo no concluyente), `REF-01` (referencia se cuela).
+Mitigación: protocolo ciego, baseline v0.2.1, sin audio de terceros.
+
+**Complejidad.** Media. Es investigación y harness, no DSP; bloquea la
+credibilidad de todo lo demás.
+
+**Agente sugerido.** Research/QA Agent con PROD como reviewer.
+
+### 12.4 R1 — Contrato 144, bypass y migración
+
+**Objetivo.** Extender el contrato de parámetros a 144 IDs, implementar el
+bypass exacto de `id_fracture = 0`, el schema v2 y la migración explícita, sin
+cambiar el comportamiento del baseline.
+
+**Alcance.**
+- Agregar `IdentityParams` con los 11 campos y `FractureParams::effective_identity()`.
+- Agregar `IdentityGate` que decide bypass/ruta activa y expone telemetría.
+- Extender `parameter_contract.rs` a 144 IDs, con golden de orden, tipo, rango y
+  default; conservar los 133 IDs existentes.
+- Extender `presets.rs` a schema v2, `identity_version`, `stage_hint` y bloque
+  `controls`.
+- Escribir `presets/migrate_identity.py` (propuesta, no escritura automática).
+- Actualizar `validate.py` para aceptar v1/v2 y rechazar IDs/duplicados.
+- Actualizar el probe para reportar 144.
+
+**Dependencias.** R0 (protocolo y decisión de IDs), WP1 baseline.
+
+**Archivos/módulos.**
+- `plugins/klyntone-fracture/src/params.rs`
+- `plugins/klyntone-fracture/src/presets.rs`
+- `plugins/klyntone-fracture/tests/parameter_contract.rs`
+- `plugins/klyntone-fracture/tests/identity_bypass.rs`
+- `plugins/klyntone-fracture/tests/preset_schema.rs`
+- `plugins/klyntone-fracture/presets/migrate_identity.py`
+- `plugins/klyntone-fracture/presets/validate.py`
+- `plugins/klyntone-fracture/presets/README.md`
+
+**Interfaces.**
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IdentityParams {
+    pub fracture: f32, pub shatter: f32, pub density: f32,
+    pub instability: f32, pub metallic: f32, pub suction: f32,
+    pub tearing: f32, pub collapse: f32, pub evolution: f32,
+    pub void: f32, pub resonance: f32,
+}
+
+impl Default for IdentityParams { /* defaults de §12.2.1 */ }
+
+impl FractureParams {
+    pub fn identity_active(&self) -> bool;
+    pub fn effective_identity(&self) -> IdentityParams;
+}
+
+pub struct IdentityGate { /* latch por bloque, crossfade, telemetría */ }
+impl IdentityGate {
+    pub fn update(&mut self, params: &FractureParams, frames: usize);
+    pub fn is_bypassed(&self) -> bool;
+    pub fn transition_gain(&self) -> f32;
+}
+```
+
+**Contrato I/O.**
+- Entrada: valores nativos del host/UI; snapshot `Copy`; sin allocations.
+- Salida: `IdentityParams` efectivo, flag de bypass y ganancia de transición.
+- `identity_active()` es puro y determinista; no consulta tiempo ni estado de UI.
+- `effective_identity()` clampa 0–1 y aplica la curva de cada control una vez por
+  bloque.
+
+**Criterios de aceptación.**
+1. `param_map()` devuelve exactamente 144 IDs únicos; los 133 baseline
+   conservan orden, tipo, rango y default.
+2. Los 11 nuevos están al final, con los defaults de §12.2.1.
+3. Con `id_fracture = 0` y defaults, el render es idéntico a v0.2.1 (null test
+   ≤ −120 dBFS o bit-exacto) y el CPU no sube más de 1 %.
+4. Un preset v1 carga sin warnings, con `identity_version = 0`, y suena igual.
+5. Un preset v2 con IDs desconocidos o faltantes carga de forma tolerante.
+6. State round-trip guarda/restaura los 144 valores y `identity_version`.
+7. `migrate_identity.py` solo propone; no modifica el banco de fábrica.
+8. El probe reporta 144 parámetros host.
+
+**Tests.**
+- `parameter_contract_v2::count_144`.
+- `parameter_contract_v2::baseline_133_unchanged`.
+- `parameter_contract_v2::identity_defaults`.
+- `identity_bypass::null_against_v021` (fixture WAV baseline).
+- `identity_bypass::toggle_no_click`.
+- `preset_schema::v1_loads_with_defaults`.
+- `preset_schema::v2_tolerant_unknown_ids`.
+- `plugin_state::identity_roundtrip`.
+- `probe::reports_144`.
+
+**Integración.** R2–R9 consumen `IdentityParams` y `IdentityGate`; R8 usa el gate
+en `Engine::process_block`; R9 usa los IDs para la página y el validador. Nadie
+más edita `params.rs` sin pasar por R1.
+
+**Riesgos.** `MIG-01` (144/migración), `MIG-02` (bypass no exacto), `PAR-01`,
+`PAR-02`. Mitigación: append-only, golden, null test, parser tolerante.
+
+**Complejidad.** Alta. Es el cuello de botella de toda la ola: sin contrato y
+bypass exactos, R2–R10 no pueden empezar.
+
+**Agente sugerido.** Contract/Params Agent con revisión de DSP y QA.
+
+### 12.5 R2 — `texture_core` + Shatter (capa A)
+
+**Objetivo.** Crear la infraestructura común de capas y la capa A: micro-eventos
+y bursts deterministas que suenan a tiempo que salta, no a metralleta ni a loop
+de buffer.
+
+**Alcance.**
+- `texture_core`: envelope por evento, RNG determinista por voz/stream, pan,
+  duración, pitch, refractory, presupuesto de eventos, bus estéreo y hooks de
+  ducking.
+- `shatter`: burst generator con `K = 1..7`, micro-pulsos de 2–30 ms, clusters
+  de 40–200 ms, IOI 8–120 ms, distribución log-normal, phase reset request,
+  damping de high-mid.
+- Variación por evento de centro, pan, duración y ganancia; sin samples, sin
+  slicing y sin repetición idéntica.
+- Integración con DF/PT/CR como fuentes vivas; el evento re-evalúa el estado del
+  oscilador/resonador, no reproduce una región.
+
+**Dependencias.** R1; baseline WP3 (DF), WP6 (PT), WP4 (CR) como fuentes.
+
+**Archivos/módulos.**
+- `src/dsp/identity/mod.rs`, `types.rs`, `texture_core.rs`, `shatter.rs`,
+  `events.rs`.
+- `tests/identity_shatter.rs`.
+- `renders/v2/r2/shatter_*.wav`.
+
+**Interfaces.**
+
+```rust
+pub struct EventSpec {
+    pub at_sample: u64, pub duration_samples: u32,
+    pub pitch_semitones: f32, pub pan: f32, pub gain: f32,
+    pub seed: u32, pub kind: EventKind,
+}
+pub enum EventKind { Burst, Tear, Suction, Grain, Impact, Silence, Gap, Reset, Bloom }
+
+pub struct LayerFrame { pub a: StereoFrame, pub b: StereoFrame, pub c: StereoFrame,
+                        pub d: StereoFrame, pub e: StereoFrame }
+
+pub trait IdentityLayer {
+    fn prepare(&mut self, sample_rate: f32, oversample: usize);
+    fn reset(&mut self);
+    fn render_add(&mut self, out: &mut LayerFrame, frames: usize,
+                  events: &[EventSpec], params: &IdentityParams);
+}
+
+pub struct TextureCore { /* ring fijo, RNG, refractory, budget */ }
+pub struct ShatterLayer { /* estado fijo */ }
+```
+
+**Contrato I/O.**
+- Entrada: eventos sample-accurate, `IdentityParams`, estado de voz.
+- Salida: suma estéreo en el bus A; solicitud de reset de fase y de excitación
+  de B.
+- RT: sin alloc/lock/IO; arrays fijos; eventos > presupuesto se descartan y se
+  cuentan; refractory 6–12 ms.
+- Determinismo: `stream_seed` por capa, `voice_seed` por voz; misma semilla,
+  misma secuencia.
+
+**Criterios de aceptación.**
+1. IOI CV 0,25–0,70 en etapa Fracture; histograma sin pico estrecho en 1/16.
+2. Densidad 6–18 eventos/s en Fracture, con techo absoluto 32/s.
+3. Cada evento varía duración, pitch, pan y centro; no hay dos eventos
+   idénticos consecutivos.
+4. Crest 8–18 dB; high-mid ≤ −6 dB relativo al pico; sin fatiga constante.
+5. Cero clicks > 0,05 al disparar, resetear o cambiar densidad.
+6. CPU de A dentro del presupuesto de R2; sin allocs en `process`.
+7. Bypass intacto: con `id_fracture = 0`, A no se ejecuta.
+
+**Tests.**
+- `identity_shatter::ioi_log_normal`.
+- `identity_shatter::density_mapping`.
+- `identity_shatter::event_variation`.
+- `identity_shatter::refractory`.
+- `identity_shatter::deterministic_seed`.
+- `identity_shatter::high_mid_cupo`.
+- `identity_shatter::no_click`.
+- `identity_shatter::bypass_zero_cost`.
+
+**Integración.** R3–R6 usan `TextureCore` y `EventSpec`; R7 es el único que
+decide cuándo se disparan. Si un layer necesita un hook nuevo, lo pide a R2; no
+edita `texture_core.rs`.
+
+**Riesgos.** `IDN-01`, `IDN-02`, `IDN-03`, `CPU-06`, `ALIAS-01`. Mitigación:
+log-normal, jitter, variación por evento, cupo de high-mid, presupuesto.
+
+**Complejidad.** Alta. Es la base de las cinco capas y el punto donde se decide
+si la identidad suena a tiempo o a glitch.
+
+**Agente sugerido.** DSP Agent A (eventos/scheduler/anti-machine-gun).
+
+### 12.6 R3 — Tearing (capa B)
+
+**Objetivo.** Implementar el desgarro metálico: un material con pitch que se
+dobla, pierde la relación armónica y se recupera, sin sonar a distorsión estática
+ni a bitcrusher.
+
+**Alcance.**
+- Excitar el banco modal de CR con PM inarmónico y ratios de Metal/Glass.
+- Modulación de desgarro 8–60 Hz irregular; pitch bend no lineal; phase reset
+  con crossfade.
+- Pares/impares repartidos en estéreo; width 0,6–1,0; comprobación mono.
+- Damping dinámico y LP en Collapse; no es un wavefold estático.
+- `METALLIC` elige material; `TEARING` mueve parciales y fase.
+
+**Dependencias.** R2; baseline WP4 (CR) y WP3 (DF fold/drive).
+
+**Archivos/módulos.**
+- `src/dsp/identity/tearing.rs`.
+- `src/dsp/engines/cinematic_resonance.rs` (solo hook aditivo de excitación
+  identity, coordinado con el dueño baseline).
+- `tests/identity_tearing.rs`.
+- `renders/v2/r3/tearing_*.wav`.
+
+**Interfaces.**
+
+```rust
+pub struct TearingLayer { /* estado fijo */ }
+pub struct TearEvent { pub at_sample: u64, pub duration_samples: u32,
+                       pub pitch_semitones: f32, pub inharmonicity: f32,
+                       pub pan: f32, pub gain: f32, pub seed: u32 }
+impl IdentityLayer for TearingLayer { /* ... */ }
+```
+
+**Contrato I/O.**
+- Entrada: `TearEvent`, estado de CR, `id_metallic`/`id_tearing`.
+- Salida: bus B estéreo y envío a D; solicitud de ducking a A.
+- Sin allocs; modos apagados por material; clamps a 0,45 × sample rate.
+
+**Criterios de aceptación.**
+1. Inharmonicidad > 0,35 en B; parciales no enteros audibles.
+2. Crest 6–14 dB; sin meseta; pitch se mueve y se recupera.
+3. Sin espejos espectrales estables de bitcrush; sin aliasing fuera de
+   presupuesto.
+4. Width 0,6–1,0; mono correlación > −0,2; sub < 120 Hz ausente en B.
+5. CPU de B dentro del presupuesto; CR estable con feedback máximo.
+6. `METALLIC` y `TEARING` producen cambios audibles, no solo ganancia.
+
+**Tests.**
+- `identity_tearing::inharmonicity`.
+- `identity_tearing::crest_and_decay`.
+- `identity_tearing::pitch_motion`.
+- `identity_tearing::no_bitcrush_mirrors`.
+- `identity_tearing::mono_safe`.
+- `identity_tearing::modal_stability`.
+
+**Integración.** R2 bus; R4 duckea B antes del pico; R5 recibe el envío de B; R7
+decide eventos y etapa.
+
+**Riesgos.** `IDN-01`, `IDN-03`, `DSP-01`, `DSP-04`, `ALIAS-01`.
+
+**Complejidad.** Alta. El banco modal dinámico es la parte más sensible a CPU e
+inestabilidad.
+
+**Agente sugerido.** DSP Agent B (modal/PM/inarmonicidad).
+
+### 12.7 R4 — Suction (capa C)
+
+**Objetivo.** Implementar gravedad e implosión: el pitch baja, el estéreo se
+cierra, el aire se convierte en succión y el gesto termina en un destino
+(impacto o silencio), no en un riser.
+
+**Alcance.**
+- Sub 20–60 Hz con saturación armónica y pitch drop 55→28 Hz en 0,4–2,5 s.
+- Reverse swell 0,3–3 s, ruido rosa/BP descendente, formantes y comb.
+- Width 1,0→0,05 en el pico y apertura posterior; ducking de B/D.
+- Evento de destino a E; sin destino, SUCTION no se considera completo.
+- Sub mono < 120 Hz; DC block; limiter de seguridad.
+
+**Dependencias.** R2; baseline WP3 (sub/DF) y WP9 (reverb/predelay).
+
+**Archivos/módulos.**
+- `src/dsp/identity/suction.rs`.
+- `tests/identity_suction.rs`.
+- `renders/v2/r4/suction_*.wav`.
+
+**Interfaces.**
+
+```rust
+pub struct SuctionLayer { /* estado fijo */ }
+pub struct SuctionEvent { pub at_sample: u64, pub rise_samples: u32,
+                          pub f_start_hz: f32, pub f_end_hz: f32,
+                          pub width_target: f32, pub gain: f32, pub seed: u32 }
+impl IdentityLayer for SuctionLayer { /* ... */ }
+```
+
+**Contrato I/O.**
+- Entrada: evento C, `id_suction`, estado de sub y reverb.
+- Salida: bus C, ducking de B/D, solicitud de Impact/Silence a E.
+- Sub mono; sin allocs; pitch y width suavizados.
+
+**Criterios de aceptación.**
+1. Centro de sub baja ≥ 20 % durante el gesto; energía 20–60 Hz −6 a −18 dB.
+2. Width 0,9→0,05→0,9 en el pico; sin colapso permanente.
+3. No suena a white-noise riser: hay formantes/comb y pitch descendente.
+4. Ducking de B/D −6 dB antes del pico; release 0,5–2 s.
+5. Sub mono, correlación > 0,8 bajo 120 Hz; true peak ≤ −1 dBFS.
+6. Siempre hay destino E; el evento no queda colgado.
+
+**Tests.**
+- `identity_suction::sub_pitch_drop`.
+- `identity_suction::width_implosion`.
+- `identity_suction::not_noise_riser`.
+- `identity_suction::ducking`.
+- `identity_suction::mono_sub`.
+- `identity_suction::destination_required`.
+
+**Integración.** R6 consume el evento de destino; R7 lo agenda; R5 puede congelar
+la cola.
+
+**Riesgos.** `IDN-01`, `IDN-03`, `CPU-06`, `PROD-05` (mono).
+
+**Complejidad.** Alta. La diferencia entre “gravedad” y “riser” es perceptual y
+requiere A/B.
+
+**Agente sugerido.** DSP Agent C (sub/implosión/estéreo).
+
+### 12.8 R5 — Disintegration (capa D)
+
+**Objetivo.** Convertir el evento en memoria: freeze/grano/blur que conserva
+materia y pierde ritmo, sin sonar a reverb larga ni a pad genérico.
+
+**Alcance.**
+- Freeze de magnitud 0,5–8 s con fase que cambia; grain 20–120 ms, overlap 2–8.
+- Additive cluster, noise wash, phase randomization por frame.
+- Width 0,8–1,2; HP 250–300 Hz; LP 8–14 kHz.
+- D aparece después del ataque de A/B, no durante; E lo duckea.
+- Recuperación obligatoria después del freeze máximo.
+
+**Dependencias.** R2; baseline WP8 (TC freeze/blur) y WP5 (CA aire).
+
+**Archivos/módulos.**
+- `src/dsp/identity/disintegration.rs`.
+- `tests/identity_disintegration.rs`.
+- `renders/v2/r5/disintegration_*.wav`.
+
+**Interfaces.**
+
+```rust
+pub struct DisintegrationLayer { /* estado fijo */ }
+pub struct GrainSpec { pub at_sample: u64, pub duration_samples: u32,
+                       pub pitch_semitones: f32, pub pan: f32, pub gain: f32 }
+pub struct FreezeState { pub active: bool, pub elapsed_samples: u64,
+                         pub max_samples: u32, pub release_gain: f32 }
+impl IdentityLayer for DisintegrationLayer { /* ... */ }
+```
+
+**Contrato I/O.**
+- Entrada: envío de B/CA, `id_collapse`/`id_evolution`/`id_resonance`, eventos
+  de freeze/grano.
+- Salida: bus D y envío a TC/Chain; telemetría de freeze.
+- Sin allocs; buffers reservados; fase determinista; sin audio importado.
+
+**Criterios de aceptación.**
+1. Freeze 0,5–8 s con cambio de fase; no es una cola de reverb.
+2. Spectral flux 0,1–0,6; entropy 0,5–0,8; grain rate 12–50/s.
+3. Width 0,8–1,2; centro no se hunde en mono.
+4. D no tapa A/B durante el ataque; ducking de E −18 a −30 dB.
+5. Recuperación audible después del freeze máximo; no queda trabado.
+6. CPU de D dentro del presupuesto; sin NaN/denormals en cola larga.
+
+**Tests.**
+- `identity_disintegration::freeze_vs_reverb`.
+- `identity_disintegration::grain_rate`.
+- `identity_disintegration::spectral_flux_entropy`.
+- `identity_disintegration::recovery_after_max`.
+- `identity_disintegration::mono_center`.
+- `identity_disintegration::no_alloc`.
+
+**Integración.** R6 duckea D; R7 decide freeze/collapse; R9 usa D en presets de
+Void.
+
+**Riesgos.** `IDN-01`, `IDN-03`, `DSP-03`, `CPU-06`, `FRZ-01`.
+
+**Complejidad.** Alta. Freeze/grano es I+D y el riesgo de “reverb disfrazada” es
+alto.
+
+**Agente sugerido.** DSP Agent D (freeze/grano/espectral).
+
+### 12.9 R6 — Impact / Void (capa E)
+
+**Objetivo.** Implementar la puntuación y el silencio compuesto: impacto físico,
+ducking y un vacío con corte, hold, release y bloom que hace legibles las otras
+capas.
+
+**Alcance.**
+- Impacto: click 1–3 ms, body 80–300 ms, sub 30–55 Hz, pitch drop, saturación.
+- Silencio: corte 0,5–20 ms, hold 40–600 ms, release 0,3–3 s, bloom 0,5–4 s.
+- Matriz de ducking: impacto −18 a −30 dB; silencio −30 a −60 dB; C −6 dB a
+  B/D; A/B ducking mutuo; TC freeze −6 a −12 dB a reverb.
+- Prioridad E > C > A > B > D; el silencio de E siempre gana.
+- Reverb duckeada o cortada según `id_void`; no reverb wash.
+
+**Dependencias.** R2, R4; R5 para el bloom (puede prototiparse con CA/ruido).
+
+**Archivos/módulos.**
+- `src/dsp/identity/impact_void.rs`, `ducking.rs`.
+- `tests/identity_impact_void.rs`.
+- `renders/v2/r6/impact_*.wav`, `void_*.wav`.
+
+**Interfaces.**
+
+```rust
+pub struct ImpactVoidLayer { /* estado fijo */ }
+pub struct SilenceEvent { pub at_sample: u64, pub hold_samples: u32,
+                          pub release_samples: u32, pub cut_ms: f32,
+                          pub bloom_samples: u32, pub void: f32 }
+pub struct DuckBus { /* ganancias por capa, ataque/release por evento */ }
+impl IdentityLayer for ImpactVoidLayer { /* ... */ }
+```
+
+**Contrato I/O.**
+- Entrada: eventos de impacto/silencio, `id_void`, buses A–D, estado de reverb.
+- Salida: bus E, ganancias de ducking, control de reverb/limiter.
+- Sin allocs; rampas por evento; prioridad determinista.
+
+**Criterios de aceptación.**
+1. Silencio 5–30 % del gesto; hold máximo 600 ms; no más de 600 ms sin eventos.
+2. Ducking ≥ 12 dB en impacto y ≥ 30 dB en silencio; release audible.
+3. Impacto con sub mono, click y body; peak ≤ −1 dBFS con limiter.
+4. El silencio no es un mute: tiene corte, hold, release y bloom.
+5. La reverb se corta o se duckea; no llena el vacío.
+6. E siempre tiene prioridad; un silencio no se saltea con densidad.
+
+**Tests.**
+- `identity_impact_void::silence_shape`.
+- `identity_impact_void::ducking_depth`.
+- `identity_impact_void::impact_mono_peak`.
+- `identity_impact_void::reverb_ducked`.
+- `identity_impact_void::priority`.
+- `identity_impact_void::no_click`.
+
+**Integración.** R7 agenda; R4 dispara; R5 provee bloom; R8 conecta al bus
+master y al limiter.
+
+**Riesgos.** `IDN-03`, `MUS-01`, `FRZ-01`, `LAT-02`, `CPU-06`.
+
+**Complejidad.** Alta. Es la capa que hace que las otras cuatro se lean; sin E,
+todo suena a pared.
+
+**Agente sugerido.** DSP Agent E (impacto/ducking/silencio).
+
+### 12.10 R7 — Collapse choreography + 11 controles
+
+**Objetivo.** Implementar el cerebro de la identidad: máquina de cinco etapas con
+histéresis/dwell/crossfade, scheduler C0–C4, prioridad de eventos, mapeo de los
+11 controles y recuperación del colapso.
+
+**Alcance.**
+- Etapas: Instability 0,00–0,18; Temporal Distortion 0,18–0,42; Fracture
+  0,42–0,68; Collapse 0,68–0,88; Void 0,88–1,00.
+- Histéresis: bajada 0,14 / 0,36 / 0,60 / 0,80; dwell 300 / 250 / 200 / 400 ms;
+  crossfade 1,2 / 0,8 / 0,6 / 0,4 s. Void→Collapse 0,72/0,80, dwell 800 ms,
+  crossfade 2,5 s; Collapse→Fracture 0,58/0,62, dwell 500 ms, crossfade 1,5 s.
+- No se salta de Void a Instability; siempre se vuelve por Collapse.
+- `stage_target = clamp(FRACTURE + 0,25 · (EVOLUTION − 0,5), 0, 1)`, suavizado
+  0,3–2,5 s; la dirección la decide la última transición, no un random walk.
+- Scheduler C0 Grid, C1 Jitter, C2 Fracture, C3 Suction, C4 Drift; cola fija,
+  prioridad Impact > Silence > Suction > Tear > Burst > Gap > Reset > Bloom.
+- Curvas de los 11 controles y `effective_identity()`; `id_fracture=0` bypass.
+- Colapso: freeze/smear/pitch drift con recuperación; no congela el scheduler.
+- Presencia de capas por etapa (matriz de §2.8 de la identidad), no ganancia
+  lineal.
+
+**Dependencias.** R2–R6 (capas), R1 (contrato).
+
+**Archivos/módulos.**
+- `src/dsp/identity/stage.rs`, `choreography.rs`, `scheduler.rs`, `controls.rs`,
+  `mix.rs`.
+- `src/dsp/mod_matrix.rs` (solo la parte identity, coordinada con el dueño).
+- `tests/identity_stage.rs`, `identity_scheduler.rs`, `identity_controls.rs`.
+- `renders/v2/r7/stage_walk_*.wav`.
+
+**Interfaces.**
+
+```rust
+pub struct StageMachine { /* etapa actual, dwell, crossfade, histéresis */ }
+pub struct IdentityScheduler { /* C0–C4, cola fija, presupuesto, prioridad */ }
+pub struct IdentityControls { /* 11 valores efectivos y curvas */ }
+pub struct StageMix { pub a: f32, pub b: f32, pub c: f32, pub d: f32, pub e: f32 }
+
+impl StageMachine {
+    pub fn update(&mut self, controls: &IdentityParams, dt_samples: u32,
+                  last_transition: &mut Transition);
+    pub fn stage(&self) -> Stage;
+    pub fn crossfade(&self) -> f32;
+    pub fn mix(&self) -> StageMix;
+}
+impl IdentityScheduler {
+    pub fn prepare(&mut self, sample_rate: f32, seed: u32);
+    pub fn reset(&mut self);
+    pub fn next_events(&mut self, frames: usize, stage: Stage,
+                       controls: &IdentityParams, out: &mut EventBuffer);
+}
+```
+
+**Contrato I/O.**
+- Entrada: `IdentityParams`, etapa actual, transporte, seed, presupuesto de
+  eventos.
+- Salida: `EventSpec` sample-accurate, `StageMix`, telemetría de etapa.
+- Control-rate en bloques de 16 frames, eventos al sample exacto; sin allocs.
+- Determinismo: C1–C4 desfasados por stream; C0 es referencia; misma semilla,
+  misma secuencia.
+
+**Criterios de aceptación.**
+1. Las cinco etapas se recorren sin saltos; las transiciones respetan umbral,
+   dwell y crossfade.
+2. No se salta Void→Instability; la vuelta es por Collapse.
+3. Los 11 controles producen el efecto audible de §7 y §12.2.1; ninguno es
+   “decorativo”.
+4. `id_fracture=0` y defaults dejan el motor en bypass; no hay stutter.
+5. Densidad, IOI CV, gap, sub, metal y void siguen la tabla por etapa.
+6. No hay zipper > −60 dB en barridos de FRACTURE/COLLAPSE/VOID.
+7. El freeze se recupera; el scheduler sigue corriendo durante el freeze.
+8. `EVOLUTION` modula la etapa sin random walk y sin perder la etapa pedida.
+
+**Tests.**
+- `identity_stage::thresholds_and_hysteresis`.
+- `identity_stage::no_void_to_instability`.
+- `identity_stage::dwell_and_crossfade`.
+- `identity_stage::layer_presence`.
+- `identity_scheduler::priority`.
+- `identity_scheduler::clock_offsets`.
+- `identity_scheduler::event_budget`.
+- `identity_controls::eleven_controls_audible`.
+- `identity_controls::bypass_at_zero`.
+- `identity_controls::no_zipper`.
+- `identity_controls::freeze_recovery`.
+
+**Integración.** R8 conecta `StageMachine`/`Scheduler` al `Engine`; R9 muestra
+etapa y controles en la UI; R10 mide etapas en los estímulos S2/S4.
+
+**Riesgos.** `IDN-01`, `IDN-02`, `IDN-03`, `MUS-01`, `FRZ-01`, `CPU-06`.
+
+**Complejidad.** Alta. Es el punto donde la identidad se vuelve dramaturgia; un
+error aquí convierte cinco capas en un demo de features.
+
+**Agente sugerido.** Identity/DSP Lead con revisión de PROD.
+
+### 12.11 R8 — Integración/plugin y bypass runtime
+
+**Objetivo.** Integrar la ola v2 en `Voice`/`Engine`/wrapper VST3 sin romper el
+baseline: scheduler por voz/global, mezcla de capas, orden TC/Chain, estado,
+telemetría y bypass exacto.
+
+**Alcance.**
+- `Voice` compone DF/CR/CA/PT + capas A–E; el scheduler de A/B es por voz; C/E
+  son globales de bus.
+- `Engine::process_block` ejecuta el gate, el scheduler, las capas, el ducking,
+  TC y Chain en orden; no cambia la firma ni la latencia.
+- `IdentityTelemetry` publica etapa, densidad, freeze, capas y CPU.
+- `PluginState` guarda 144 valores + `identity_version`; `preset_epoch` resetea
+  scheduler/capas.
+- A/B de debug: render baseline vs identidad con la misma semilla/MIDI/ganancia.
+- Sin allocs/locks/IO; bloques 1..2048; eventos > 2048 se descartan y se
+  cuentan.
+
+**Dependencias.** R7; baseline WP2/WP10.
+
+**Archivos/módulos.**
+- `src/dsp/engine.rs`, `voice.rs`, `shared.rs`, `src/lib.rs`.
+- `tests/identity_engine.rs`, `identity_bypass.rs`, `realtime_safety.rs`
+  (extensión).
+- `renders/v2/r8/ab_*.wav`.
+
+**Interfaces.**
+
+```rust
+impl Engine {
+    pub fn set_identity_enabled(&mut self, enabled: bool);
+    pub fn identity_telemetry(&self) -> IdentityTelemetry;
+}
+pub struct IdentityTelemetry {
+    pub stage: Stage, pub density: f32, pub freeze: bool,
+    pub bypassed: bool, pub event_count: u32,
+}
+```
+
+**Contrato I/O.**
+- Entrada: bloques de audio, eventos MIDI, `FractureParams`, transporte.
+- Salida: audio estéreo, telemetría, estado.
+- RT: sin alloc/lock/IO; buffers reservados; gate en frontera de bloque;
+  crossfade 10–30 ms.
+- Bypass: ruta baseline exacta; CPU de identidad 0.
+
+**Criterios de aceptación.**
+1. Bypass exacto contra v0.2.1 (null test) y sin click al conmutar.
+2. Con identidad activa, 16 voces, bloques 1..2048, sin NaN/Inf ni allocs.
+3. Latencia 0/50 sin cambios; el scheduler no altera el PDC.
+4. State round-trip de 144 valores; `preset_epoch` deja scheduler y capas
+   limpias.
+5. CPU de identidad dentro del presupuesto de `CPU-06`; sin picos de bloque.
+6. Probe reporta 144 params y `is_instrument=true`.
+7. A/B de debug reproducible con la misma semilla/MIDI/ganancia.
+
+**Tests.**
+- `identity_engine::bypass_exact`.
+- `identity_engine::active_path_finite`.
+- `identity_engine::block_sizes`.
+- `identity_engine::preset_epoch_reset`.
+- `identity_engine::state_roundtrip`.
+- `identity_engine::telemetry`.
+- `identity_engine::ab_reproducible`.
+- `realtime_safety::identity_active_zero_alloc`.
+
+**Integración.** R9 consume telemetría para la UI; R10 usa el A/B; WP13 no
+cambia el bundle salvo versión.
+
+**Riesgos.** `MIG-02`, `CPU-06`, `RT-01`, `RT-02`, `LAT-01`.
+
+**Complejidad.** Alta. La integración es donde aparecen los bugs de estado,
+latencia y CPU que los unit tests no ven.
+
+**Agente sugerido.** Engine/Plugin Agent con revisión de RT.
+
+### 12.12 R9 — UI y presets de identidad
+
+**Objetivo.** Exponer los 11 controles sin sobrecargar la UI, validar el schema
+v2 y preparar presets de identidad **sin promoverlos** hasta pasar R10.
+
+**Alcance.**
+- Página IDENTITY con cuatro grupos: GESTO (FRACTURE, EVOLUTION, VOID), TIEMPO
+  (DENSITY, INSTABILITY, COLLAPSE), MATERIA (SHATTER, METALLIC, TEARING),
+  GRAVEDAD (SUCTION, RESONANCE).
+- Rail IDENTITY de 11 controles: FRACTURE héroe, 4 de gesto
+  (FRACTURE, COLLAPSE, EVOLUTION, VOID) y 7 directos; sin duplicar. Los 6
+  macros legacy quedan en ADVANCED.
+- Indicador de etapa, densidad, freeze y bypass; sin visualizadores que mientan
+  sobre el buffer del host.
+- Schema v2, validador y presets nuevos con nombres originales; los 11 baseline
+  no se editan.
+- Estado `experimental` para los presets v2 hasta `V-G6`; no entran al bundle de
+  fábrica antes.
+
+**Dependencias.** R7, R8.
+
+**Archivos/módulos.**
+- `src/editor/pages.rs`, `state.rs`, `kit.rs`, `theme.rs` (solo lo necesario).
+- `presets/presets_v2.json`, `presets/validate.py`, `presets/README.md`.
+- `tests/ui_identity_coverage.rs`, `ui_snapshot_identity.rs`,
+  `preset_schema_v2.rs`, `preset_render_v2.rs`.
+
+**Interfaces.**
+- Consume `param_map()` de 144, `IdentityTelemetry` y `IdentityParams`.
+- No llama al engine; no escribe parámetros por sample.
+- `IdentityPage` lee etapa/telemetría y muestra 11 controles con tooltip y
+  unidad.
+
+**Contrato I/O.**
+- Entrada: snapshot de parámetros, telemetría, preset bank.
+- Salida: comandos UI→audio por `CommandRing`; snapshot PNG para QA.
+- Sin allocs en audio; la UI puede asignar en su hilo.
+
+**Criterios de aceptación.**
+1. Cobertura de los 144 IDs; los 11 `id_*` visibles y editables.
+2. La página no supera 1280×800; no hay controles clippeados a 1000×640.
+3. Un usuario encuentra FRACTURE, VOID y COLLAPSE en < 2 min (test de tareas).
+4. Presets v1 intactos; presets v2 validan con `validate.py`, sin audio.
+5. Los presets v2 quedan `experimental` y no se promueven antes de `V-G6`.
+6. Snapshot de UI y navegación por teclado pasan.
+
+**Tests.**
+- `ui_identity_coverage::all_144`.
+- `ui_identity_coverage::eleven_visible`.
+- `ui_snapshot_identity::layout_1280x800`.
+- `ui_identity::task_find_controls`.
+- `preset_schema_v2::valid_and_tolerant`.
+- `preset_render_v2::experimental_only`.
+- `preset_promotion_gate::blocked_before_vg6`.
+
+**Integración.** R10 usa los presets experimentales para el A/B; WP13 no los
+empaqueta hasta la promoción.
+
+**Riesgos.** `UI-03`, `UI-01`, `PAR-01`, `PRES-01`, `VAL-01`.
+
+**Complejidad.** Alta. Once controles en una página es el punto más fácil de
+sobrecargar.
+
+**Agente sugerido.** UI Agent + Presets Agent con revisión de PROD.
+
+### 12.13 R10 — QA perceptual, métricas y renders
+
+**Objetivo.** Demostrar con el protocolo de la identidad que la ola v2 suena a
+Fracture y no a glitch genérico, y producir la evidencia que autoriza (o bloquea)
+la promoción de presets.
+
+**Alcance.**
+- Estímulos S1–S8: impacto C2; acorde con barrido FRACTURE 0→1→0; pulso 120 BPM;
+  freeze/colapso; solo void; acorde 16 voces; mono de S2; fatiga de 30 min.
+- A/B ciego contra v0.2.1 y contra un preset genérico de control; 6–10 oyentes,
+  al menos 2 sin contexto; tres sistemas.
+- Métricas objetivas de §9.3 de la identidad: IOI CV, densidad, gap, silencio,
+  sub, inarmonicidad, crest, centro, mono, LUFS, true peak, fatiga 4–8 kHz.
+- Renders v2, CSV, informe y veredicto por gate `G-SI-1`–`G-SI-6`.
+- Soak de identidad y matriz de sample rates con la ruta activa.
+
+**Dependencias.** R8, R9; harness de R0.
+
+**Archivos/módulos.**
+- `tests/identity_perceptual.rs` (harness/umbrales).
+- `renders/v2/r10/` (S1–S8, presets, stems).
+- `docs/temporal-fracture/evidence/r10/README.md`, `metrics.csv`,
+  `ab_report.md`, `verdict.md`.
+- `tests/identity_soak.rs` o extensión de `long_run.rs`.
+
+**Interfaces.** No agrega API de producción; usa `Engine`, `IdentityTelemetry`,
+presets y el harness de R0.
+
+**Contrato I/O.**
+- Entrada: renders propios, presets, MIDI, semilla, ganancia.
+- Salida: WAV/CSV/JSON, informe, veredicto.
+- Los WAV son artefactos QA; no se empaquetan ni se usan como samples.
+
+**Criterios de aceptación.**
+1. `G-SI-1`: S1/S2 pasan identidad ≥ 70 % y tiempo ≥ 70 %.
+2. `G-SI-2`: S3 pasa no-genérico ≤ 30 % y musicalidad ≥ 50 %.
+3. `G-SI-3`: S4/S5 pasan freeze y silencio ≥ 70 %.
+4. `G-SI-4`: S6/S7 pasan estéreo/mono; pérdida mono ≤ 3 dB.
+5. `G-SI-5`: S8 pasa fatiga ≥ 70 %; 4–8 kHz descansa.
+6. `G-SI-6`: A/B global ≥ 60 % prefiere la identidad nueva.
+7. Métricas objetivas dentro de §9.3; cero rechazos de §9.6.
+8. Soak activo sin NaN/Inf/denormals; sample rates 44,1/48/96/192 sin crash.
+
+**Tests.**
+- `identity_perceptual::g_si_1_identity_time`.
+- `identity_perceptual::g_si_2_nongeneric_musicality`.
+- `identity_perceptual::g_si_3_freeze_silence`.
+- `identity_perceptual::g_si_4_stereo_mono`.
+- `identity_perceptual::g_si_5_fatigue`.
+- `identity_perceptual::g_si_6_preference`.
+- `identity_perceptual::objective_thresholds`.
+- `identity_soak::ten_minutes_active`.
+
+**Integración.** R10 es el único gate que autoriza a R9 a promover presets y a
+WP13 a empaquetar la identidad. Sin `V-G6`, la ola v2 queda como feature
+experimental.
+
+**Riesgos.** `VAL-01`, `IDN-01`, `IDN-02`, `IDN-03`, `PROD-04`, `PROD-05`.
+
+**Complejidad.** Alta. Depende de oyentes, de la varianza de medición y de la
+fatiga; no se reemplaza con tests numéricos.
+
+**Agente sugerido.** QA/Perceptual Agent con PROD y DSP como reviewers.
+
+### 12.14 Matriz de paralelización
+
+#### 12.14.1 Olas de ejecución
+
+| Ola | Trabajo | Regla |
+| --- | --- | --- |
+| **V0** | R0 | Serial. Sin baseline y protocolo no se toca DSP. |
+| **V1** | R1 | Serial. Sin 144 IDs y bypass exacto no se agregan capas. |
+| **V2** | R2 | Serial. `texture_core` congela `EventSpec`/`LayerFrame`. |
+| **V3** | R3, R4, R5, R6 | Paralelo de 3 DSP máximo; R6 espera el contrato de destino de R4. |
+| **V4** | R7 | Serial. Consume las cinco capas y el contrato. |
+| **V5** | R8 | Serial. Integración y bypass runtime. |
+| **V6** | R9 | Paralelo con R10a (harness), pero no promueve presets. |
+| **V7** | R10 | Serial. Cierra `V-G6`. |
+
+#### 12.14.2 Matriz de dependencias
+
+| R | Depende de | Puede empezar cuando | Paraleliza con | Archivos compartidos |
+| --- | --- | --- | --- | --- |
+| R0 | Fase A | Ya | — | `renders/`, `evidence/` |
+| R1 | R0 | Protocolo aprobado | R0 (cierre) | `params.rs`, `presets.rs` |
+| R2 | R1 | 144/bypass congelados | — | `dsp/identity/mod.rs`, `texture_core.rs` |
+| R3 | R2 | `texture_core` congelado | R4, R5, R6 | `tearing.rs` |
+| R4 | R2 | `texture_core` congelado | R3, R5, R6 | `suction.rs` |
+| R5 | R2 | `texture_core` congelado | R3, R4, R6 | `disintegration.rs` |
+| R6 | R2, R4 | Contrato de destino C→E | R3, R5 | `impact_void.rs`, `ducking.rs` |
+| R7 | R2–R6 | Las cinco capas pasan su gate | R8a (stub) | `stage.rs`, `scheduler.rs`, `controls.rs` |
+| R8 | R7 | Etapas/controles congelados | R9a (shell) | `engine.rs`, `voice.rs`, `lib.rs` |
+| R9 | R7, R8 | Telemetría estable | R10a (harness) | `editor/`, `presets/` |
+| R10 | R8, R9 | Ruta activa y presets experimentales | — | `tests/`, `renders/v2/` |
+
+#### 12.14.3 Reglas de concurrencia
+
+- Máximo 4 agentes simultáneos: 3 DSP + 1 UI/QA, o 2 DSP + 1 UI + 1 QA.
+- `texture_core.rs`, `stage.rs`, `scheduler.rs`, `params.rs`, `engine.rs` y
+  `voice.rs` tienen dueño único; los demás piden cambio, no editan.
+- R3–R6 no comparten archivo; comparten `texture_core` y `EventSpec`.
+- R8 y R9 pueden solaparse solo en la shell de UI; R9 no promueve presets hasta
+  R10.
+- Un R no empieza “casi listo”: espera el gate de su dependencia.
+- La integración se hace contra `tf/v2-integration`, no contra `main`.
+
+#### 12.14.4 Ramas y worktrees
+
+```text
+main
+ └── tf/v2-integration
+      ├── tf/r00-research-ab
+      ├── tf/r01-contract-144
+      ├── tf/r02-texture-shatter
+      ├── tf/r03-tearing
+      ├── tf/r04-suction
+      ├── tf/r05-disintegration
+      ├── tf/r06-impact-void
+      ├── tf/r07-choreography
+      ├── tf/r08-integration
+      ├── tf/r09-ui-presets
+      └── tf/r10-perceptual-qa
+```
+
+Cada rama cita `Rn` y el WP baseline que toca. `tf/v2-integration` se actualiza
+desde `main` al inicio de cada gate; no se mergea `main` dentro de una rama de R.
+Los WAV/CSV de evidencia van en `renders/v2/` o `evidence/rN/`, no en el bundle.
+
+#### 12.14.5 Propiedad de archivos v2
+
+| Archivo/zona | Dueño | Otros |
+| --- | --- | --- |
+| `src/dsp/identity/mod.rs`, `types.rs`, `texture_core.rs`, `events.rs` | R2 | R3–R7 piden hooks; no editan |
+| `src/dsp/identity/shatter.rs` | R2 | — |
+| `src/dsp/identity/tearing.rs` | R3 | R2 solo stub |
+| `src/dsp/identity/suction.rs` | R4 | R2 solo stub |
+| `src/dsp/identity/disintegration.rs` | R5 | R2 solo stub |
+| `src/dsp/identity/impact_void.rs`, `ducking.rs` | R6 | R2 solo stub |
+| `src/dsp/identity/stage.rs`, `scheduler.rs`, `controls.rs`, `choreography.rs` | R7 | R2–R6 no editan |
+| `src/dsp/engine.rs`, `voice.rs`, `shared.rs`, `src/lib.rs` | R8 | R2–R7 piden hooks |
+| `src/params.rs`, `src/presets.rs` | R1 | R7/R9 consumen; no editan sin PR |
+| `src/editor/**`, `src/theme.rs` | R9 | R8 solo monta el editor |
+| `presets/presets_v2.json`, `presets/validate.py` | R9 | R1 deja schema/validador |
+| `tests/identity_*.rs`, `renders/v2/**` | R de la capa | R10 consolida |
+| `docs/temporal-fracture/evidence/rN/**` | R de la capa | R10 revisa |
+| `plugins/klyntone-noctyra/**` | Nadie | Prohibido editar |
+| `plugins/klyntone-plugin-common/**` | Nadie | Solo lectura |
+
+### 12.15 Gates e hitos de la ola v2
+
+| Gate | Hito | Entrada | Criterio de salida | Si falla |
+| --- | --- | --- | --- | --- |
+| `V-G0` | `V-M0` Research/baseline | R0 | S1–S8 + 11 presets baseline reproducibles; protocolo ciego y rúbrica aprobados; sin audio de terceros | No empezar R1; arreglar harness/protocolo |
+| `V-G1` | `V-M1` Contrato/bypass | R1 | 144 IDs; defaults; null test ≤ −120 dBFS; v1 intacto; state round-trip; probe 144 | No empezar capas; corregir contrato/bypass |
+| `V-G2` | `V-M2` Textura/Shatter | R2 | IOI CV 0,25–0,70; densidad 6–18; variación por evento; high-mid; CPU; bypass 0 | No empezar R3–R6; corregir A |
+| `V-G3` | `V-M3` Cuatro capas | R3–R6 | Inharmonicidad > 0,35; sub drop ≥ 20 %; freeze ≠ reverb; silencio 5–30 %; ducking; mono | Replanificar la capa que falla; no pasar a R7 |
+| `V-G4` | `V-M4` Choreography/11 | R7 | 5 etapas/histéresis; 11 controles audibles; no Void→Instability; freeze recovery; bypass | No integrar; simplificar etapas/controles |
+| `V-G5` | `V-M5` Integración/UI | R8, R9 | Bypass exacto; 16 voces; state; probe; UI 144; presets experimentales; sin promoción | No promover; recortar UI o integración |
+| `V-G6` | `V-M6` Perceptual | R10 | `G-SI-1`–`G-SI-6`; fatiga 30 min; mono; soak; sample rates | No promover presets ni release de identidad; repetir protocolo |
+
+**Regla de promoción.** Un preset v2 solo deja `experimental` si `V-G6` pasa
+completo. La promoción exige: identidad ≥ 70 %, tiempo ≥ 70 %, no-genérico
+≤ 30 %, preferencia ≥ 60 %, fatiga ≥ 70 %, métricas objetivas dentro de §9.3,
+mono ≤ 3 dB de pérdida y aprobación de PROD/QA. Si falla un solo criterio, el
+preset queda experimental o se descarta; no se “compensa” con loudness.
+
+### 12.16 Protocolo perceptual y A/B contra v0.2.1
+
+- **Estímulos:** S1–S8 de `TEMPORAL_FRACTURE_SONIC_IDENTITY.md` §9.1.
+- **Baseline:** bundle v0.2.1, mismos presets, misma semilla, mismo MIDI y misma
+  ganancia de comparación; no se normaliza a mano entre versiones.
+- **Ciego:** carpetas A/B aleatorizadas por oyente; el oyente no sabe qué
+  versión ni qué capa se cambió; descripción libre antes de la rúbrica.
+- **Oyentes:** mínimo 6, ideal 10; al menos 2 sin contexto de sound design.
+- **Sistemas:** monitoreo cercano, campo lejano y auriculares.
+- **Métricas:** las de §9.3; se miden por etapa, no solo el todo.
+- **Rechazo:** cualquiera de §9.6 (solo “ruido/glitch”, grilla 1/16, sin sub,
+  sin silencio, bitcrusher, densidad constante, gesto inmóvil, mono hundido,
+  fatiga antes de 10 min).
+- **Evidencia:** comando, commit, máquina, semilla, WAV/CSV y veredicto por gate.
+
+### 12.17 Trazabilidad Fase B
+
+| Requisito | Fuente | R | Test/evidencia |
+| --- | --- | --- | --- |
+| 5 capas A–E | Sonic identity §2 | R2–R6 | `identity_shatter`, `identity_tearing`, `identity_suction`, `identity_disintegration`, `identity_impact_void` |
+| 5 etapas e histéresis | Sonic identity §5 | R7 | `identity_stage` |
+| Scheduler C0–C4 | Sonic identity §6 | R2, R7 | `identity_scheduler`, `ioi_distribution` |
+| 11 controles | Sonic identity §7 | R1, R7, R9 | `parameter_contract_v2`, `identity_controls`, `ui_identity_coverage` |
+| 144 IDs | Sonic identity §7.15 | R1 | `parameter_contract_v2`, probe |
+| Bypass `id_fracture=0` | Sonic identity §8.4 | R1, R8 | `identity_bypass_null` |
+| Protocolo A/B | Sonic identity §9 | R0, R10 | `identity_perceptual`, `ab_report.md` |
+| Promoción de presets | Sonic identity §9.5 | R9, R10 | `preset_promotion_gate` |
+| Recetas de capas | Sound design reference §2–§6 | R2–R6 | renders por capa + escucha |
+| Curvas de controles | Sound design reference §7 | R7 | `identity_controls` |
+| Presets de identidad | Sound design reference §8 | R9 | `preset_render_v2` |
+
+### 12.18 Definition of done de la ola v2
+
+- [ ] 144 IDs únicos, append-only; 133 baseline sin cambios.
+- [ ] `id_fracture = 0` y defaults = ruta v0.2.1 (null test ≤ −120 dBFS).
+- [ ] v1 presets cargan sin cambios; schema v2 tolerante; migración explícita.
+- [ ] `texture_core` sin allocs, determinista, con presupuesto de eventos.
+- [ ] Shatter con IOI CV 0,25–0,70, densidad 6–18, sin machine-gun.
+- [ ] Tearing inarmónico > 0,35, sin bitcrush, mono seguro.
+- [ ] Suction con sub drop ≥ 20 %, width 1→0,05, destino E.
+- [ ] Disintegration freeze ≠ reverb, con recuperación y grain rate.
+- [ ] Impact/Void con silencio 5–30 %, ducking ≥ 12 dB, reverb duckeada.
+- [ ] 5 etapas con histéresis/dwell/crossfade; no Void→Instability.
+- [ ] 11 controles audibles y mapeados; sin zipper.
+- [ ] Integración con 16 voces, bloques 1..2048, sin NaN/allocs.
+- [ ] UI IDENTITY sin sobrecarga; cobertura 144; snapshot.
+- [ ] Presets v2 experimentales; ninguno promovido antes de `V-G6`.
+- [ ] `G-SI-1`–`G-SI-6` aprobados; fatiga/mono/soak/sample rates.
+- [ ] CI verde; documentación de R0–R10 actualizada.
+
+### 12.19 Orden recomendado y qué no hacer
+
+**Orden:** R0 → R1 → R2 → (R3, R4, R5, R6) → R7 → R8 → R9 → R10.
+
+Justificación: sin baseline perceptual no se puede juzgar; sin contrato/bypass no
+se puede integrar; sin `texture_core` las capas divergen; sin las cinco capas la
+choreography no tiene material; sin integración la UI miente; sin protocolo
+perceptual no hay promoción.
+
+**No hacer en la ola v2:**
+
+- No reutilizar `macro_fracture`, `macro_resonance` ni `macro_collapse` para los
+  `id_*`; no renombrar IDs baseline.
+- No promover presets antes de `V-G6`; no editar los 11 presets v1.
+- No construir la página IDENTITY antes de que R7 congele los 11 controles.
+- No agregar una sexta capa, un segundo scheduler ni páginas nuevas.
+- No usar samples, IRs, audio de la referencia ni “inspired by” en metadata.
+- No compensar un fallo perceptual con más reverb, más densidad o más loudness.
+- No aceptar “después lo vemos” en CPU, bypass, IOI o fatiga.
+
+### 12.20 Riesgos de ejecución de la ola v2
+
+| ID | Riesgo | R | Owner | Respuesta |
+| --- | --- | --- | --- | --- |
+| `IDN-01` | Suena a glitch genérico | R2–R7, R10 | PROD/DSP | A/B ciego; variación; una capa domina; recortar capas |
+| `IDN-02` | Stutter predecible | R2, R7 | DSP | C1–C4 desfasados; log-normal; refractory; densidad no constante |
+| `IDN-03` | Capas desbalanceadas | R2–R7 | DSP/PROD | Matriz de presencia; ducking; high-mid con descanso |
+| `CPU-06` | CPU de la ola v2 | R2–R8, R10 | RT | Presupuesto de eventos; capas apagables; quality; 12 voces |
+| `MIG-01` | 144 IDs/migración | R1, R8 | ARQ | Append-only; golden; schema v2; migrador explícito |
+| `MIG-02` | Bypass no exacto | R1, R8 | DSP/ARQ | Ruta baseline; null test; crossfade; bypass estático |
+| `REF-01` | Referencia creativa se cuela | R0, R9 | LEGAL/PROD | Sin samples; nombres originales; revisión legal |
+| `VAL-01` | Validación perceptual no concluyente | R0, R10 | PROD | Protocolo ciego; 6–10 oyentes; baseline; métricas |
+| `UI-03` | UI sobrecargada | R9 | UI | Rail 11; 4 grupos; legacy drawer; test de tareas |
+
+El registro completo, triggers, contingencias y top 10 viven en
+`TEMPORAL_FRACTURE_RISKS.md` §1.5, §6 y §7.
+
+---
+
+**Fin de la Fase B.** La ola v2 no se declara terminada por compilar ni por
+pasar tests unitarios: se declara terminada cuando `V-G6` pasa y el informe
+perceptual autoriza la promoción. Hasta entonces, la identidad es experimental y
+el baseline v0.2.1 sigue siendo el comportamiento de referencia.

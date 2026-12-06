@@ -1,9 +1,10 @@
 //! Preset schema, tolerant loader and the embedded read-only factory bank.
 //!
 //! WP1 defined the schema v1, `PresetBank`/`Preset`, the tolerant parser and the
-//! native-value application path by `ParamPtr`. WP12 adds the embedded bank
-//! (`presets/presets.json`: `Init` + 10 original presets, 133 native IDs each),
-//! the category list, a `OnceLock` cache and the duplicate-name/macro checks.
+//! native-value application path by `ParamPtr`. The v2 identity bank
+//! (`presets/presets.json`: `Init` + 10 original presets, 144 native IDs each)
+//! adds `identity_version`, the category list, a `OnceLock` cache and the
+//! duplicate-name/macro checks. Schema v1 remains readable for compatibility.
 //!
 //! Presets store native values, never audio files. `presets/validate.py` rejects
 //! WAV/SFZ/SF2 assets in the preset directory.
@@ -18,7 +19,7 @@ use serde::Deserialize;
 /// Stable preset schema identifier.
 pub const PRESET_SCHEMA: &str = "klyntone.fracture.presets";
 /// Current preset schema version.
-pub const PRESET_VERSION: u32 = 1;
+pub const PRESET_VERSION: u32 = 2;
 /// Embedded factory bank, generated from preset spec §3 and validated by WP12.
 pub const EMBEDDED_BANK: &str = include_str!("../presets/presets.json");
 /// The eight factory categories, in schema order (preset spec §1.3).
@@ -57,10 +58,10 @@ impl Preset {
         self.values.get(id).copied()
     }
 
-    /// IDs that are not part of the frozen 133-parameter contract.
+    /// IDs that are not part of the frozen 144-parameter contract.
     ///
     /// Unknown IDs are tolerated by the parser so user banks do not fail to
-    /// load; the factory bank is validated to contain exactly the 133 IDs.
+    /// load; the factory bank is validated to contain exactly the 144 IDs.
     pub fn unknown_ids(&self) -> impl Iterator<Item = &str> {
         self.values
             .keys()
@@ -134,9 +135,9 @@ pub fn parse_bank(raw: &str) -> Result<PresetBank, String> {
             raw.schema
         ));
     }
-    if raw.version != PRESET_VERSION {
+    if raw.version != 1 && raw.version != PRESET_VERSION {
         return Err(format!(
-            "unsupported preset version {}, expected {PRESET_VERSION}",
+            "unsupported preset version {}, expected 1 or {PRESET_VERSION}",
             raw.version
         ));
     }

@@ -70,15 +70,15 @@ if [ "${KLYNTONE_SKIP_PROBE:-0}" != "1" ] && [ -f "$ROOT/Cargo.toml" ]; then
         exit 1
     }
 
-    # VST3 must expose the 133 frozen host parameters plus nice-plug's
+    # VST3 must expose the 144 frozen host parameters plus nice-plug's
     # automatically generated MIDI CC parameters (130 per channel × 16).
     PROBE_PARAMS="$(sed -n 's/^parameters  : \([0-9][0-9]*\)$/\1/p' "$PROBE_LOG")"
-    EXPECTED_PARAMS=$((133 + 130 * 16))
+    EXPECTED_PARAMS=$((144 + 130 * 16))
     if [ "$PROBE_PARAMS" != "$EXPECTED_PARAMS" ]; then
-        echo "El probe reportó $PROBE_PARAMS parámetros; se esperaban $EXPECTED_PARAMS (133 + 2080 MIDI CC)." >&2
+        echo "El probe reportó $PROBE_PARAMS parámetros; se esperaban $EXPECTED_PARAMS (144 + 2080 MIDI CC)." >&2
         exit 1
     fi
-    echo "Parámetros: 133 host + 2080 MIDI CC generados = $EXPECTED_PARAMS."
+    echo "Parámetros: 144 host + 2080 MIDI CC generados = $EXPECTED_PARAMS."
 else
     echo "Probe omitido (KLYNTONE_SKIP_PROBE=1 o workspace raíz ausente)."
 fi

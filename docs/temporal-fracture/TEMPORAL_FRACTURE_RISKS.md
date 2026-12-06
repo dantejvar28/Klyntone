@@ -1,13 +1,15 @@
 # Fracture — Registro de riesgos y plan de validación
 
-**Producto:** Klyntone Fracture  
-**Documento:** registro operativo de riesgos, decisiones abiertas y validación temprana  
-**Versión:** 1.0  
-**Fecha:** 2026-12-04  
-**Fuente principal:** [`TEMPORAL_FRACTURE_ARCHITECTURE.md`](./TEMPORAL_FRACTURE_ARCHITECTURE.md), §1, §9, §14 y §15  
-**Fuentes secundarias:** repo Klyntone, experiencia de NOCTYRA (CPU, resize/zoom, VST3)  
-**Estado:** vivo, previo a código  
-**Alcance:** no implementa DSP, UI ni packaging; define qué puede fallar, cómo se detecta, qué se hace y quién responde.
+| Campo | Valor |
+| --- | --- |
+| Producto | Klyntone Fracture |
+| Documento | Registro operativo de riesgos, decisiones abiertas y validación temprana |
+| Versión | 2.0 |
+| Fecha | 2026-12-05 |
+| Fuente principal | [`TEMPORAL_FRACTURE_ARCHITECTURE.md`](./TEMPORAL_FRACTURE_ARCHITECTURE.md) §1, §9, §14 y §15; [`TEMPORAL_FRACTURE_SONIC_IDENTITY.md`](./TEMPORAL_FRACTURE_SONIC_IDENTITY.md) y [`TEMPORAL_FRACTURE_SOUND_DESIGN_REFERENCE.md`](./TEMPORAL_FRACTURE_SOUND_DESIGN_REFERENCE.md) para la ola v2 |
+| Fuentes secundarias | Repo Klyntone, evidencia de release v0.2.1, experiencia de NOCTYRA (CPU, resize/zoom, VST3) |
+| Estado | Vivo; baseline v0.2.1 cerrado, ola v2 R0–R10 implementada en el árbol hasta R9; R10 perceptual y empaquetado pendientes |
+| Alcance | No implementa DSP, UI ni packaging; define qué puede fallar, cómo se detecta, qué se hace y quién responde. |
 
 ---
 
@@ -21,6 +23,12 @@ costo real en NOCTYRA: **CPU polifónica**, **estabilidad de DSP con feedback** 
 Este documento convierte esos ejes en un registro accionable. No reemplaza §15
 de la arquitectura: lo operacionaliza con IDs, triggers observables, planes de
 contingencia, owners y gates de validación.
+
+La versión 2.0 agrega la **ola v2 “Cinematic Temporal Distortion”**: cinco capas
+perceptuales (A–E), cinco etapas, scheduler multi-reloj, 11 controles de
+identidad, contrato de 144 IDs y un protocolo perceptual ciego. La Fase A
+(v0.2.1, WP0–WP14) queda como baseline cerrado; la ola v2 se ejecuta de forma
+aditiva y reversible.
 
 Un riesgo sin **trigger observable** no es accionable. Un riesgo sin
 **contingencia** es una intención, no un plan. Un riesgo sin **owner** no se
@@ -63,19 +71,28 @@ roles recaen en el mismo agente; eso es precisamente el riesgo `PROJ-01`.
 | **PM** | Project lead | Scope, dependencias, evidencia |
 | **LEGAL** | Legal/licencias | GPL, VST3 SDK, marcas, originalidad |
 
-### 0.4 Work packages
+### 0.4 Work packages y olas
 
-Los WP son los de §14.1: WP0 scaffolding, WP1 parámetros, WP2 voice/engine,
-WP3 Digital Fracture, WP4 Cinematic Resonance, WP5 Atmosphere/Transient, WP6
-Temporal Modulation, WP7 Temporal Collapse, WP8 Chain, WP9 UI, WP10 presets,
-WP11 packaging, WP12 benchmarks/soak.
+La Fase A usa la numeración WP0–WP14 del plan de implementación (no la WP0–WP12
+de §14.1 de la arquitectura):
+
+| Fase | IDs | Alcance | Fuente autoritativa |
+| --- | --- | --- | --- |
+| **Fase A — baseline v0.2.1** | WP0–WP14 | Scaffolding, contrato 133, motores, colapso, cadena, plugin, UI, presets, packaging, QA | Plan de implementación §0.6 y §2 |
+| **Fase B — ola v2** | R0–R10 | Research/A-B, contrato 144/bypass, capas A–E, choreography/11 controles, integración, UI/presets, QA perceptual | Plan de implementación §12 |
+
+No se usa un WP nuevo para la ola v2. Los IDs `R0`–`R10` son los únicos
+autorizados para la identidad; los riesgos de ejecución de la Fase A usan
+`XR1`–`XR18` en el plan §10.1 para no colisionar. Un riesgo de este registro cita `R` cuando afecta
+la ola v2 y `WP` cuando afecta el baseline.
 
 ### 0.5 Estados de un riesgo
 
 `Abierto` → `Mitigado` (hay evidencia) → `Aceptado` (decisión explícita) o
 `Cerrado` (ya no aplica). Si el trigger se cumple: `Materializado` y se activa
-la contingencia. Ningún riesgo crítico puede quedar en `Abierto` al pasar el
-gate G1.
+la contingencia. Ningún riesgo crítico del baseline puede quedar en `Abierto` al
+pasar el gate G1; ningún riesgo crítico de la ola v2 puede quedar en `Abierto` al
+pasar `V-G6`.
 
 ### 0.6 Advertencia sobre los presupuestos
 
@@ -84,7 +101,11 @@ La experiencia de NOCTYRA es la referencia: 8 notas × 5 unison a 2× midieron
 **47,38 %** de un núcleo en la mejor pasada y **49,37 %** en la peor. Un
 instrumento de 16 voces con cuatro motores, banco modal y colapso no puede
 asumir que entra en CPU solo porque la suma teórica lo permita. El riesgo
-`CPU-01` es el riesgo número uno del proyecto.
+`CPU-01` es el riesgo número uno del baseline.
+
+La ola v2 agrega un scheduler multi-reloj y cinco capas sobre ese mismo techo.
+No se asume que el scheduler sea gratis: `CPU-06` exige medir desde R2 y tratar
+cada capa como un costo nuevo, no como un “efecto” sin presupuesto.
 
 ---
 
@@ -178,6 +199,24 @@ owner sugerido y WP relacionado.
 | `LEG-05` | Samples o grabaciones se cuelan en assets, presets o QA | B | A | Archivo `.wav/.sfz/.sf2/.mp3/.flac` en repo; audio input; preset con sample | Límite duro §1.2; chequeo CI de extensiones; QA renders fuera del producto; revisión de assets | Eliminar archivo; regenerar; auditar historial | LEGAL/PROD | WP10, WP12 |
 | `LEG-06` | Patente o trade dress sobre síntesis modal, time-stretch o estética | B | M | Reclamo de patente; diseño confundible con producto existente | Algoritmos genéricos/publicaciones; diseño original; revisión de libertad de operación | Rediseñar la etapa; licenciar; retirar el gesto conflictivo | LEGAL | WP0 |
 | `LEG-07` | Conflicto de marca con “Fracture” o “Klyntone” | B | M | Oposición/takedown; búsqueda de marca con conflicto | Búsqueda USPTO/EUIPO antes de v0.1; nombre descriptivo/original; sin logos ajenos | Renombrar producto; mantener IDs internos; comunicar cambio | LEGAL | WP11 |
+
+### 1.5 Riesgos de identidad y migración v2
+
+Estos riesgos nacen con la ola v2. No reemplazan los del baseline: los extienden
+con triggers perceptuales, de contrato y de CPU propios de las capas A–E y del
+scheduler multi-reloj.
+
+| ID | Riesgo | P | I | Trigger observable | Mitigación | Contingencia | Owner | WP/R |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `IDN-01` | El motor v2 suena a **glitch genérico**: bleeps, repeats, stutter de edición o pared de efectos | A | A | ≥ 30 % de oyentes describe “glitch/ruido”; IOI CV < 0,15 o histograma con pico estrecho; no hay etapa reconocible en 20 s; A/B no lo distingue de un plugin de glitch | Scheduler C0–C4 con offsets de fase; log-normal; pitch/pan/duración variables por evento; silencio compuesto; una capa domina; A/B ciego desde R0 | Recortar SHATTER/DENSITY; reducir capas simultáneas a 2; volver a tres firmas (impacto, tearing, void); no promover presets | PROD/DSP | R2, R3, R7, R10 |
+| `IDN-02` | **Stutter predecible**: grilla 1/16 disfrazada, C0 domina, C1–C4 en fase, densidad constante | A | A | IOI CV < 0,25 en Fracture; pico en 125 ms/1/16; el oyente marca el pulso; densidad constante ±10 %; lag-1 autocorrelación > 0,3 | C1–C4 desfasados por stream; σ 0,18–0,83; refractory 6–12 ms; aceleración/desaceleración no lineal; lock 0,2–2 s; EVOLUTION modula densidad | Bajar DENSITY, subir INSTABILITY, agregar gaps; si persiste, cambiar la topología de relojes, no agregar capas | DSP | R2, R7 |
+| `IDN-03` | **Capas desbalanceadas**: A/B/C/D/E compiten, “demo de features”, high-mid constante | A | M | ≥ 3 capas dentro de 3 dB; el oyente no puede nombrar 3 funciones; energía 4–8 kHz constante > 30 s; la suma mono se hunde | Matriz de presencia por etapa; una domina, una contrapunta, una desaparece; ducking por evento; separación espectral; cupos de high-mid | Bajar capas simultáneas a 2; mutear D durante el ataque; recortar RESONANCE; rebalancear presets | DSP/PROD | R2–R7 |
+| `CPU-06` | **Exceso de CPU de la ola v2**: el scheduler y las cinco capas superan el presupuesto y el baseline | A | A | 16 voces/2× > 65 % en la máquina de referencia o > 10 puntos sobre v0.2.1; picos > 90 %; 1 voz > 7 %; denormals en colas | Presupuesto de eventos por bloque; scheduler control-rate con onsets sample-accurate; A/B por voz y C/E globales; capas apagables; `quality`; medir desde R2 | Bajar densidad máxima a 18/s; desactivar D con 16 voces; 12 voces; 1× con ADAA; recortar capas | RT | R2–R8, R10 |
+| `MIG-01` | **144 IDs y migración**: colisión, default incorrecto, preset v1 con semántica cambiada, estado roto | M | A | `parameter_contract` falla; ID duplicado o fuera de orden; preset v1 suena distinto con `id_fracture=0`; state round-trip falla; probe reporta ≠ 144 | Append-only al final; golden de IDs/defaults; `identity_version`; parser tolerante; migrador explícito; test de contrato y de preset v1; no renombrar `macro_*` | Revertir a 133 + feature flag; mantener IDs nuevos ocultos; bump de schema y migración manual | ARQ | R1, R8 |
+| `MIG-02` | **Bypass `id_fracture=0` no exacto**: null test falla, click al conmutar, CPU no se libera | M | A | Null test > −120 dBFS; diferencia audible/click al pasar 0↔0,01; CPU en bypass > baseline + 1 %; estado no restaura | Ruta baseline separada; gate en frontera de bloque; crossfade 10–30 ms; bypass estático por preset; null test con misma semilla/MIDI; telemetría | Hacer bypass solo por preset (no automatizable); deshabilitar conmutación runtime; documentar | DSP/ARQ | R1, R8 |
+| `REF-01` | **La referencia creativa se cuela**: samples, melodías, nombres, audio de la película, presets “inspired by” | M | A | Archivo de audio en repo/presets; nombre igual a film/artista; A/B usa audio comercial; similitud melódica; queja legal | Abstracción de relaciones perceptuales; sin samples; nombres originales; referencias solo públicas/descriptivas; revisión legal; checklist de originalidad | Eliminar contenido, renombrar, rehacer preset, auditar historial | LEGAL/PROD | R0, R9 |
+| `VAL-01` | **Validación perceptual no concluyente**: pocos oyentes, sesgo de orden, métricas verdes pero identidad no | A | A | < 6 oyentes; no ciego; orden fijo; descripciones antes de rúbrica ausentes; < 70 % identidad/tiempo; > 30 % genérico | Protocolo §9: 6–10 oyentes, 2 sin contexto, 3 sistemas, orden aleatorio, descripción libre, métricas objetivas; baseline v0.2.1; mismo seed/MIDI/ganancia | Repetir con más oyentes; tratar como fallo; no promover presets; simplificar identidad | PROD | R0, R10 |
+| `UI-03` | **UI sobrecargada**: 11 controles + 133 parámetros, página IDENTITY ilegible, usuarios no encuentran FRACTURE/VOID | A | M | > 2 min al primer sonido; usuarios no encuentran 3 controles; snapshot con > 2 grupos compitiendo; 11 knobs al mismo nivel; overflow a 1280×800 | Rail IDENTITY 2×6 con FRACTURE héroe y cuatro grupos (GESTO/TIEMPO/MATERIA/GRAVEDAD); progressive disclosure en ADVANCED; test de tareas; snapshot | Rail reducida + drawer; ocultar controles avanzados; no agregar páginas | UI | R9 |
 
 ---
 
@@ -444,6 +483,35 @@ Todos los presets se suman a mono y se miden:
 Si falla, se reduce `master_width`, se corrige el chorus o se limita el spread de
 CR. La contingencia es un modo “mono safe” que colapsa width y ajusta fase.
 
+### 3.6 Identidad v2: invariantes y rechazo
+
+La ola v2 no se acepta por “suena bien”. Se acepta si cumple las cinco
+invariantes perceptuales de `TEMPORAL_FRACTURE_SONIC_IDENTITY.md` §1.2 y el
+protocolo §9:
+
+| # | Invariante | Qué se escucha | Medición | Rechazo |
+| --- | --- | --- | --- | --- |
+| I1 | **Gravedad** | Presión subgrave que baja de pitch | 20–60 Hz; centro baja ≥ 20 % | Sub plano o ausente |
+| I2 | **Cizalladura temporal** | El pulso se estira, se adelanta o se pierde | IOI CV 0,25–0,70 en Fracture | CV < 0,15 (grilla) o > 0,95 (caos) |
+| I3 | **Desgarro metálico** | Altura inestable con parciales inarmónicos | Inharmonicidad > 0,35; crest 6–14 dB | Material estático o bitcrush |
+| I4 | **Implosión** | La energía converge y cae | Centro baja mientras la amplitud sube y luego cae | Riser de ruido blanco |
+| I5 | **Espacio negativo** | El silencio tiene duración y forma | Silencio 5–30 %; ducking ≥ 12 dB | Reverb wash o mute |
+
+Criterios de rechazo adicionales (si uno se cumple, no hay promoción):
+
+- el oyente solo puede describirlo como “ruido” o “glitch”;
+- el stutter se reconoce como grilla de 1/16;
+- el sub no se siente o está ausente;
+- el silencio no existe o la reverb lo llena;
+- el metal suena a bitcrusher;
+- la densidad es constante;
+- el gesto no cambia en 20 s;
+- el mono se hunde más de 3 dB;
+- la fatiga aparece antes de 10 min;
+- el bypass `id_fracture=0` no es exacto.
+
+Estos criterios son los mismos que usa `VAL-01`; no se negocian en el gate.
+
 ---
 
 ## 4. Riesgos de proyecto: gobierno y controles
@@ -544,9 +612,22 @@ se decide “por opinión”: se decide con el spike indicado.
 | `D-09` | Visualizador DF: fase o audio | Fase, para no mentir sobre el buffer del host | S6 | 60 fps a 1280×800; no bloquea audio; la fase explica el sonido | Scope de fase; si no, medidor espectral simple |
 | `D-10` | Reverb: adaptar FDN de NOCTYRA o diseñar nuevo | Adaptar algoritmo, no dependencia | S9/S10 | Estabilidad, CPU ≤ 3 %, identidad, mono; sin allocs | FDN propio más simple; plate/hall/gated mínimos |
 
+**Decisiones de la ola v2 (D-11–D-18):**
+
+| ID | Decisión | Hipótesis actual | Spike | Criterio para decidir | Fallback si no hay evidencia |
+| --- | --- | --- | --- | --- | --- |
+| `D-11` | ¿11 IDs nuevos (144) o 3 reutilizados (141)? | 144, append-only | S12 | v1 presets intactos; contrato 144; bypass exacto; sin colisión | 141 solo si se acepta remapear presets v1; no recomendado |
+| `D-12` | Bypass: estático por preset o conmutable en runtime | Estático exacto + crossfade si se conmuta | S12 | Null test ≤ −120 dBFS; sin click; CPU 0 en bypass | Solo estático por preset; no automatizar |
+| `D-13` | Scheduler: por voz o global | A/B por voz; C/E globales | S13/S16 | Identidad por nota; CPU dentro de `CPU-06`; sin duplicar eventos | Global para A/B si el CPU no entra; perder identidad por nota |
+| `D-14` | Freeze: granular o espectral | Híbrido: freeze de magnitud + grano | S15 | Freeze ≠ reverb; fase cambia; recuperación; CPU | Freeze espectral simple con release; sin grano |
+| `D-15` | Silencio: corta la reverb o la deja | `id_void` decide; por defecto corte parcial | S15 | Silencio 5–30 %; reverb duckeada; sin wash | Corte total; si suena a mute, agregar bloom |
+| `D-16` | UI: 11 knobs o 4 macros + 7 avanzados | Rail IDENTITY de 11 (FRACTURE héroe); legacy en ADVANCED | S17 | < 2 min al primer sonido; cobertura 144; sin overflow | Rail reducida + drawer; ocultar avanzados |
+| `D-17` | Pitch de A: libre o cuantizado | Libre por defecto; quantize fuera de identidad | S13 | Sin escala reconocible; IOI CV; no arpegio | Cuantización opcional solo en `tc_pitch_quantize` |
+| `D-18` | ¿Cuándo se promueve un preset v2? | Solo tras `V-G6` completo | S18 | G-SI-1–6; fatiga; mono; métricas; aprobación PROD/QA | Queda experimental; no se empaqueta |
+
 Regla: si un spike no produce evidencia dentro de su criterio de corte, se aplica
 el fallback y se registra como riesgo aceptado. No se deja la decisión abierta
-hasta WP11.
+hasta WP11 ni hasta R9.
 
 ---
 
@@ -556,15 +637,16 @@ hasta WP11.
 
 | Nivel | Cantidad | IDs |
 | --- | ---: | --- |
-| Crítico (9) | 7 | CPU-01, CPU-02, MUS-01, PROD-01, PROD-02, PROJ-01, PROJ-04 |
-| Alto (6) | 21 | CPU-03, RT-01, RT-02, DSP-01, DSP-02, ALIAS-01, LAT-01, FRZ-01, OVS-01, PRES-01, UI-01, STATE-01, FMT-01, PLT-01, PKG-01, PROD-03, PROD-04, PROJ-02, PROJ-03, PROJ-05, LEG-03 |
+| Crítico (9) | 11 | CPU-01, CPU-02, MUS-01, PROD-01, PROD-02, PROJ-01, PROJ-04, **IDN-01, IDN-02, CPU-06, VAL-01** |
+| Alto (6) | 26 | CPU-03, RT-01, RT-02, DSP-01, DSP-02, ALIAS-01, LAT-01, FRZ-01, OVS-01, PRES-01, UI-01, STATE-01, FMT-01, PLT-01, PKG-01, PROD-03, PROD-04, PROJ-02, PROJ-03, PROJ-05, LEG-03, **IDN-03, MIG-01, MIG-02, REF-01, UI-03** |
 | Medio (4) | 29 | CPU-04, CPU-05, RT-03, DSP-03, DSP-04, ALIAS-02, LAT-02, RNG-01, DET-01, PAR-01, PAR-02, UI-02, HOST-01, HOST-02, MPE-01, MPE-02, PLT-02, VOICE-01, SYNC-01, SAMPLE-01, DEP-01, PERF-01, PROD-05, PROD-06, PROD-07, PROD-08, PROJ-07, LEG-02, MEM-01 |
 | Bajo (2–3) | 7 | FMT-02, PROJ-06, LEG-01, LEG-04, LEG-05, LEG-06, LEG-07 |
+| **Total** | **73** | 64 baseline + 9 de la ola v2 |
 
-Nota: la tabla de distribución es orientativa; la matriz completa de §6.2 es la
-fuente de verdad y puede tener ajustes de tie-break.
+Nota: la tabla de distribución es orientativa; la matriz completa de §6.2
+(baseline) y §6.3 (v2) es la fuente de verdad y puede tener ajustes de tie-break.
 
-### 6.2 Matriz completa ordenada
+### 6.2 Matriz completa — baseline v0.2.1 (64 riesgos)
 
 Orden: score descendente. Dentro del mismo score se prioriza el riesgo que
 bloquea un gate temprano o la identidad del producto; la matriz no es un
@@ -638,43 +720,60 @@ aceptado.
 | 63 | `LEG-06` | Legal | B | M | 2 | Bajo | WP0 | LEGAL | G3 |
 | 64 | `LEG-07` | Legal | B | M | 2 | Bajo | WP11 | LEGAL | G3 |
 
-### 6.3 Top 10
+### 6.3 Matriz de la ola v2 (9 riesgos nuevos)
+
+| # | ID | Categoría | P | I | Score | Nivel | R | Owner | Gate |
+| ---: | --- | --- | --- | --- | ---: | --- | --- | --- | --- |
+| 1 | `IDN-01` | Identidad | A | A | 9 | Crítico | R2, R3, R7, R10 | PROD/DSP | V-G2/V-G3/V-G6 |
+| 2 | `IDN-02` | Identidad | A | A | 9 | Crítico | R2, R7 | DSP | V-G2/V-G4 |
+| 3 | `CPU-06` | Técnico | A | A | 9 | Crítico | R2–R8, R10 | RT | V-G2–V-G6 |
+| 4 | `VAL-01` | Validación | A | A | 9 | Crítico | R0, R10 | PROD | V-G0/V-G6 |
+| 5 | `IDN-03` | Identidad | A | M | 6 | Alto | R2–R7 | DSP/PROD | V-G3/V-G4 |
+| 6 | `MIG-01` | Migración | M | A | 6 | Alto | R1, R8 | ARQ | V-G1 |
+| 7 | `MIG-02` | Migración | M | A | 6 | Alto | R1, R8 | DSP/ARQ | V-G1 |
+| 8 | `REF-01` | Legal | M | A | 6 | Alto | R0, R9 | LEGAL/PROD | V-G0/V-G5 |
+| 9 | `UI-03` | UI | A | M | 6 | Alto | R9 | UI | V-G5 |
+
+### 6.4 Top 10 vigente (v2)
 
 | Rank | ID | Por qué está en el top | Primera acción | Gate |
 | ---: | --- | --- | --- | --- |
-| 1 | `CPU-01` | La suma teórica de 16 voces/16 modos ya supera 75 % antes del host; puede hacer el producto inusable | S1: benchmark de 4/8/16 modos y 12/16 voces en la máquina de referencia | G1 |
-| 2 | `CPU-02` | CR es el 50–60 % del costo de voces; su diseño decide la polifonía | Medir CR aislado con 4/8/16 modos y feedback máximo; decidir per-voice vs bus | G1 |
-| 3 | `MUS-01` | Si el colapso no suena a colapso, el producto pierde su razón de ser | S2: 3 variantes de freeze/difusión y A/B ciego contra reverb/loop | G1 |
-| 4 | `PROD-01` | Identidad genérica convierte el proyecto en “otro synth cinematográfico” | Definir 3 firmas y test ciego con 5 oyentes; presets extremos | G2 |
-| 5 | `PROD-02` | 10 presets que no demuestran el motor no venden el instrumento | Matriz de cobertura por motor; rehacer el banco si < 7/10 demuestran | G2 |
-| 6 | `PROJ-01` | Un solo agente puede bloquear todo por enfermedad o contexto | Handoff drill y docs reproducibles antes de WP2 | G0–G3 |
-| 7 | `PROJ-04` | Scope creep es la forma más probable de no entregar v0.1 | Change request con impacto; congelar no objetivos §1.4 | G0–G3 |
-| 8 | `RT-01` | Una allocation o lock en audio invalida el instrumento en un host real | Test de allocator/locks desde WP2; revisión de ruta de audio | G1 |
-| 9 | `FRZ-01` | Freeze mal diseñado deja el instrumento trabado y confunde al usuario | Prototipo de release/panic y UI de estado; test on/off | G1 |
-| 10 | `OVS-01` | Decidir oversampling tarde rehace latencia, buffers y tests | S3 con bus vs por-motor; congelar antes de WP7 | G1 |
+| 1 | `IDN-01` | Si suena a glitch genérico, la identidad no existe aunque el DSP sea correcto | A/B ciego temprano en R0; IOI y descripción libre; recortar capas si falla | V-G2/V-G6 |
+| 2 | `IDN-02` | El stutter predecible es la forma más rápida de sonar a plugin de glitch | S13: IOI CV, histograma y autocorrelación con C1–C4 desfasados | V-G2 |
+| 3 | `IDN-03` | Cinco capas al mismo nivel convierten el gesto en “demo de features” | Matriz de presencia por etapa; una domina, una cede; medir high-mid | V-G3 |
+| 4 | `CPU-06` | El scheduler y las capas pueden romper el presupuesto que el baseline ya roza | Medir CPU desde R2; presupuesto de eventos; capas apagables | V-G2–V-G5 |
+| 5 | `MIG-01` | 144 IDs y migración mal hechos rompen presets y proyectos guardados | Contrato golden, append-only, schema v2 y test de v1 intacto | V-G1 |
+| 6 | `MIG-02` | Un bypass no exacto invalida la comparación A/B y la promesa de compatibilidad | Null test contra v0.2.1 y conmutación sin click | V-G1 |
+| 7 | `VAL-01` | Sin protocolo ciego, “pasa” puede significar solo que el equipo se acostumbró | S11/S18: 6–10 oyentes, 3 sistemas, orden aleatorio, baseline | V-G0/V-G6 |
+| 8 | `UI-03` | 11 controles nuevos sobre 133 parámetros pueden volver ilegible la identidad | Rail IDENTITY 2×6, FRACTURE héroe, cuatro grupos; test de tareas | V-G5 |
+| 9 | `MUS-01` | El colapso sigue siendo la firma; si no comunica tiempo, la ola v2 no tiene centro | R7: etapas, freeze con recuperación y A/B contra reverb/loop | V-G4 |
+| 10 | `CPU-01` | El baseline ya está al límite; la ola v2 no puede ignorar el techo polifónico | Mantener la válvula 12 voces/8 modos y medir antes de prometer 16/16 | V-G4/V-G5 |
 
-### 6.4 Watchlist 11–20
+### 6.5 Watchlist 11–20
 
 | ID | Riesgo | Por qué se vigila |
 | --- | --- | --- |
-| `ALIAS-01` | Fold/fracture aliasa | Tiene mitigación clara (ADAA/2×) pero define el carácter |
-| `UI-01` | 8 páginas/133 params | Puede arruinar la usabilidad aunque el DSP sea bueno |
-| `PROJ-02` | Interfaces inestables | ReWork temprano es barato; tardío es caro |
-| `PROJ-03` | Docs desactualizadas | Afecta handoff y contract tests |
-| `PROJ-05` | Camino crítico subestimado | Se materializa si S1/S2 no dan evidencia |
-| `FMT-01` | Scanner lo clasifica como efecto | Fix mínimo, pero bloquea descubrimiento |
-| `PKG-01` | Packaging/CI no lo incluye | Producto terminado que no se instala |
-| `PLT-01` | Solo Linux en CI | Win/macOS pueden fallar al final |
-| `STATE-01` | Migración de estado | Rompe proyectos guardados; costo alto |
-| `DSP-02` | TC feedback 0,95 | Puede autooscila o acumular DC |
+| `REF-01` | La referencia creativa se cuela | Aunque el diseño sea original, un nombre o un audio de A/B puede contaminar el release |
+| `PROD-03` | “Glitch genérico” del baseline | La ola v2 lo hereda; `IDN-01` lo reemplaza como trigger principal |
+| `PROD-04` | Fatiga auditiva | La densidad de eventos de A puede agravar la fatiga de 4–8 kHz |
+| `FRZ-01` | Freeze deja el instrumento trabado | La capa D y R7 agregan más estados de freeze |
+| `DSP-01` | Banco modal inestable | R3 hace el material dinámico; el feedback sigue siendo crítico |
+| `DSP-02` | Colapso con feedback 0,95 | R7 rehace la choreography; la estabilidad no se negocia |
+| `ALIAS-01` | Fold/fracture aliasa | R2/R3 agregan discontinuidad de fase y PM |
+| `STATE-01` | Migración de estado | R1 agrega 11 IDs y `identity_version` |
+| `OVS-01` | Oversampling decidido tarde | R2–R6 heredan la topología del baseline |
+| `PROJ-04` | Scope creep | La identidad es un imán de “agreguemos una capa más” |
 
-### 6.5 Mapa de calor P × I
+### 6.6 Mapa de calor P × I (v2)
 
 | P \ I | Bajo (1) | Medio (2) | Alto (3) |
 | --- | --- | --- | --- |
-| **Alta (3)** | — | FRZ-01, ALIAS-01, UI-01, PROD-03, PROD-04, FMT-01, PKG-01, PLT-01, PROJ-02, PROJ-03, PROJ-05 | CPU-01, CPU-02, MUS-01, PROD-01, PROD-02, PROJ-01, PROJ-04 |
-| **Media (2)** | FMT-02 | CPU-04, CPU-05, RT-03, DSP-03, DSP-04, ALIAS-02, LAT-02, RNG-01, DET-01, PAR-01, PAR-02, UI-02, HOST-01, HOST-02, MPE-01, MPE-02, PLT-02, VOICE-01, SYNC-01, SAMPLE-01, DEP-01, PERF-01, PROD-05, PROD-06, PROD-07, PROD-08, PROJ-07, LEG-02 | CPU-03, RT-01, RT-02, DSP-01, DSP-02, LAT-01, OVS-01, PRES-01, STATE-01, LEG-03, MEM-01 |
-| **Baja (1)** | — | PROJ-06, LEG-04, LEG-06, LEG-07 | LEG-01, LEG-05 |
+| **Alta (3)** | — | `IDN-03`, `UI-03`, `FRZ-01`, `ALIAS-01`, `PROD-03`, `PROD-04` | `IDN-01`, `IDN-02`, `CPU-06`, `VAL-01`, `CPU-01`, `MUS-01`, `PROJ-01` |
+| **Media (2)** | — | — | `MIG-01`, `MIG-02`, `REF-01`, `DSP-01`, `DSP-02`, `STATE-01`, `OVS-01` |
+| **Baja (1)** | — | — | — |
+
+La matriz del baseline (64 riesgos) sigue en §6.2; esta vista solo agrega los
+nueve riesgos de la ola v2 y los baseline que la condicionan directamente.
 
 ---
 
@@ -696,7 +795,7 @@ aceptado.
 
 ### 7.2 Spikes
 
-| Spike | Objetivo | Método | Continuar si | Matar/replanificar si | Artefacto | WP | Complejidad |
+| Spike | Objetivo | Método | Continuar si | Matar/replanificar si | Artefacto | WP/R | Complejidad |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `S0` | Banco de pruebas y presupuesto | Harness offline: render, CPU, allocator counter, alias, WAV/PNG; máquina de referencia documentada | El harness reproduce un render de NOCTYRA y mide CPU/alloc/alias de forma estable | No se puede medir de forma reproducible; varianza > 20 % | `tests/`, README de benchmark, baseline | WP12/WP0 | Baja |
 | `S1` | CPU del banco modal y polifonía | Prototipo de CR 4/8/16 modos, 12/16 voces, 2×/4×, 48 kHz; medir 3 pasadas | 16 voces/8 modos/2× ≤ 55 %; 16 modos ≤ 75 %; 12 voces con margen ≥ 10 puntos | 8 modos > 70 % o 16 modos > 90 % tras 2 pasadas de optimización | Tabla CPU + decisión de voces/modos | WP4/WP12 | Alta |
@@ -709,13 +808,23 @@ aceptado.
 | `S8` | Packaging/CI | PKGBUILD, install-user, AppImage, prefijo limpio, scanner, bundle symbols | Instala en `~/.vst3` y `/usr/lib/vst3`; scanner lo ve como instrumento; probe OK | No instala o scanner lo clasifica como efecto sin fix | Log de instalación + probe | WP0/WP11 | Media |
 | `S9` | Presets, loudness y mono | 10 presets, 4 s, peak/RMS/LUFS, suma mono, cambio de preset | Peak ≤ −0,5 dBFS; spread ≤ 3 LU; mono sin notch > 6 dB; sin NaN | < 7/10 demuestran el motor; spread > 3 LU tras normalizar | Banco + tabla + WAVs | WP10 | Media |
 | `S10` | Soak y estabilidad | 10 min, 16 voces, feedback máximo, freeze, 4 SR × 5 bloques, 100 preset loads | Sin NaN/Inf/denormals; memoria estable; sin clicks; CPU dentro de límite | Cualquier NaN/Inf recurrente; crecimiento de memoria; crash | Log de soak + gráficos | WP12 | Baja |
+| `S11` | Baseline perceptual y protocolo A/B | Harness de R0: S1–S8, 11 presets baseline, máscaras A/B, rúbrica, métricas | Dos pasadas reproducen el mismo render; 6–10 oyentes posibles; manifiesto completo | No hay forma ciega ni baseline reproducible | `renders/v2/baseline/`, `manifest.json`, `rubric.md` | R0 | Media |
+| `S12` | Contrato 144 y bypass exacto | Extender params/presets; null test contra v0.2.1; state round-trip; migrador explícito | 144 IDs; v1 intacto; null test ≤ −120 dBFS; sin click; probe 144 | Cualquier cambio audible en v1; bypass no exacto; colisión de IDs | Contrato golden + WAV nulo + probe | R1 | Alta |
+| `S13` | `texture_core` + Shatter | Burst generator, IOI log-normal, refractory, variación por evento, high-mid, CPU | IOI CV 0,25–0,70; densidad 6–18; sin machine-gun; CPU en presupuesto | Grilla 1/16; eventos idénticos; CPU > `CPU-06` | IOI/CSV + renders A + CPU | R2 | Alta |
+| `S14` | Tearing y Suction | PM/modal inarmónico; sub drop 55→28; width 1→0,05; ducking B/D | Inharmonicidad > 0,35; sub drop ≥ 20 %; no riser; mono | Bitcrush; riser; sub ausente; inestabilidad modal | Renders B/C + espectros | R3–R4 | Alta |
+| `S15` | Disintegration e Impact/Void | Freeze/grano vs reverb; silencio con corte/hold/release/bloom; ducking | Freeze ≠ reverb; silencio 5–30 %; ducking ≥ 12 dB; reverb duckeada | Reverb wash; mute sin forma; freeze trabado | Renders D/E + envolventes | R5–R6 | Alta |
+| `S16` | Choreography y 11 controles | Etapas con histéresis/dwell/crossfade; mapeo de 11 controles; freeze recovery; A/B | 5 etapas; no Void→Instability; 11 controles audibles; sin zipper; bypass | Etapas no se sostienen; controles decorativos; zipper | Renders de barrido + test de controles | R7 | Alta |
+| `S17` | UI IDENTITY y presets experimentales | Rail 2×6 con 11 knobs y 4 grupos; legacy en ADVANCED; cobertura 144; test de tareas; schema v2 | < 2 min al primer sonido; sin overflow; 144 cubiertos; v1 intacto | 11 knobs ilegibles; overflow; presets v2 promovidos antes de tiempo | PNG + checklist + `validate.py` | R9 | Alta |
+| `S18` | Protocolo perceptual completo | S1–S8, A/B ciego contra v0.2.1, 6–10 oyentes, 3 sistemas, fatiga 30 min, métricas | G-SI-1–6; identidad/tiempo ≥ 70 %; genérico ≤ 30 %; preferencia ≥ 60 %; fatiga ≥ 70 % | Cualquier rechazo de §9.6; < 6 oyentes; orden no ciego | `ab_report.md`, `metrics.csv`, `verdict.md` | R10 | Alta |
 
-Paralelización: `S0` es la base; `S3`, `S4`, `S5`, `S6`, `S7` y `S9` pueden correr
-en paralelo cuando su WP ya compila. `S1` y `S2` son gates y no se paralelizan
-con la UI. `S10` cierra al final, cuando los motores y el packaging están
-integrados.
+Paralelización: `S0` es la base del baseline; `S11`–`S18` son la base de la ola
+v2. `S12`–`S16` pueden prepararse en paralelo cuando su R compila, pero `S18` no
+se adelanta: necesita R8/R9 y el protocolo de R0. `S11` y `S18` son gates
+perceptuales y no se sustituyen con tests numéricos.
 
 ### 7.3 Gates
+
+**Gates del baseline v0.2.1 (cerrados):**
 
 | Gate | Entrada | Criterio de salida | Si falla |
 | --- | --- | --- | --- |
@@ -723,6 +832,24 @@ integrados.
 | `G1` | S1–S5 | CPU con margen; colapso convincente; alias en objetivo; RT safety; voice/MPE sin clicks | Replanificar voces/modos/colapso; no pasar a UI |
 | `G2` | S6–S9 | UI usable; host matrix OK; presets/loudness/mono OK; scanner fix | Recortar páginas, presets o formatos; no packaging final |
 | `G3` | S10, WP11 | Soak estable; instalación limpia; probe OK; legal clearance | No release; hotfix o postergar |
+
+**Gates de la ola v2 (`V-G0`–`V-G6`):**
+
+| Gate | Entrada | Criterio de salida | Si falla |
+| --- | --- | --- | --- |
+| `V-G0` | R0, S11 | Baseline S1–S8 + 11 presets reproducible; protocolo ciego y rúbrica aprobados; sin audio de terceros | No empezar R1; arreglar harness/protocolo |
+| `V-G1` | R1, S12 | 144 IDs; defaults; null test ≤ −120 dBFS; v1 intacto; state round-trip; probe 144 | No empezar capas; corregir contrato/bypass |
+| `V-G2` | R2, S13 | IOI CV 0,25–0,70; densidad 6–18; variación por evento; high-mid; CPU; bypass 0 | No empezar R3–R6; corregir A |
+| `V-G3` | R3–R6, S14/S15 | Inharmonicidad > 0,35; sub drop ≥ 20 %; freeze ≠ reverb; silencio 5–30 %; ducking; mono | Replanificar la capa que falla; no pasar a R7 |
+| `V-G4` | R7, S16 | 5 etapas/histéresis; 11 controles audibles; no Void→Instability; freeze recovery; bypass | No integrar; simplificar etapas/controles |
+| `V-G5` | R8–R9, S17 | Bypass exacto; 16 voces; state; probe; UI 144; presets experimentales; sin promoción | No promover; recortar UI o integración |
+| `V-G6` | R10, S18 | G-SI-1–6; fatiga 30 min; mono; soak; sample rates | No promover presets ni release de identidad; repetir protocolo |
+
+Regla de promoción: un preset v2 solo deja `experimental` si `V-G6` pasa
+completo. La promoción exige identidad ≥ 70 %, tiempo ≥ 70 %, no-genérico
+≤ 30 %, preferencia ≥ 60 %, fatiga ≥ 70 %, métricas objetivas dentro de §9.3 de
+la identidad, mono ≤ 3 dB de pérdida y aprobación de PROD/QA. Si falla un solo
+criterio, el preset queda experimental o se descarta.
 
 ### 7.4 Reglas de parada
 
@@ -737,6 +864,21 @@ integrados.
 - Si `PROD-02` no llega a 7/10 presets: **rehacer** el banco antes de WP11.
 - Si dos gates consecutivos fallan por la misma causa: **cambiar la
   arquitectura**, no el messaging.
+
+Reglas de parada de la ola v2:
+
+- Si `IDN-01` se materializa en `V-G2`/`V-G3`: **parar** y reducir capas o
+  reescribir el scheduler antes de R7; no se compensa con más densidad.
+- Si `IDN-02` no baja de CV 0,25 con C1–C4 desfasados: **cambiar la topología de
+  relojes**, no agregar jitter aleatorio.
+- Si `CPU-06` supera el techo: **bajar densidad/capas o voces** antes de tocar
+  la UI; no se acepta “CPU alta pero suena bien”.
+- Si `MIG-02` no da null test: **no hay A/B válido**; se bloquea la promoción
+  hasta corregir el bypass.
+- Si `VAL-01` no alcanza 6 oyentes o el orden no es ciego: **tratar como fallo**,
+  no como aprobación condicional.
+- Si `UI-03` no permite encontrar FRACTURE/VOID en < 2 min: **rail reducida + drawer**;
+  no se agregan páginas.
 
 ### 7.5 Evidencia y cadencia
 
@@ -873,6 +1015,8 @@ La v1 no tiene user bank. Si se agrega:
   presets.
 - **WP11–WP12:** revisión al cierre de cada WP; foco en packaging, host, soak y
   legal.
+- **R0–R10:** revisión al cierre de cada R y en `V-G0`–`V-G6`; foco en identidad,
+  IOI, capas, CPU, bypass y validación perceptual.
 - **Post-release:** revisión por release; los triggers de campo (crash, CPU,
   quejas de fatiga) se agregan como riesgos nuevos.
 
@@ -898,7 +1042,7 @@ Trigger observable:
 Mitigación:
 Contingencia:
 Owner:
-WP:
+WP/R:
 Gate:
 Evidencia:
 Estado:
@@ -910,12 +1054,16 @@ Estado:
 - Hay riesgos críticos “aceptados” sin spike.
 - Los benchmarks no se pueden repetir.
 - La tabla de §7 y el código divergen.
-- Se agregan features sin WP ni impacto.
-- El agente responsable dice “después lo vemos” sobre CPU, alias o colapso.
+- Se agregan features sin WP/R ni impacto.
+- Un riesgo de identidad se cierra sin A/B ciego.
+- El agente responsable dice “después lo vemos” sobre CPU, alias, colapso o
+  fatiga.
 
 ---
 
-## Apéndice A — Mapa WP → riesgos
+## Apéndice A — Mapa WP/R → riesgos
+
+### A.1 Baseline v0.2.1
 
 | WP | Riesgos principales |
 | --- | --- |
@@ -932,8 +1080,28 @@ Estado:
 | WP10 | `PROD-01`, `PROD-02`, `PROD-03`, `PRES-01`, `STATE-01`, `LEG-04`, `LEG-05` |
 | WP11 | `FMT-01`, `FMT-02`, `PKG-01`, `PLT-01`, `PLT-02`, `LEG-01`, `LEG-07` |
 | WP12 | `CPU-01`, `CPU-03`, `RT-01`, `RT-02`, `MEM-01`, `PERF-01`, `SAMPLE-01`, `PROJ-07` |
+| WP13 | `PKG-01`, `FMT-01`, `PLT-01`, `LEG-01`, `LEG-07` |
+| WP14 | `CPU-01`, `CPU-03`, `RT-01`, `RT-02`, `MEM-01`, `PERF-01`, `SAMPLE-01`, `ALIAS-01`, `PROJ-07` |
+
+### A.2 Ola v2 R0–R10
+
+| R | Riesgos principales |
+| --- | --- |
+| R0 | `VAL-01`, `REF-01`, `PROJ-07` |
+| R1 | `MIG-01`, `MIG-02`, `PAR-01`, `PAR-02`, `STATE-01` |
+| R2 | `IDN-01`, `IDN-02`, `IDN-03`, `CPU-06`, `ALIAS-01` |
+| R3 | `IDN-01`, `IDN-03`, `DSP-01`, `DSP-04`, `ALIAS-01` |
+| R4 | `IDN-01`, `IDN-03`, `CPU-06`, `PROD-05` |
+| R5 | `IDN-01`, `IDN-03`, `DSP-03`, `CPU-06`, `FRZ-01` |
+| R6 | `IDN-03`, `MUS-01`, `FRZ-01`, `LAT-02`, `CPU-06` |
+| R7 | `IDN-01`, `IDN-02`, `IDN-03`, `MUS-01`, `FRZ-01`, `CPU-06` |
+| R8 | `MIG-02`, `CPU-06`, `RT-01`, `RT-02`, `LAT-01` |
+| R9 | `UI-03`, `UI-01`, `PAR-01`, `PRES-01`, `REF-01` |
+| R10 | `VAL-01`, `IDN-01`, `IDN-02`, `IDN-03`, `PROD-04`, `PROD-05` |
 
 ## Apéndice B — Umbrales de dashboard
+
+### B.1 Baseline v0.2.1
 
 | Métrica | Objetivo | Fallo | Fuente |
 | --- | --- | --- | --- |
@@ -957,6 +1125,30 @@ Estado:
 | Spread de loudness | ≤ 3 LU | > 3 LU | S9 |
 | Mono notch | ≤ 6 dB | > 6 dB | S9 |
 
+### B.2 Ola v2
+
+| Métrica | Objetivo | Fallo | Fuente |
+| --- | --- | --- | --- |
+| IOI CV en Fracture | 0,25–0,70 | < 0,15 o > 0,95 | S13/S18 |
+| Densidad en Fracture | 6–18 eventos/s | > 32/s sostenido | S13/S18 |
+| Gap ratio | 8–35 % | < 3 % | S18 |
+| Silence ratio en Void | 5–30 % | < 2 % | S15/S18 |
+| Sub 20–60 Hz | −6 a −18 dB rel. | > −3 dB o < −24 dB | S14/S18 |
+| Inharmonicidad B | > 0,35 | < 0,15 | S14 |
+| Crest B | 6–14 dB | < 4 dB | S14 |
+| Centro espectral Fracture | 2–8 kHz | > 10 kHz sostenido | S18 |
+| Correlación mono | > −0,2; sub > 0,8 | < −0,5 | S18 |
+| Pérdida mono | ≤ 3 dB | > 6 dB | S18 |
+| LUFS | −20 a −14 | > −10 | S18 |
+| True peak | ≤ −1 dBFS | > 0 dBFS | S18 |
+| Fatiga 4–8 kHz | −6 a −12 dB rel. | > −3 dB constante | S18 |
+| Bypass null test | ≤ −120 dBFS | > −120 dBFS | S12 |
+| CPU v2 vs baseline | ≤ +10 puntos | > +10 puntos o > 65 % a 16/2×/8 | S13/S18 |
+| Identidad / tiempo | ≥ 70 % | < 70 % | S18 |
+| No-genérico | ≤ 30 % “glitch” | > 30 % | S18 |
+| Preferencia A/B | ≥ 60 % | < 60 % | S18 |
+| Fatiga 30 min | ≥ 70 % sin dureza | < 70 % | S18 |
+
 ## Apéndice C — Fuentes y trazabilidad
 
 | Afirmación | Fuente |
@@ -970,12 +1162,15 @@ Estado:
 | 133 parámetros y schema de presets | Arquitectura §7, §11 |
 | Scanner sin hint `fracture` | Arquitectura §2.4 |
 | Canvas 1280×800 y mínimo 1000×640 | Arquitectura §3.5, §10.1 |
+| Capas A–E, etapas, C0–C4, 11 controles, 144 IDs, bypass, protocolo A/B | `TEMPORAL_FRACTURE_SONIC_IDENTITY.md` §1–§11 |
+| Recetas por capa, gain staging, ducking, curvas y presets v2 | `TEMPORAL_FRACTURE_SOUND_DESIGN_REFERENCE.md` §1–§11 |
+| Evidencia de release v0.2.1 y desviaciones | `TEMPORAL_FRACTURE_STATUS.md` |
 | CPU de NOCTYRA: 47,38 % mejor pasada, 49,37 % peor | `docs/klyntone-noctyra-plan.md` §11.4 |
 | Licencias de NOCTYRA y VST3 SDK | `plugins/klyntone-noctyra/THIRD_PARTY_LICENSES.md` |
 | Empaquetado actual Orchestra/NOCTYRA | Arquitectura §2.6, §12 |
 
 ---
 
-**Fin del documento.** Este registro se actualiza en cada WP; los cambios de
+**Fin del documento.** Este registro se actualiza en cada WP/R; los cambios de
 riesgo, evidencia y decisión deben quedar en el mismo commit que el cambio de
 código o diseño que los motiva.

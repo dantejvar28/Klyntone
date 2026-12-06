@@ -1,4 +1,4 @@
-//! The editor must expose exactly the frozen 133-ID contract, with no gaps,
+//! The editor must expose exactly the frozen 144-ID contract, with no gaps,
 //! no duplicates and no invented IDs.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,7 +10,7 @@ use nice_plug::prelude::Params;
 #[test]
 fn ui_parameter_coverage_is_exactly_the_frozen_contract() {
     let ids = ui_param_ids();
-    assert_eq!(ids.len(), PARAM_COUNT, "UI must bind all 133 IDs");
+    assert_eq!(ids.len(), PARAM_COUNT, "UI must bind all 144 IDs");
 
     let unique: BTreeSet<&str> = ids.iter().copied().collect();
     assert_eq!(unique.len(), PARAM_COUNT, "duplicate UI ID");
@@ -27,7 +27,7 @@ fn ui_parameter_coverage_is_exactly_the_frozen_contract() {
 }
 
 #[test]
-fn page_groups_have_no_duplicates_and_sum_to_133() {
+fn page_groups_have_no_duplicates_and_sum_to_144() {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut total = 0usize;
@@ -40,7 +40,7 @@ fn page_groups_have_no_duplicates_and_sum_to_133() {
         counts.insert(group, ids.len());
     }
     assert_eq!(total, PARAM_COUNT, "page groups sum to {total}");
-    assert_eq!(counts.len(), 12, "expected twelve UI groups");
+    assert_eq!(counts.len(), 13, "expected thirteen UI groups");
 }
 
 #[test]

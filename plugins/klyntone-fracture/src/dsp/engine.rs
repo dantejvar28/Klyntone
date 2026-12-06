@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::dsp::chain::Chain;
+use crate::dsp::identity::IdentityEngine;
 use crate::dsp::shared::{SharedState, UiCommand};
 use crate::dsp::temporal::collapse::TemporalCollapse;
 use crate::dsp::temporal::modulation::TemporalModulation;
@@ -26,6 +27,7 @@ pub struct Engine {
     voices: VoiceManager,
     modulation: TemporalModulation,
     collapse: TemporalCollapse,
+    identity: IdentityEngine,
     chain: Chain,
     decimator_l: Decimator,
     decimator_r: Decimator,
@@ -56,6 +58,7 @@ impl Engine {
             voices: VoiceManager::new(),
             modulation: TemporalModulation::new(params.adv.rng_seed as u32),
             collapse: TemporalCollapse::new(),
+            identity: IdentityEngine::new(params.adv.rng_seed as u32),
             chain: Chain,
             decimator_l: Decimator::new(),
             decimator_r: Decimator::new(),
@@ -98,6 +101,7 @@ impl Engine {
         self.voices.prepare(self.sample_rate, oversample);
         self.modulation.prepare(self.sample_rate);
         self.collapse.prepare(self.sample_rate, max_block);
+        self.identity.prepare(self.sample_rate);
         self.chain.prepare(self.sample_rate, max_block);
         self.collapse.set_params(&self.params.tc);
         self.chain.set_engine_params(&self.params);
@@ -110,6 +114,7 @@ impl Engine {
         self.voices.reset();
         self.modulation.reset();
         self.collapse.reset();
+        self.identity.reset();
         self.chain.reset();
         self.decimator_l.reset();
         self.decimator_r.reset();
@@ -138,6 +143,7 @@ impl Engine {
         }
         self.voices.set_params(&params);
         self.collapse.set_params(&params.tc);
+        self.identity.set_params(&params);
         self.chain.set_engine_params(&params);
         self.modulation.set_params(&params.tm);
     }
@@ -287,7 +293,10 @@ impl Engine {
 
     /// True while any voice or effect tail is still active.
     pub fn tail_active(&self) -> bool {
-        self.voices.active_count() > 0 || self.collapse.tail_active() || self.chain.tail_active()
+        self.voices.active_count() > 0
+            || self.collapse.tail_active()
+            || self.identity.tail_active()
+            || self.chain.tail_active()
     }
 
     /// Current host sample rate.
@@ -376,6 +385,13 @@ impl Engine {
             self.out_r[..frames].fill(0.0);
         }
 
+        self.identity.process(
+            &mut self.out_l[..frames],
+            &mut self.out_r[..frames],
+            frames,
+            params,
+            &self.transport,
+        );
         self.collapse.process(
             &mut self.out_l[..frames],
             &mut self.out_r[..frames],
@@ -385,6 +401,8 @@ impl Engine {
         );
         self.chain
             .process(&mut self.out_l[..frames], &mut self.out_r[..frames], frames);
+        self.identity
+            .apply_post_gain(&mut self.out_l[..frames], &mut self.out_r[..frames], frames);
 
         let mut nan = false;
         for index in 0..frames {

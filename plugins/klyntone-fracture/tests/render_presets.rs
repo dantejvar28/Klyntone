@@ -85,14 +85,14 @@ enum Profile {
 
 fn profile_for(name: &str) -> Profile {
     match name {
-        "First Fracture" | "Temporal Rip" => Profile::Strike,
-        "Obsidian Choir" => Profile::Swell,
-        "Chronos Bloom" => Profile::Pulse,
-        "Glass Cathedral" => Profile::Halo,
-        "Signal Requiem" => Profile::Sparse,
-        "Orbital Dust" | "Event Horizon" => Profile::Drone,
-        "Carbon Aria" => Profile::Sustain,
-        "Last Light" => Profile::Sparse,
+        "Temporal Shatter" => Profile::Strike,
+        "Instability Drift" => Profile::Sparse,
+        "Shear Line" => Profile::Pulse,
+        "Torn Steel" => Profile::Halo,
+        "Gravity Well" | "Ash Bloom" => Profile::Drone,
+        "Signal Void" | "Last Transmission" => Profile::Sparse,
+        "Iron Choir" => Profile::Sustain,
+        "Collapse Cascade" => Profile::Swell,
         other => panic!("no gesture profile for preset {other}"),
     }
 }

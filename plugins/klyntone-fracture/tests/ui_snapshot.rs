@@ -179,6 +179,13 @@ fn qa_all_pages() {
             false,
         ),
         (
+            "browser-scrolled",
+            klyntone_fracture::editor::UiPage::Main,
+            true,
+            false,
+            false,
+        ),
+        (
             "advanced",
             klyntone_fracture::editor::UiPage::Fracture,
             false,
@@ -211,6 +218,9 @@ fn qa_all_pages() {
         app.state_mut().init_confirm = init;
         if tag == "collapse" {
             app.state_mut().temporal_tab = klyntone_fracture::editor::TemporalTab::Collapse;
+        }
+        if tag == "browser-scrolled" {
+            app.state_mut().browser_scroll = 170.0;
         }
         let gui = ui_common::gui_context();
         let setter = gui.param_setter();

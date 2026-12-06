@@ -8,6 +8,7 @@ pub mod chain;
 pub mod decimator;
 pub mod engine;
 pub mod engines;
+pub mod identity;
 pub mod mod_matrix;
 pub mod shared;
 pub mod temporal;
@@ -17,6 +18,7 @@ pub mod voice_manager;
 pub use chain::Chain;
 pub use decimator::Decimator;
 pub use engine::Engine;
+pub use identity::{IdentityEngine, IdentityEvent, Stage};
 pub use mod_matrix::ModMatrix;
 pub use shared::{CommandRing, SharedState, UiCommand};
 pub use temporal::collapse::TemporalCollapse;
@@ -39,8 +41,8 @@ pub const fn normalize_oversample(value: i32) -> usize {
 // Frozen WP0 primitives consumed by WP3–WP9. Re-exported here so engine modules
 // only need `crate::dsp::...` paths.
 pub use klyntone_synth_core::{
-    Adsr, Drift, EnvSettings, Noise, OnePole, PolyBlepOsc, TptSvf, XorShift32, flush_denormal,
-    midi_note_to_hz,
+    Adsr, Drift, EnvSettings, Noise, OnePole, PolyBlepOsc, SvfMode, TptSvf, XorShift32,
+    flush_denormal, midi_note_to_hz,
 };
 
 /// Hard polyphony limit.

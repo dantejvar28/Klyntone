@@ -1,4 +1,4 @@
-//! The seven Fracture pages, macro rail and performance strip.
+//! The eight Fracture pages, identity rail and performance strip.
 #![allow(dead_code)]
 //!
 //! Every control is bound to a stable ID from `params.rs` and writes through
@@ -1942,6 +1942,108 @@ pub fn output_page(
     );
 }
 
+const IDENTITY_CONTROLS: [(&str, &str); 11] = [
+    ("id_fracture", "FRACTURE"),
+    ("id_shatter", "SHATTER"),
+    ("id_density", "DENSITY"),
+    ("id_instability", "INSTABILITY"),
+    ("id_metallic", "METALLIC"),
+    ("id_suction", "SUCTION"),
+    ("id_tearing", "TEARING"),
+    ("id_collapse", "COLLAPSE"),
+    ("id_evolution", "EVOLUTION"),
+    ("id_void", "VOID"),
+    ("id_resonance", "RESONANCE"),
+];
+
+fn identity_page(
+    ui: &mut Ui,
+    store: &ParamStore,
+    setter: &ParamSetter<'_>,
+    dirty: &mut bool,
+    _state: &mut UiState,
+) {
+    let c = Canvas::new();
+    let panel = c.rect(252.0, 144.0, 1004.0, 356.0);
+    card(
+        ui,
+        panel,
+        palette::CYAN,
+        "IDENTITY RAIL",
+        Some("11 CTRL · A–E"),
+        false,
+        |ui| {
+            for (index, (id, label)) in IDENTITY_CONTROLS.iter().enumerate() {
+                let column = index % 4;
+                let row = index / 4;
+                let cell = Rect::from_min_size(
+                    pos2(
+                        panel.left() + 18.0 + column as f32 * 244.0,
+                        panel.top() + 38.0 + row as f32 * 98.0,
+                    ),
+                    vec2(232.0, 92.0),
+                );
+                let accent_bundle = match index {
+                    0..=2 | 7..=9 => accent::CYAN,
+                    3..=5 => accent::MAGENTA,
+                    _ => accent::AMBER,
+                };
+                knob(
+                    ui,
+                    cell,
+                    store,
+                    setter,
+                    dirty,
+                    id,
+                    label,
+                    if index == 0 { 54.0 } else { 38.0 },
+                    accent_bundle,
+                    index == 0,
+                    false,
+                );
+            }
+        },
+    );
+    let help = c.rect(252.0, 516.0, 1004.0, 128.0);
+    card(
+        ui,
+        help,
+        palette::MAGENTA,
+        "TEMPORAL GESTURE",
+        Some("A–E"),
+        false,
+        |ui| {
+            mono(
+                ui,
+                c,
+                help.left() + 16.0,
+                help.top() + 38.0,
+                "A SHATTER  ·  B TEARING  ·  C SUCTION  ·  D DISINTEGRATION  ·  E IMPACT / SILENCE",
+                7.0,
+                palette::TEXT,
+            );
+            mono(
+                ui,
+                c,
+                help.left() + 16.0,
+                help.top() + 58.0,
+                "FRACTURE mueve la etapa; SHATTER/DENSITY/INSTABILITY el tiempo; METALLIC/TEARING el material;",
+                6.4,
+                palette::MUTED,
+            );
+            mono(
+                ui,
+                c,
+                help.left() + 16.0,
+                help.top() + 74.0,
+                "SUCTION/RESONANCE la gravedad y el cuerpo; COLLAPSE/EVOLUTION/VOID la memoria y el silencio.",
+                6.4,
+                palette::MUTED,
+            );
+        },
+    );
+}
+
 /// Draws the page selected by `state`.
 pub fn page(
     ui: &mut Ui,
@@ -1955,6 +2057,7 @@ pub fn page(
     rail(ui, store, setter, dirty, state);
     match state.page {
         UiPage::Main => main_page(ui, store, setter, dirty, state),
+        UiPage::Identity => identity_page(ui, store, setter, dirty, state),
         UiPage::Fracture => fracture_page(ui, store, setter, dirty, state),
         UiPage::Resonance => resonance_page(ui, store, setter, dirty, state),
         UiPage::Atmosphere => atmosphere_page(ui, store, setter, dirty, state),
@@ -1981,6 +2084,7 @@ pub fn page_param_ids() -> &'static [&'static str] {
 pub fn page_accent(page: UiPage) -> Color32 {
     match page {
         UiPage::Main => palette::CYAN,
+        UiPage::Identity => palette::MAGENTA,
         UiPage::Fracture => palette::CYAN,
         UiPage::Resonance => palette::MAGENTA,
         UiPage::Atmosphere => palette::VIOLET,

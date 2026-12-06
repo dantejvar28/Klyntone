@@ -72,6 +72,85 @@ pub fn apply_macros(params: &mut FractureParams) {
     add_clamped(&mut params.df.drive, 0.3 * d, 0.0, 1.0);
 }
 
+/// Applies the eleven identity controls as offsets over the baseline engines.
+///
+/// The identity matrix is bypassed exactly when every `id_*` is at its
+/// compatibility default. Layer-local processing lives in
+/// [`crate::dsp::identity`]; this function only shapes the existing DF/CR/CA/
+/// PT/TC/Chain parameters so the baseline engines follow the identity gesture.
+pub fn apply_identity(params: &mut FractureParams) {
+    let id = params.identity;
+    if id.is_bypass() {
+        return;
+    }
+
+    // FRACTURE: the global gesture. It makes the source less stable and the
+    // collapse stage more willing to move.
+    let f = id.fracture;
+    add_clamped(&mut params.df.fracture, 0.35 * f, 0.0, 1.0);
+    add_clamped(&mut params.df.fold, 0.20 * f, 0.0, 1.0);
+    add_clamped(&mut params.cr.inharmonic, 0.25 * f, 0.0, 1.0);
+    add_clamped(&mut params.tc.amount, 0.35 * f, 0.0, 1.0);
+    add_clamped(&mut params.ca.evolution, 0.15 * f, 0.0, 1.0);
+    add_clamped(&mut params.chain.eq_high_db, 3.0 * f, -12.0, 12.0);
+    add_clamped(&mut params.chain.eq_low_db, -2.0 * f, -12.0, 12.0);
+
+    // SHATTER: burst energy, mostly in the transient and the DF discontinuity.
+    let sh = id.shatter;
+    add_clamped(&mut params.pt.level, 0.25 * sh, 0.0, 1.0);
+    add_clamped(&mut params.pt.random, 0.20 * sh, 0.0, 1.0);
+    add_clamped(&mut params.df.fracture, 0.15 * sh, 0.0, 1.0);
+    add_clamped(&mut params.chain.eq_high_db, 4.0 * sh, -12.0, 12.0);
+
+    // INSTABILITY: secondary clocks and phase loss.
+    add_clamped(&mut params.tm.chaos, 0.30 * id.instability, 0.0, 1.0);
+
+    // METALLIC: modal body and high-mid material.
+    let me = id.metallic;
+    add_clamped(&mut params.cr.level, 0.30 * me, 0.0, 1.0);
+    add_clamped(&mut params.cr.inharmonic, 0.35 * me, 0.0, 1.0);
+    add_clamped(&mut params.cr.brightness, 0.20 * me, 0.0, 1.0);
+    add_clamped(&mut params.chain.eq_high_db, 6.0 * me, -12.0, 12.0);
+    add_clamped(&mut params.df.fold, 0.10 * me, 0.0, 1.0);
+
+    // SUCTION: sub drop and gravity.
+    let su = id.suction;
+    add_clamped(&mut params.df.sub_level, 0.60 * su, 0.0, 1.0);
+    add_clamped(&mut params.tc.pitch_drift, 0.30 * su, 0.0, 1.0);
+    add_clamped(&mut params.chain.reverb_predelay_ms, 40.0 * su, 0.0, 200.0);
+
+    // TEARING: spectral edges, not a static waveshaper.
+    let te = id.tearing;
+    add_clamped(&mut params.df.fracture, 0.30 * te, 0.0, 1.0);
+    add_clamped(&mut params.df.fold, 0.30 * te, 0.0, 1.0);
+    add_clamped(&mut params.cr.resonance, 0.25 * te, 0.0, 1.0);
+    add_clamped(&mut params.df.drive, 0.20 * te, 0.0, 1.0);
+    add_clamped(&mut params.chain.eq_high_db, 10.0 * te, -12.0, 12.0);
+
+    // COLLAPSE: freeze, smear and feedback.
+    let co = id.collapse;
+    add_clamped(&mut params.tc.amount, 0.40 * co, 0.0, 1.0);
+    add_clamped(&mut params.tc.blur, 0.40 * co, 0.0, 1.0);
+    add_clamped(&mut params.tc.feedback, 0.20 * co, 0.0, 0.95);
+
+    // EVOLUTION: slow drift of air and secondary modulation.
+    let ev = id.evolution;
+    add_clamped(&mut params.ca.evolution, 0.30 * ev, 0.0, 1.0);
+    add_clamped(&mut params.tm.tm2_depth, 0.30 * ev, 0.0, 1.0);
+    add_clamped(&mut params.tm.chaos, 0.10 * ev, 0.0, 1.0);
+
+    // VOID: negative space; the bus layer performs the actual gate.
+    let vo = id.void;
+    add_clamped(&mut params.chain.reverb_mix, -0.15 * vo, 0.0, 1.0);
+    add_clamped(&mut params.pt.level, -0.10 * vo, 0.0, 1.0);
+
+    // RESONANCE: modal tail and body.
+    let re = id.resonance;
+    add_clamped(&mut params.cr.level, 0.25 * re, 0.0, 1.0);
+    mul_clamped(&mut params.cr.decay_s, 2.0_f32.powf(re), 0.05, 20.0);
+    add_clamped(&mut params.cr.brightness, 0.15 * re, 0.0, 1.0);
+}
+
 /// Adds live aftertouch, mod wheel, MPE timbre and key tracking.
 ///
 /// `aftertouch`, `modwheel`, `timbre` and `key_note` are runtime fields on

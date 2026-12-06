@@ -6,9 +6,9 @@
 //! correct control at 1×, 1.25×, 2× and in the scroll fallback. `set_zoom_factor`
 //! is never called.
 //!
-//! Seven pages share the header, macro rail, title and footer:
-//! MAIN, FRACTURE, RESONANCE, ATMOSPHERE, TRANSIENT, TEMPORAL (MOD/COLLAPSE),
-//! OUTPUT. Every parameter comes from the frozen 133-ID contract in
+//! Eight pages share the header, macro rail, title and footer:
+//! MAIN, IDENTITY, FRACTURE, RESONANCE, ATMOSPHERE, TRANSIENT, TEMPORAL
+//! (MOD/COLLAPSE) and OUTPUT. Every parameter comes from the frozen 144-ID contract in
 //! `params.rs` and is written through the host `ParamSetter`.
 
 mod kit;
@@ -288,7 +288,7 @@ impl FractureEditorApp {
             self.state.undo = None;
         }
         if let Some(index) = ctrl_page {
-            self.state.page = UiPage::ALL[index.min(6)];
+            self.state.page = UiPage::ALL[index.min(7)];
             self.state.undo = None;
         }
         if ctrl_p {
@@ -296,6 +296,9 @@ impl FractureEditorApp {
             self.state.adv_open = false;
             self.state.settings_open = false;
             self.state.browser_selected = self.state.preset_index;
+            if self.state.browser_open {
+                self.state.browser_scroll = 0.0;
+            }
         }
         if ctrl_comma {
             self.state.settings_open = !self.state.settings_open;
@@ -443,6 +446,7 @@ impl FractureEditorApp {
             self.state.browser_open = true;
             self.state.adv_open = false;
             self.state.browser_selected = self.state.preset_index;
+            self.state.browser_scroll = 0.0;
         }
         if arrow(ui, c.rect(272.0, 20.0, 20.0, 28.0), true, "preset-prev") {
             self.step_preset(-1, setter);
@@ -466,6 +470,7 @@ impl FractureEditorApp {
         ) {
             self.state.browser_open = true;
             self.state.browser_selected = self.state.preset_index;
+            self.state.browser_scroll = 0.0;
         }
 
         // A/B segmented.
@@ -856,10 +861,16 @@ impl FractureEditorApp {
                         .collect();
                     let mut shown = 0usize;
                     let mut last_category = String::new();
-                    egui::ScrollArea::vertical()
+                    let list_width = (ui.available_width() - 12.0).max(120.0);
+                    let scroll_output = egui::ScrollArea::vertical()
                         .id_salt("fracture-preset-list")
+                        .max_width(list_width)
                         .max_height(330.0)
                         .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
+                        .vertical_scroll_offset(self.state.browser_scroll)
                         .show(ui, |ui| {
                             if bank.is_empty() {
                                 ui.add_space(8.0);
@@ -924,6 +935,66 @@ impl FractureEditorApp {
                                 }
                             }
                         });
+                    let list_global = ui
+                        .ctx()
+                        .layer_transform_to_global(ui.layer_id())
+                        .map(|to_global| to_global * scroll_output.inner_rect)
+                        .unwrap_or(scroll_output.inner_rect);
+                    let (pointer_over_list, wheel) = ui.ctx().input(|input| {
+                        (
+                            input
+                                .pointer
+                                .interact_pos()
+                                .is_some_and(|pointer| list_global.contains(pointer)),
+                            input.smooth_scroll_delta.y,
+                        )
+                    });
+                    let max_scroll = (scroll_output.content_size.y
+                        - scroll_output.inner_rect.height())
+                    .max(0.0);
+                    if pointer_over_list && wheel.abs() > 0.1 {
+                        self.state.browser_scroll =
+                            (self.state.browser_scroll - wheel).clamp(0.0, max_scroll);
+                    } else {
+                        self.state.browser_scroll =
+                            scroll_output.state.unclamped_offset().y.clamp(0.0, max_scroll);
+                    }
+                    if max_scroll > 0.0 {
+                        let track = Rect::from_min_size(
+                            pos2(scroll_output.inner_rect.right() + 3.0,
+                                 scroll_output.inner_rect.top() + 2.0),
+                            vec2(4.0, scroll_output.inner_rect.height() - 4.0),
+                        );
+                        let thumb_h = (track.height() * scroll_output.inner_rect.height()
+                            / scroll_output.content_size.y.max(1.0))
+                            .clamp(24.0, track.height());
+                        let t = (self.state.browser_scroll / max_scroll).clamp(0.0, 1.0);
+                        let thumb = Rect::from_min_size(
+                            pos2(track.left(), track.top() + (track.height() - thumb_h) * t),
+                            vec2(track.width(), thumb_h),
+                        );
+                        let bar = ui.interact(
+                            track.expand2(vec2(4.0, 0.0)),
+                            Id::unique("fracture-preset-scrollbar"),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if (bar.dragged() || bar.clicked())
+                            && let Some(pointer) = bar.interact_pointer_pos()
+                            && let Some(to_local) = ui
+                                .ctx()
+                                .layer_transform_from_global(ui.layer_id())
+                        {
+                            let local = to_local * pointer;
+                            let usable = (track.height() - thumb_h).max(1.0);
+                            let t = ((local.y - track.top() - thumb_h * 0.5) / usable)
+                                .clamp(0.0, 1.0);
+                            self.state.browser_scroll = t * max_scroll;
+                        }
+                        let painter = ui.painter().with_clip_rect(ui.clip_rect());
+                        painter.rect_filled(track, radius::PILL,
+                            theme::with_alpha(palette::MUTED, 80));
+                        painter.rect_filled(thumb, radius::PILL, palette::MAGENTA);
+                    }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         klyntone_plugin_common::widgets::NeonTag::new("READ-ONLY BANK")

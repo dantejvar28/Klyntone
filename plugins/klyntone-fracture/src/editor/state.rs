@@ -12,6 +12,8 @@ use crate::presets;
 pub enum UiPage {
     /// Performance, macros and temporal overview.
     Main,
+    /// Identity rail, layers A–E and the eleven v2 controls.
+    Identity,
     /// Digital Fracture.
     Fracture,
     /// Cinematic Resonance.
@@ -28,8 +30,9 @@ pub enum UiPage {
 
 impl UiPage {
     /// All pages in navigation order.
-    pub const ALL: [UiPage; 7] = [
+    pub const ALL: [UiPage; 8] = [
         UiPage::Main,
+        UiPage::Identity,
         UiPage::Fracture,
         UiPage::Resonance,
         UiPage::Atmosphere,
@@ -42,6 +45,7 @@ impl UiPage {
     pub const fn label(self) -> &'static str {
         match self {
             UiPage::Main => "MAIN",
+            UiPage::Identity => "IDENTITY",
             UiPage::Fracture => "FRACTURE",
             UiPage::Resonance => "RESONANCE",
             UiPage::Atmosphere => "ATMOSPHERE",
@@ -55,6 +59,7 @@ impl UiPage {
     pub const fn meta(self) -> &'static str {
         match self {
             UiPage::Main => "PERFORM · MACROS · VOICES",
+            UiPage::Identity => "IDENTITY · LAYERS A–E · 11 CONTROLS",
             UiPage::Fracture => "DF · SOURCE",
             UiPage::Resonance => "CR · BODY",
             UiPage::Atmosphere => "CA · AIR",
@@ -68,7 +73,10 @@ impl UiPage {
     pub const fn hint(self) -> &'static str {
         match self {
             UiPage::Main => {
-                "TEMP O R A L   F I E L D   ·   T W E L V E   P E R F O R M A N C E   C O N T R O L S"
+                "T E M P O R A L   F I E L D   ·   P E R F O R M A N C E   ·   V O I C E S"
+            }
+            UiPage::Identity => {
+                "F R A C T U R E   ·   S H A T T E R   ·   D E N S I T Y   ·   I N S T A B I L I T Y"
             }
             UiPage::Fracture => "S O U R C E   ·   F R A C T U R E   ·   F O L D",
             UiPage::Resonance => {
@@ -149,6 +157,8 @@ pub struct UiState {
     pub browser_filter: Option<usize>,
     /// Highlighted row in the browser.
     pub browser_selected: usize,
+    /// Pixel offset of the browser list (host wheel/drag workaround).
+    pub browser_scroll: f32,
     /// Init confirmation dialog visible.
     pub init_confirm: bool,
     /// Current A/B slot.
@@ -198,6 +208,7 @@ impl Default for UiState {
             browser_search: String::new(),
             browser_filter: None,
             browser_selected: 0,
+            browser_scroll: 0.0,
             init_confirm: false,
             ab_slot: AbSlot::A,
             ab: [[0.0; PARAM_COUNT]; 2],

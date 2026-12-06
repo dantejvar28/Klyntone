@@ -1,7 +1,7 @@
 //! WP12 preset-bank schema and contract tests.
 //!
 //! The embedded bank must contain `Init` plus the ten original presets, each
-//! with exactly the frozen 133 native IDs. The parser stays tolerant for user
+//! with exactly the frozen 144 native IDs. The parser stays tolerant for user
 //! banks (unknown IDs, missing IDs, numeric strings) but rejects duplicate
 //! names and inconsistent macro blocks.
 
@@ -14,16 +14,16 @@ use klyntone_fracture::presets::{
 };
 
 const FACTORY_NAMES: [&str; 10] = [
-    "First Fracture",
-    "Obsidian Choir",
-    "Chronos Bloom",
-    "Glass Cathedral",
-    "Signal Requiem",
-    "Orbital Dust",
-    "Temporal Rip",
-    "Carbon Aria",
-    "Event Horizon",
-    "Last Light",
+    "Temporal Shatter",
+    "Instability Drift",
+    "Shear Line",
+    "Torn Steel",
+    "Gravity Well",
+    "Ash Bloom",
+    "Signal Void",
+    "Iron Choir",
+    "Collapse Cascade",
+    "Last Transmission",
 ];
 
 #[test]
@@ -51,7 +51,7 @@ fn embedded_bank_has_init_plus_ten_presets() {
 }
 
 #[test]
-fn every_preset_writes_the_frozen_133_ids() {
+fn every_preset_writes_the_frozen_144_ids() {
     for preset in presets() {
         assert_eq!(
             preset.values.len(),

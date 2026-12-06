@@ -82,6 +82,7 @@ pub struct NoctyraApp {
     preset_browser_open: bool,
     preset_search: String,
     preset_filter: Option<usize>,
+    preset_scroll: f32,
     pitch_wheel: f32,
     mod_wheel: f32,
     popover: Option<Popover>,
@@ -97,6 +98,7 @@ impl NoctyraApp {
             preset_browser_open: false,
             preset_search: String::new(),
             preset_filter: None,
+            preset_scroll: 0.0,
             pitch_wheel: 0.5,
             mod_wheel: 0.0,
             popover: None,
@@ -117,6 +119,7 @@ impl NoctyraApp {
 
     fn open_preset_browser(&mut self, filter: Option<usize>) {
         self.preset_filter = filter;
+        self.preset_scroll = 0.0;
         self.preset_browser_open = true;
         self.popover = None;
     }
@@ -2931,10 +2934,16 @@ impl NoctyraApp {
                     }
 
                     let mut shown = 0usize;
-                    egui::ScrollArea::vertical()
+                    let list_width = (ui.available_width() - 12.0).max(120.0);
+                    let scroll_output = egui::ScrollArea::vertical()
                         .id_salt("preset-list")
+                        .max_width(list_width)
                         .max_height(list_height)
                         .auto_shrink([false, false])
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                        )
+                        .vertical_scroll_offset(self.preset_scroll)
                         .show(ui, |ui| {
                             for category in &groups {
                                 let rows: Vec<usize> = bank
@@ -2975,6 +2984,71 @@ impl NoctyraApp {
                                 ui.add_space(2.0);
                             }
                         });
+                    let list_global = ui
+                        .ctx()
+                        .layer_transform_to_global(ui.layer_id())
+                        .map(|to_global| to_global * scroll_output.inner_rect)
+                        .unwrap_or(scroll_output.inner_rect);
+                    let (pointer_over_list, wheel) = ui.ctx().input(|input| {
+                        (
+                            input
+                                .pointer
+                                .interact_pos()
+                                .is_some_and(|pointer| list_global.contains(pointer)),
+                            input.smooth_scroll_delta.y,
+                        )
+                    });
+                    let max_scroll =
+                        (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
+                    if pointer_over_list && wheel.abs() > 0.1 {
+                        self.preset_scroll = (self.preset_scroll - wheel).clamp(0.0, max_scroll);
+                    } else {
+                        self.preset_scroll = scroll_output
+                            .state
+                            .unclamped_offset()
+                            .y
+                            .clamp(0.0, max_scroll);
+                    }
+                    if max_scroll > 0.0 {
+                        let track = Rect::from_min_size(
+                            pos2(
+                                scroll_output.inner_rect.right() + 3.0,
+                                scroll_output.inner_rect.top() + 2.0,
+                            ),
+                            vec2(4.0, scroll_output.inner_rect.height() - 4.0),
+                        );
+                        let thumb_h = (track.height() * scroll_output.inner_rect.height()
+                            / scroll_output.content_size.y.max(1.0))
+                        .clamp(24.0, track.height());
+                        let t = (self.preset_scroll / max_scroll).clamp(0.0, 1.0);
+                        let thumb = Rect::from_min_size(
+                            pos2(track.left(), track.top() + (track.height() - thumb_h) * t),
+                            vec2(track.width(), thumb_h),
+                        );
+                        let bar = ui.interact(
+                            track.expand2(vec2(4.0, 0.0)),
+                            egui::Id::unique("noctyra-preset-scrollbar"),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if (bar.dragged() || bar.clicked())
+                            && let Some(pointer) = bar.interact_pointer_pos()
+                            && let Some(to_local) =
+                                ui.ctx().layer_transform_from_global(ui.layer_id())
+                        {
+                            let local = to_local * pointer;
+                            let usable = (track.height() - thumb_h).max(1.0);
+                            let t =
+                                ((local.y - track.top() - thumb_h * 0.5) / usable).clamp(0.0, 1.0);
+                            self.preset_scroll = t * max_scroll;
+                        }
+                        let painter = ui.painter().with_clip_rect(ui.clip_rect());
+                        painter.rect_filled(
+                            track,
+                            radius::PILL,
+                            theme::with_alpha(palette::MUTED, 80),
+                        );
+                        painter.rect_filled(thumb, radius::PILL, palette::MAGENTA);
+                    }
 
                     if shown == 0 {
                         ui.label(
@@ -4341,6 +4415,41 @@ mod tests {
         );
         assert!((params.master_gain.value() + 20.0).abs() < 1.0e-4);
         assert!((params.vco_a_tune.value() - before_tune).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn preset_browser_scrolls_the_list_with_the_wheel() {
+        let (mut app, _shared, gui) = app();
+        let setter = gui.param_setter();
+        let ctx = egui::Context::default();
+        theme::apply_theme(&ctx);
+        let size = vec2(1100.0, 700.0);
+
+        app.open_preset_browser(None);
+        let _ = render_frame(&ctx, &mut app, &setter, base_input(size));
+
+        let mut hover = base_input(size);
+        hover
+            .events
+            .push(egui::Event::PointerMoved(pos2(520.0, 280.0)));
+        let _ = render_frame(&ctx, &mut app, &setter, hover);
+
+        let mut wheel = base_input(size);
+        wheel.time = Some(0.3);
+        wheel.events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -420.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let _ = render_frame(&ctx, &mut app, &setter, wheel);
+
+        assert!(
+            app.preset_scroll > 0.0,
+            "preset browser did not scroll: offset {}",
+            app.preset_scroll
+        );
     }
 
     #[test]

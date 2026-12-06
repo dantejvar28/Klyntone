@@ -1,6 +1,6 @@
 //! Frozen parameter contract for Klyntone Fracture.
 //!
-//! WP1 defines the stable 133-ID surface from architecture §7.2–§7.10, the
+//! WP1 defines the stable 144-ID surface from architecture §7.2–§7.10, the
 //! flat `Copy` snapshot consumed by the audio thread, and the exact §7.11
 //! macro mapping (`FractureParams::effective()` delegates to
 //! [`crate::dsp::mod_matrix`]).
@@ -14,7 +14,9 @@ use std::sync::Arc;
 use nice_plug::prelude::*;
 
 /// Number of frozen parameter IDs.
-pub const PARAM_COUNT: usize = 133;
+pub const PARAM_COUNT: usize = 144;
+/// Identity controls appended by the v2 contract.
+pub const IDENTITY_COUNT: usize = 11;
 
 /// Parameter value type in the host contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +106,8 @@ pub enum ParamCategory {
     Synthesis,
     /// Performance mapping.
     Performance,
+    /// Identity controls (v2).
+    Identity,
     /// Quality and configuration.
     Advanced,
 }
@@ -129,6 +133,8 @@ pub enum ParamEngine {
     Chain,
     /// Advanced configuration.
     Adv,
+    /// Identity stage, scheduler and layers A–E.
+    Identity,
 }
 
 /// Group used by the snapshot structs and the per-group contract counts.
@@ -152,6 +158,8 @@ pub enum ParamGroup {
     Chain,
     /// Advanced (11).
     Adv,
+    /// Identity controls (11).
+    Identity,
 }
 
 /// One row of the frozen parameter manifest.
@@ -431,7 +439,7 @@ pub struct MainParams {
     /// `macro_tone` (Macro Tone).
     pub macro_tone: f32,
     // Live performance state. These fields are not host parameters and do
-    // not count towards the 133-ID contract; the voice manager sets them
+    // not count towards the 144-ID contract; the voice manager sets them
     // from MIDI before calling `effective()`.
     /// Current channel/poly aftertouch in `0..1` (neutral `0`).
     pub aftertouch: f32,
@@ -907,6 +915,79 @@ impl Default for AdvParams {
     }
 }
 
+/// Identity controls added by the v2 contract (§7.11).
+///
+/// Values are normalized `0..1`. The compatibility default is
+/// `density = 0.50` and every other control at `0.0`; with that state the
+/// identity path is bypassed and the engine renders the v0.2.1 surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IdentityParams {
+    /// `id_fracture` — stage and global fracture amount.
+    pub fracture: f32,
+    /// `id_shatter` — layer A burst density.
+    pub shatter: f32,
+    /// `id_density` — scheduler event rate.
+    pub density: f32,
+    /// `id_instability` — clock jitter and phase resets.
+    pub instability: f32,
+    /// `id_metallic` — layer B material.
+    pub metallic: f32,
+    /// `id_suction` — layer C sub drop and implosion.
+    pub suction: f32,
+    /// `id_tearing` — layer B spectral tearing.
+    pub tearing: f32,
+    /// `id_collapse` — freeze and time smear.
+    pub collapse: f32,
+    /// `id_evolution` — autonomous drift.
+    pub evolution: f32,
+    /// `id_void` — silence and ducking.
+    pub void: f32,
+    /// `id_resonance` — modal body and tail.
+    pub resonance: f32,
+}
+
+impl Default for IdentityParams {
+    fn default() -> Self {
+        Self {
+            fracture: 0.0,
+            shatter: 0.0,
+            density: 0.5,
+            instability: 0.0,
+            metallic: 0.0,
+            suction: 0.0,
+            tearing: 0.0,
+            collapse: 0.0,
+            evolution: 0.0,
+            void: 0.0,
+            resonance: 0.0,
+        }
+    }
+}
+
+impl IdentityParams {
+    /// True when every new control is at its compatibility default.
+    #[must_use]
+    pub fn is_bypass(self) -> bool {
+        self.fracture == 0.0
+            && self.shatter == 0.0
+            && (self.density - 0.5).abs() < 1e-6
+            && self.instability == 0.0
+            && self.metallic == 0.0
+            && self.suction == 0.0
+            && self.tearing == 0.0
+            && self.collapse == 0.0
+            && self.evolution == 0.0
+            && self.void == 0.0
+            && self.resonance == 0.0
+    }
+
+    /// Stage target derived from FRACTURE and EVOLUTION (UI spec §3.12).
+    #[must_use]
+    pub fn stage_target(self) -> f32 {
+        (self.fracture + 0.25 * (self.evolution - 0.5)).clamp(0.0, 1.0)
+    }
+}
+
 /// Flat, `Copy` parameter snapshot consumed by the audio thread.
 ///
 /// Contains no `Vec`, `String`, `Box`, `Arc` or references. The engine copies it
@@ -931,6 +1012,8 @@ pub struct FractureParams {
     pub chain: ChainParams,
     /// Advanced parameters.
     pub adv: AdvParams,
+    /// Identity controls (v2).
+    pub identity: IdentityParams,
 }
 
 impl FractureParams {
@@ -942,6 +1025,7 @@ impl FractureParams {
     pub fn effective(&self) -> Self {
         let mut out = *self;
         crate::dsp::mod_matrix::apply_macros(&mut out);
+        crate::dsp::mod_matrix::apply_identity(&mut out);
         crate::dsp::mod_matrix::apply_performance(&mut out);
         out.clamp_all();
         out
@@ -1077,6 +1161,18 @@ impl FractureParams {
         self.adv.voice_steal_mode = self.adv.voice_steal_mode.clamp(0, 2);
         self.adv.midi_channel = self.adv.midi_channel.clamp(0, 16);
         self.adv.osc_drift = self.adv.osc_drift.clamp(0.0, 1.0);
+        // Identity params
+        self.identity.fracture = self.identity.fracture.clamp(0.0, 1.0);
+        self.identity.shatter = self.identity.shatter.clamp(0.0, 1.0);
+        self.identity.density = self.identity.density.clamp(0.0, 1.0);
+        self.identity.instability = self.identity.instability.clamp(0.0, 1.0);
+        self.identity.metallic = self.identity.metallic.clamp(0.0, 1.0);
+        self.identity.suction = self.identity.suction.clamp(0.0, 1.0);
+        self.identity.tearing = self.identity.tearing.clamp(0.0, 1.0);
+        self.identity.collapse = self.identity.collapse.clamp(0.0, 1.0);
+        self.identity.evolution = self.identity.evolution.clamp(0.0, 1.0);
+        self.identity.void = self.identity.void.clamp(0.0, 1.0);
+        self.identity.resonance = self.identity.resonance.clamp(0.0, 1.0);
         self.main.aftertouch = self.main.aftertouch.clamp(0.0, 1.0);
         self.main.modwheel = self.main.modwheel.clamp(0.0, 1.0);
         self.main.timbre = self.main.timbre.clamp(0.0, 1.0);
@@ -1222,6 +1318,17 @@ impl FractureParams {
             "mono_retrigger" => u8::from(self.adv.mono_retrigger) as f32,
             "midi_channel" => self.adv.midi_channel as f32,
             "osc_drift" => self.adv.osc_drift,
+            "id_fracture" => self.identity.fracture,
+            "id_shatter" => self.identity.shatter,
+            "id_density" => self.identity.density,
+            "id_instability" => self.identity.instability,
+            "id_metallic" => self.identity.metallic,
+            "id_suction" => self.identity.suction,
+            "id_tearing" => self.identity.tearing,
+            "id_collapse" => self.identity.collapse,
+            "id_evolution" => self.identity.evolution,
+            "id_void" => self.identity.void,
+            "id_resonance" => self.identity.resonance,
             _ => return None,
         })
     }
@@ -1229,7 +1336,7 @@ impl FractureParams {
 
 /// `#[derive(Params)]` root for the plugin wrapper (§8.8).
 ///
-/// Exactly 133 fields carry a stable `#[id]`; none of them may be renamed or
+/// Exactly 144 fields carry a stable `#[id]`; none of them may be renamed or
 /// reused after the M1 gate.
 #[derive(Params)]
 pub struct FractureParamsNicePlug {
@@ -1632,6 +1739,39 @@ pub struct FractureParamsNicePlug {
     /// `osc_drift` — Osc Drift.
     #[id = "osc_drift"]
     pub osc_drift: FloatParam,
+    /// `id_fracture` — Fracture.
+    #[id = "id_fracture"]
+    pub id_fracture: FloatParam,
+    /// `id_shatter` — Shatter.
+    #[id = "id_shatter"]
+    pub id_shatter: FloatParam,
+    /// `id_density` — Density.
+    #[id = "id_density"]
+    pub id_density: FloatParam,
+    /// `id_instability` — Instability.
+    #[id = "id_instability"]
+    pub id_instability: FloatParam,
+    /// `id_metallic` — Metallic.
+    #[id = "id_metallic"]
+    pub id_metallic: FloatParam,
+    /// `id_suction` — Suction.
+    #[id = "id_suction"]
+    pub id_suction: FloatParam,
+    /// `id_tearing` — Tearing.
+    #[id = "id_tearing"]
+    pub id_tearing: FloatParam,
+    /// `id_collapse` — Collapse.
+    #[id = "id_collapse"]
+    pub id_collapse: FloatParam,
+    /// `id_evolution` — Evolution.
+    #[id = "id_evolution"]
+    pub id_evolution: FloatParam,
+    /// `id_void` — Void.
+    #[id = "id_void"]
+    pub id_void: FloatParam,
+    /// `id_resonance` — Resonance.
+    #[id = "id_resonance"]
+    pub id_resonance: FloatParam,
 }
 
 impl Default for FractureParamsNicePlug {
@@ -1770,12 +1910,23 @@ impl Default for FractureParamsNicePlug {
             mono_retrigger: bool_param("Mono Retrig", true),
             midi_channel: int_param("MIDI Channel", 0, 0, 16, ParamUnit::Channel),
             osc_drift: float_param("Osc Drift", 0.15, 0.0, 1.0, ParamUnit::Percent),
+            id_fracture: float_param("Fracture", 0.0, 0.0, 1.0, ParamUnit::Percent),
+            id_shatter: float_param("Shatter", 0.0, 0.0, 1.0, ParamUnit::Percent),
+            id_density: float_param("Density", 0.5, 0.0, 1.0, ParamUnit::Percent),
+            id_instability: float_param("Instability", 0.0, 0.0, 1.0, ParamUnit::Percent),
+            id_metallic: float_param("Metallic", 0.0, 0.0, 1.0, ParamUnit::Percent),
+            id_suction: float_param("Suction", 0.0, 0.0, 1.0, ParamUnit::Percent),
+            id_tearing: float_param("Tearing", 0.0, 0.0, 1.0, ParamUnit::Percent),
+            id_collapse: float_param("Collapse", 0.0, 0.0, 1.0, ParamUnit::Percent),
+            id_evolution: float_param("Evolution", 0.0, 0.0, 1.0, ParamUnit::Percent),
+            id_void: float_param("Void", 0.0, 0.0, 1.0, ParamUnit::Percent),
+            id_resonance: float_param("Resonance", 0.0, 0.0, 1.0, ParamUnit::Percent),
         }
     }
 }
 
 impl FractureParamsNicePlug {
-    /// Copies all 133 host values into the flat audio-thread snapshot.
+    /// Copies all 144 host values into the flat audio-thread snapshot.
     ///
     /// Live performance fields start neutral; the engine overwrites them from
     /// MIDI events before calling [`FractureParams::effective`].
@@ -1937,6 +2088,19 @@ impl FractureParamsNicePlug {
                 midi_channel: self.midi_channel.value(),
                 osc_drift: self.osc_drift.value(),
             },
+            identity: IdentityParams {
+                fracture: self.id_fracture.value(),
+                shatter: self.id_shatter.value(),
+                density: self.id_density.value(),
+                instability: self.id_instability.value(),
+                metallic: self.id_metallic.value(),
+                suction: self.id_suction.value(),
+                tearing: self.id_tearing.value(),
+                collapse: self.id_collapse.value(),
+                evolution: self.id_evolution.value(),
+                void: self.id_void.value(),
+                resonance: self.id_resonance.value(),
+            },
         }
     }
 }
@@ -1968,7 +2132,7 @@ const fn spec(
     }
 }
 
-/// Machine-readable manifest of the frozen 133 IDs.
+/// Machine-readable manifest of the frozen 144 IDs.
 pub static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
     spec(
         "master_gain",
@@ -3565,5 +3729,137 @@ pub static PARAM_SPECS: [ParamSpec; PARAM_COUNT] = [
         ParamCategory::Advanced,
         ParamEngine::Df,
         ParamGroup::Adv,
+    ),
+    spec(
+        "id_fracture",
+        "Fracture",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_shatter",
+        "Shatter",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_density",
+        "Density",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.5,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_instability",
+        "Instability",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_metallic",
+        "Metallic",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_suction",
+        "Suction",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_tearing",
+        "Tearing",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_collapse",
+        "Collapse",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_evolution",
+        "Evolution",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_void",
+        "Void",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
+    ),
+    spec(
+        "id_resonance",
+        "Resonance",
+        ParamKind::Float,
+        0.0,
+        1.0,
+        0.0,
+        ParamUnit::Percent,
+        ParamCategory::Identity,
+        ParamEngine::Identity,
+        ParamGroup::Identity,
     ),
 ];

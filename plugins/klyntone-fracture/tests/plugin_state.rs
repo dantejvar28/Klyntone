@@ -1,4 +1,4 @@
-//! WP10 state tests: all 133 IDs round-trip through a `PluginState` JSON
+//! WP10 state tests: all 144 IDs round-trip through a `PluginState` JSON
 //! document and a preset-epoch change resets the engine deterministically.
 
 use std::collections::BTreeMap;
@@ -65,7 +65,7 @@ fn restore_values(params: &FractureParamsNicePlug, values: &BTreeMap<String, Par
 }
 
 #[test]
-fn state_round_trip_preserves_all_133_ids() {
+fn state_round_trip_preserves_all_144_ids() {
     let source = FractureParamsNicePlug::default();
     let map = source.param_map();
     assert_eq!(map.len(), PARAM_COUNT);

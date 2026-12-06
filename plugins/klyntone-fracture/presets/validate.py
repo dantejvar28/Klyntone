@@ -3,7 +3,7 @@
 
 The parameter contract is parsed from ``src/params.rs`` (the frozen
 ``PARAM_SPECS`` manifest), not duplicated here. The validator checks the JSON
-schema, the 133-ID coverage, native types and ranges, unique names and values,
+schema, the 144-ID coverage, native types and ranges, unique names and values,
 factory macros, coherence rules and the absence of audio assets.
 
 Usage:
@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 SCHEMA = "klyntone.fracture.presets"
-VERSION = 1
+VERSION = 2
 VALUE_FORMAT = "native"
 COUNTRY = "Klyntone"
 CATEGORIES = ["Impact", "Drone", "Pulse", "Glass", "Noir", "Cosmic", "Collapse", "Hybrid"]
@@ -109,8 +109,8 @@ def parse_manifest(path: Path) -> tuple[dict[str, dict], list[str]]:
             "group": row["group"],
         }
         order.append(pid)
-    if len(specs) != 133:
-        fail("CON-002", f"expected 133 manifest IDs, parsed {len(specs)}")
+    if len(specs) != 144:
+        fail("CON-002", f"expected 144 manifest IDs, parsed {len(specs)}")
     return specs, order
 
 
@@ -169,7 +169,7 @@ def native_value(spec: dict, value: object, pid: str) -> float:
 def validate_schema(bank: dict) -> list[dict]:
     if bank.get("schema") != SCHEMA:
         fail("SCH-001", f"schema must be {SCHEMA!r}")
-    if bank.get("version") != VERSION or isinstance(bank.get("version"), bool):
+    if bank.get("version") not in (1, VERSION) or isinstance(bank.get("version"), bool):
         fail("SCH-002", f"version must be integer {VERSION}")
     engine = bank.get("engine")
     if not isinstance(engine, str) or not engine.strip():

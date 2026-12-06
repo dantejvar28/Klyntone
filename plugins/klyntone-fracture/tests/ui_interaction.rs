@@ -201,7 +201,7 @@ fn shortcuts_open_browser_and_toggle_ab() {
         vec![press(Key::P, Modifiers::CTRL)],
     );
     assert!(app.state().browser_open, "Ctrl+P did not open the browser");
-    // Second row in the bank (First Fracture) applies on click.
+    // Second row in the bank (Temporal Shatter) applies on click.
     frame(&ctx, &mut app, &setter, vec![]);
     click(&ctx, &mut app, &setter, pos2(640.0, 362.0));
     assert_eq!(app.state().preset_index, 1, "browser row did not apply");
@@ -314,4 +314,37 @@ fn hit_testing_matches_the_scaled_canvas_at_125_and_2x() {
         );
         assert!((ctx.zoom_factor() - 1.0).abs() < 1.0e-6);
     }
+}
+
+#[test]
+fn preset_browser_scrolls_the_list_with_the_wheel() {
+    let (mut app, _params, _shared, ctx) = setup(UiPage::Main);
+    let gui = ui_common::gui_context();
+    let setter = gui.param_setter();
+    app.state_mut().browser_open = true;
+    frame(&ctx, &mut app, &setter, vec![]);
+
+    // Put the pointer over the list and send a wheel event.
+    frame(
+        &ctx,
+        &mut app,
+        &setter,
+        vec![Event::PointerMoved(pos2(640.0, 460.0))],
+    );
+    let mut wheel_input = ui_common::base_input(vec2(1280.0, 800.0), 1.0);
+    wheel_input.time = Some(0.4);
+    wheel_input.events = vec![Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -420.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    }];
+    ui_common::render_frame(&ctx, &mut app, &setter, wheel_input);
+
+    assert!(
+        app.state().browser_scroll > 0.0,
+        "preset browser did not scroll: offset {}",
+        app.state().browser_scroll
+    );
 }

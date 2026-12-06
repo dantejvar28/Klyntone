@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 //!
 //! The editor is authored on a 1280 × 800 canvas. Values are read from the
-//! live `FractureParamsNicePlug` through the 133 stable `ParamPtr`s and written
+//! live `FractureParamsNicePlug` through the 144 stable `ParamPtr`s and written
 //! back through `ParamSetter`, exactly like the rest of the Klyntone plugins.
 //! Nothing here touches the audio thread: telemetry comes from `SharedState`.
 
@@ -1030,9 +1030,25 @@ pub fn audition_first_note(octave: i32) -> u8 {
 
 /// All parameters displayed by the editor, grouped by page/section.
 ///
-/// The union of these slices is the 133-ID frozen contract; the integration
+/// The union of these slices is the 144-ID frozen contract; the integration
 /// test `ui_parameter_coverage` proves it has no gaps or duplicates.
 pub const PAGE_IDS: &[(&str, &[&str])] = &[
+    (
+        "IDENTITY · RAIL",
+        &[
+            "id_fracture",
+            "id_shatter",
+            "id_density",
+            "id_instability",
+            "id_metallic",
+            "id_suction",
+            "id_tearing",
+            "id_collapse",
+            "id_evolution",
+            "id_void",
+            "id_resonance",
+        ],
+    ),
     (
         "MAIN · MACRO",
         &[
