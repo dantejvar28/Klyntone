@@ -2216,7 +2216,7 @@ banco embebido v2.
 | 7 | **Signal Void** | Collapse | Void | Silencio con forma y cola cortada | D/E |
 | 8 | **Iron Choir** | Hybrid | Collapse | Metal + coro congelado | B/D |
 | 9 | **Collapse Cascade** | Drone | Collapse | Pérdida de tiempo por acumulación | C/D/E |
-| 10 | **Last Transmission** | Noir | Void | Textura escasa, final, aire | D/E |
+| 10 | **Black Horizon** | Impact | Collapse → Void | Sub, metal, coro congelado y silencio | C/D/E |
 
 `Temporal Shatter` es el preset de firma y se muestra en la UI como
 **Fracture / Temporal Shatter**. Los valores canónicos de los 144 IDs, los

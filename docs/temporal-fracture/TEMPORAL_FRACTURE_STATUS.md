@@ -110,10 +110,10 @@ reescriben los motores del baseline: los usan como fuentes y cuerpos.
 | Etapas | `Stage` con umbrales 0,18/0,42/0,68/0,88 y `stage_target` con EVOLUTION | `stage_thresholds_and_evolution_are_derived` |
 | Integración | `Engine` inserta identidad antes de collapse/chain y aplica el void gain después del chain | `preset_render` 3/3 |
 | Presets | `presets.json` schema 2, `Init + 10`, 144 IDs, `validate.py` | `preset_schema` 13/13 |
-| UI | Página IDENTITY con los 11 controles y cobertura 144 | `ui_parameter_coverage`/`ui_layout`/`ui_snapshot` |
+| UI | Página IDENTITY con los 11 controles, cobertura 144 y browser con scroll/barra | `ui_parameter_coverage`/`ui_layout`/`ui_snapshot`/`preset_browser_scrolls...` |
 | Tests | Contrato, scheduler, bypass, insert, presets, UI y render | **229 pasan, 0 fallan, 8 QA ignorados**; `identity_contract` 7/7, `preset_render` 3/3, `preset_cycles` 1/1, UI 21/21 |
 | Calidad | `cargo fmt --check`, `clippy --all-targets -D warnings`, `presets/validate.py` | limpios |
-| Loudness | 10 renders v2 calibrados | −19,6..−19,0 LUFS; **0,6 LU** de spread; true peak máx −0,8 dBFS |
+| Loudness | 10 renders v2 calibrados | −18,0 LUFS; **0,0 LU** de spread; true peak máx −6,5 dBFS |
 | CPU | 16 voces, 2×, 8 modos, APU de 4 núcleos | bypass 58,3 % · identidad 63,6 % de un núcleo |
 
 ### 2.5 Renders aislados R1–R6
@@ -124,21 +124,21 @@ medición objetiva, no una aprobación perceptual.
 
 | Render | Peak dBFS | RMS dBFS | Crest dB | Centro Hz | Sub | Low-mid | Mid | High-mid | High | Eventos/s | IOI CV |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| R1 Shatter | −11,3 | −25,9 | 14,6 | 510 | −17,7 | −2,8 | −3,8 | −14,2 | −25,1 | 15,5 | 1,77 |
-| R2 Tearing | −7,2 | −16,1 | 8,9 | 853 | −21,8 | −2,8 | −4,7 | −9,4 | −20,8 | — | — |
-| R3 Suction | −8,4 | −18,1 | 9,7 | 358 | −5,8 | −3,9 | −5,3 | −15,7 | −27,1 | 1,2 | 1,25 |
-| R4 Disintegration | −8,3 | −19,2 | 10,9 | 453 | −17,6 | −2,6 | −4,1 | −14,6 | −25,9 | — | — |
-| R5 Full Fracture | −10,0 | −19,8 | 9,8 | 477 | −8,0 | −2,8 | −5,6 | −14,2 | −25,7 | 8,5 | 2,66 |
-| R6 Collapse | −6,7 | −18,7 | 12,1 | 379 | −6,3 | −3,2 | −6,1 | −16,3 | −28,0 | 22,0 | 1,37 |
+| R1 Shatter | −8,7 | −18,2 | 9,4 | 518 | −20,0 | −3,0 | −3,5 | −13,9 | −25,4 | — | — |
+| R2 Tearing | −7,0 | −15,2 | 8,2 | 864 | −21,9 | −2,8 | −4,6 | −9,3 | −20,7 | — | — |
+| R3 Suction | −8,0 | −17,2 | 9,2 | 379 | −6,7 | −3,6 | −5,0 | −15,4 | −26,7 | — | — |
+| R4 Disintegration | −7,7 | −18,1 | 10,4 | 458 | −17,9 | −2,6 | −4,0 | −14,6 | −25,8 | — | — |
+| R5 Full Fracture | −11,0 | −18,8 | 7,8 | 490 | −8,7 | −2,7 | −5,5 | −13,7 | −25,8 | — | — |
+| R6 Collapse | −7,3 | −18,2 | 10,9 | 469 | −8,3 | −3,0 | −5,1 | −15,1 | −27,1 | — | — |
 
-Bandas en dB relativos al total. La correlación L/R del full fracture es 0,91 y
-la pérdida al sumar a mono es −0,2 dB; el collapse baja a 0,69/−0,7 dB. Todos
+Bandas en dB relativos al total. La correlación L/R del full fracture es 0,81 y
+la pérdida al sumar a mono es −0,4 dB; el collapse baja a 0,66/−0,8 dB. Todos
 los renders son finitos y quedan por debajo de full scale sin limiter externo.
 
-El banco v2 de 10 presets se calibró a **−19 LUFS**: spread integrado **0,6 LU**
-(−19,6..−19,0), true peak máximo −0,8 dBFS y mono Δ ≤ 0,74 dB. `Gravity Well`
-queda en −19,6 por la regla de sub `master_gain <= -7 dB`; el resto queda en
-−19,0. Esto cumple el gate AQ-08 de ≤ 3 LU.
+El banco v2 de 10 presets se calibró a **−18 LUFS**: spread integrado **0,0 LU**,
+true peak máximo −6,5 dBFS y mono Δ ≤ 1,52 dB. `Black Horizon` es el preset de
+referencia cinematográfica y queda en −18,0 LUFS con true peak −10,2 dBFS.
+Esto cumple el gate AQ-08 de ≤ 3 LU.
 
 ### 2.6 Probe y bundle v2
 

@@ -31,7 +31,7 @@ change cannot alter a historical preset.
 | 7 | Signal Void | Collapse | silencio con forma | D/E |
 | 8 | Iron Choir | Hybrid | metal y coro congelado | B/D |
 | 9 | Collapse Cascade | Drone | pérdida de tiempo acumulada | C/D/E |
-| 10 | Last Transmission | Noir | textura escasa y final | D/E |
+| 10 | Black Horizon | Impact | sub, metal, coro congelado y silencio | C/D/E |
 
 All six macros are `0.5` in the factory bank; the tables below are the sound
 actually heard on load. The envelope uses the eight categories from §1.3, in
@@ -57,29 +57,28 @@ python3 presets/validate.py
 ```
 
 `tests/preset_schema.rs` and `tests/preset_render.rs` cover the same contract in
-Rust. The render test applies each preset through `apply_preset`, renders four
+Rust. The render test applies each preset through `apply_preset`, renders ten
 seconds of stereo audio at 48 kHz with a repeated chord gesture, and requires
 finite samples, non-silence and a peak of at most −0.5 dBFS. Measured on the
 current bank (release build, ceiling −1 dBFS):
 
 | Preset | Peak | RMS | LUFS-I | True peak |
 | --- | --- | --- | --- | --- |
-| Temporal Shatter | −10.06 dBFS | −22.60 dBFS | −19.0 | −10.0 |
-| Instability Drift | −9.01 dBFS | −21.33 dBFS | −19.0 | −9.0 |
-| Shear Line | −8.21 dBFS | −21.72 dBFS | −19.0 | −8.2 |
-| Torn Steel | −12.22 dBFS | −22.75 dBFS | −19.0 | −12.2 |
-| Gravity Well | −8.00 dBFS | −18.29 dBFS | −19.6 | −8.0 |
-| Ash Bloom | −7.26 dBFS | −21.00 dBFS | −19.0 | −7.3 |
-| Signal Void | −5.26 dBFS | −21.72 dBFS | −19.0 | −5.3 |
-| Iron Choir | −11.23 dBFS | −21.78 dBFS | −19.0 | −11.2 |
-| Collapse Cascade | −7.12 dBFS | −19.84 dBFS | −19.0 | −7.1 |
-| Last Transmission | −0.81 dBFS | −21.02 dBFS | −19.0 | −0.8 |
+| Temporal Shatter | -11.00 dBFS | -20.89 dBFS | -18.0 | -10.9 |
+| Instability Drift | -8.14 dBFS | -20.29 dBFS | -18.0 | -8.1 |
+| Shear Line | -8.63 dBFS | -20.80 dBFS | -18.0 | -8.6 |
+| Torn Steel | -12.30 dBFS | -21.87 dBFS | -18.0 | -12.3 |
+| Gravity Well | -8.30 dBFS | -16.83 dBFS | -18.0 | -8.2 |
+| Ash Bloom | -7.31 dBFS | -20.05 dBFS | -18.0 | -7.3 |
+| Signal Void | -6.55 dBFS | -20.72 dBFS | -18.0 | -6.5 |
+| Iron Choir | -11.07 dBFS | -20.78 dBFS | -18.0 | -11.1 |
+| Collapse Cascade | -8.07 dBFS | -19.53 dBFS | -18.0 | -8.1 |
+| Black Horizon | -10.50 dBFS | -19.12 dBFS | -18.0 | -10.2 |
 
-All ten presets stay below the −0.5 dBFS test ceiling (worst: Last
-Transmission, −0.81 dBFS) and below the −1 dBFS limiter ceiling. `master_gain`
-is calibrated per preset to a −19 LUFS target, with Gravity Well at −19.6 LUFS
-because its sub level requires `master_gain <= -7 dB` (COH-006). The resulting
-**0.6 LU spread** is inside the 3 LU target. That is pure gain staging, not
+
+All ten presets stay below the −0.5 dBFS test ceiling and below the −1 dBFS limiter ceiling. `master_gain`
+is calibrated per preset to a **−18 LUFS** target; the resulting **0.0 LU
+spread** is inside the 3 LU target. That is pure gain staging, not
 hidden compression; see `/tmp/opencode/fracture-presets/metrics.csv` for the
 measured table.
 

@@ -23,7 +23,7 @@ const FACTORY_NAMES: [&str; 10] = [
     "Signal Void",
     "Iron Choir",
     "Collapse Cascade",
-    "Last Transmission",
+    "Black Horizon",
 ];
 
 #[test]

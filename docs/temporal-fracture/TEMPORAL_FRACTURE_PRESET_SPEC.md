@@ -127,11 +127,11 @@ nuevas en v2.
 
 | Categoría | Promesa sonora en la nueva identidad | Presets del banco |
 | --- | --- | --- |
-| **Impact** | Ataque físico, sub, silencio y cola | 1 Temporal Shatter |
+| **Impact** | Ataque físico, sub, silencio y cola | 1 Temporal Shatter, 10 Black Horizon |
 | **Drone** | Presión sostenida, gravedad, freeze | 5 Gravity Well, 9 Collapse Cascade |
 | **Pulse** | Micro-pulsos irregulares, no arpegio | 3 Shear Line |
 | **Glass** | Inarmónico, tearing, brillo controlado | 4 Torn Steel |
-| **Noir** | Oscuro, escaso, íntimo, aire | 2 Instability Drift, 10 Last Transmission |
+| **Noir** | Oscuro, escaso, íntimo, aire | 2 Instability Drift |
 | **Cosmic** | Aire, polvo, deriva y desintegración | 6 Ash Bloom |
 | **Collapse** | Freeze, blur, caída y silencio | 7 Signal Void |
 | **Hybrid** | Material + voz/aire + cuerpo modal | 8 Iron Choir |
@@ -356,7 +356,7 @@ comprueba que el resultado tiene exactamente 144 IDs.
 | 7 | **Signal Void** | Collapse | Void | Silencio con forma y cola cortada | D/E | R6 |
 | 8 | **Iron Choir** | Hybrid | Collapse | Metal + coro congelado | B/D | R4 |
 | 9 | **Collapse Cascade** | Drone | Collapse | Pérdida de tiempo por acumulación | C/D/E | R6 |
-| 10 | **Last Transmission** | Noir | Void | Textura escasa, final, aire | D/E | R6 |
+| 10 | **Black Horizon** | Impact | Collapse → Void | Sub, metal, coro congelado y silencio | C/D/E | R6 |
 
 Ninguno reutiliza nombres, valores ni gestos del banco v1. No hay melodías: los
 estímulos son notas aisladas, acordes y controles.
@@ -423,7 +423,7 @@ como “se rompió, cayó y quedó un hueco”, no como “glitch”.
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | -7.2 | Ganancia calibrada R10. |
+| `master_gain` | -10.0 | Ganancia calibrada R10. |
 | `master_width` | 1.05 | Ancho sin perder centro. |
 | `voice_mode` | 0 Poly | Acordes posibles. |
 | `voice_count` | 16 | Polifonía. |
@@ -575,7 +575,7 @@ falla. Debe ser íntimo, oscuro y escaso; sin impacto.
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | -1.6 | Ganancia calibrada R10. |
+| `master_gain` | -1.5 | Ganancia calibrada R10. |
 | `master_width` | 0.95 | Casi mono. |
 | `voice_mode` | 0 Poly | Acordes. |
 | `voice_count` | 16 | Polifonía. |
@@ -688,7 +688,7 @@ respira, sin arpegio ni 1/16 exacto.
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | -1.3 | Ganancia calibrada R10. |
+| `master_gain` | -2.8 | Ganancia calibrada R10. |
 | `master_width` | 1.0 | Centrado. |
 | `voice_mode` | 0 Poly | Acordes. |
 | `voice_count` | 16 | Polifonía. |
@@ -798,7 +798,7 @@ inarmónicos, sin bitcrush ni guitarra distorsionada.
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | -9.6 | Ganancia calibrada R10. |
+| `master_gain` | -11.1 | Ganancia calibrada R10. |
 | `master_width` | 1.0 | Ancho. |
 | `voice_mode` | 0 Poly | Acordes. |
 | `voice_count` | 16 | Polifonía. |
@@ -910,7 +910,7 @@ implosión y un hueco con destino. No es un riser de festival.
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | -7.0 | Ganancia calibrada R10. |
+| `master_gain` | -7.3 | Ganancia calibrada R10. |
 | `master_width` | 1.0 | Centrado. |
 | `voice_mode` | 0 Poly | Acordes. |
 | `voice_count` | 16 | Polifonía. |
@@ -1027,7 +1027,7 @@ una reverb larga; es materia que recuerda.
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | -3.9 | Ganancia calibrada R10. |
+| `master_gain` | -6.0 | Ganancia calibrada R10. |
 | `master_width` | 1.10 | Ancho. |
 | `voice_mode` | 0 Poly | Acordes. |
 | `voice_count` | 16 | Polifonía. |
@@ -1144,7 +1144,7 @@ vacío que sigue sonando. No es un mute ni una reverb que llena.
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | 0.6 | Ganancia calibrada R10. |
+| `master_gain` | -1.6 | Ganancia calibrada R10. |
 | `master_width` | 0.90 | Estrecho. |
 | `voice_mode` | 0 Poly | Acordes. |
 | `voice_count` | 16 | Polifonía. |
@@ -1258,7 +1258,7 @@ cola que no avanza. No es un órgano ni un pad genérico.
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | -8.9 | Ganancia calibrada R10. |
+| `master_gain` | -9.8 | Ganancia calibrada R10. |
 | `master_width` | 1.05 | Ancho. |
 | `voice_mode` | 0 Poly | Acordes. |
 | `voice_count` | 16 | Polifonía. |
@@ -1377,7 +1377,7 @@ caída de centro y recuperación. No es un loop ni una pared.
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | -3.4 | Ganancia calibrada R10. |
+| `master_gain` | -6.3 | Ganancia calibrada R10. |
 | `master_width` | 1.0 | Centrado. |
 | `voice_mode` | 0 Poly | Acordes. |
 | `voice_count` | 16 | Polifonía. |
@@ -1459,120 +1459,71 @@ caída de centro y recuperación. No es un loop ni una pared.
 | `osc_drift` | 0.12 | Deriva. |
 | `macro_*` (6) | 0.5 | Neutros. |
 
-#### 3.4.10 Last Transmission — Noir — Void
+#### 3.4.10 Black Horizon — Impact — Collapse → Void
 
-**Intención.** Textura escasa y final: madera, aire y silencio activo. El oyente
-completa lo que falta; no hay épica.
+**Intención.** El horizonte: una masa grave que aspira, un cuerpo metálico que
+se desgarra, un coro congelado y un silencio que queda después del evento. No
+es un drone estático ni un pad; la gravedad y el tiempo tienen que oírse.
 
 **Identidad y capas.**
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `id_fracture` | 0.90 | Void. |
-| `id_shatter` | 0.10 | Casi nada. |
-| `id_density` | 0.16 | Muy escaso. |
-| `id_instability` | 0.35 | Bajo. |
-| `id_metallic` | 0.30 | Poco. |
-| `id_suction` | 0.20 | Leve. |
-| `id_tearing` | 0.18 | Leve. |
-| `id_collapse` | 0.40 | Freeze parcial. |
-| `id_evolution` | 0.30 | Deriva. |
-| `id_void` | 0.70 | Vacío. |
-| `id_resonance` | 0.40 | Seco. |
-| `layers.a_shatter` | 0.05 | A. |
-| `layers.b_tearing` | 0.15 | B. |
-| `layers.c_suction` | 0.12 | C. |
-| `layers.d_disintegration` | 0.55 | D. |
-| `layers.e_impact_silence` | 0.75 | E. |
+| `id_fracture` | 0.78 | Capa/etapa. |
+| `id_shatter` | 0.35 | Capa/etapa. |
+| `id_density` | 0.35 | Capa/etapa. |
+| `id_instability` | 0.55 | Capa/etapa. |
+| `id_metallic` | 0.65 | Capa/etapa. |
+| `id_suction` | 0.80 | Capa/etapa. |
+| `id_tearing` | 0.65 | Capa/etapa. |
+| `id_collapse` | 0.55 | Capa/etapa. |
+| `id_evolution` | 0.65 | Capa/etapa. |
+| `id_void` | 0.45 | Capa/etapa. |
+| `id_resonance` | 0.75 | Capa/etapa. |
 
-**Motores y valores.**
+**Motores y valores clave.**
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | 4.1 | Ganancia calibrada R10. |
-| `master_width` | 0.92 | Casi mono. |
-| `voice_mode` | 0 Poly | Acordes. |
-| `voice_count` | 16 | Polifonía. |
-| `glide_ms` | 40 | Suave. |
-| `key_track` | 0.50 | Neutro. |
-| `velocity_sens` | 0.40 | Suave. |
-| `aftertouch_collapse` | 0.08 | Leve. |
-| `modwheel_collapse` | 0.08 | Leve. |
-| `df_level` | 0.38 | Sombra. |
-| `df_wave` | 3 Triangle | Suave. |
-| `df_fracture` | 0.12 | Casi limpio. |
-| `df_fold` | 0.0 | Sin fold. |
-| `df_detune` | 4 ct | Estrecho. |
-| `df_sub_level` | 0.12 | Poco. |
-| `df_noise_level` | 0.05 | Aire. |
-| `df_noise_color` | 1 Pink | Suave. |
-| `df_drive` | 0.08 | Limpio. |
-| `cr_level` | 0.38 | Cuerpo. |
-| `cr_material` | 3 Wood | Madera. |
-| `cr_decay_s` | 5.0 | Cola. |
-| `cr_damping` | 0.58 | Oscuro. |
-| `cr_brightness` | 0.28 | Bajo. |
-| `cr_inharmonic` | 0.30 | Madera. |
-| `cr_bow` | 0.25 | Poco arco. |
-| `cr_spread` | 0.50 | Estrecho. |
-| `cr_resonance` | 0.45 | Q. |
-| `ca_on` | true | Aire. |
-| `ca_level` | 0.40 | Presente. |
-| `ca_detune` | 14 ct | Suave. |
-| `ca_voices` | 2 | Dos. |
-| `ca_formant` | 0.30 | Oscuro. |
-| `ca_air` | 0.45 | Aire. |
-| `ca_noise` | 0.22 | Poco. |
-| `ca_evolution` | 0.15 | Deriva. |
-| `ca_spread` | 0.60 | Medio. |
-| `ca_choir` | 0.35 | Coro. |
-| `pt_level` | 0.20 | Casi nada. |
-| `pt_character` | 3 Breath | Aire. |
-| `pt_decay_ms` | 550 | Largo. |
-| `pt_random` | 0.15 | Variación. |
-| `pt_resonator_send` | 0.60 | Alimenta CR. |
-| `tm_rate_hz` | 0.15 | Muy lento. |
-| `tm_sync` | false | Free-run. |
-| `tm_shape` | 1 Triangle | Suave. |
-| `tm_pitch_depth` | 0.03 | Leve. |
-| `tm_cutoff_depth` | 0.08 | Leve. |
-| `tm_chaos` | 0.05 | Bajo. |
-| `tm_step_count` | 8 | Ocho. |
-| `tm_step_smooth` | 0.60 | Suave. |
-| `tm2_rate_hz` | 0.04 | Deriva. |
-| `tm2_depth` | 0.18 | Deriva. |
-| `tc_amount` | 0.40 | Colapso. |
-| `tc_freeze` | false | Sin freeze. |
-| `tc_time` | 0.45 | Delay. |
-| `tc_feedback` | 0.45 | Cola. |
-| `tc_diffusion` | 0.65 | Difusión. |
-| `tc_damping` | 0.60 | Oscuro. |
-| `tc_blur` | 0.45 | Smear. |
-| `tc_mix` | 0.30 | Wet. |
-| `tc_routing` | 1 Send | Paralelo. |
-| `chain_drive` | 0.05 | Limpio. |
-| `chain_tone` | -0.12 | Oscuro. |
-| `chain_eq_high_db` | -2.0 | Damping. |
-| `chorus_mix` | 0.05 | Casi nada. |
-| `reverb_mode` | 1 Hall | Hall. |
-| `reverb_size` | 0.80 | Grande. |
-| `reverb_decay_s` | 8.0 | Largo. |
-| `reverb_damping` | 0.65 | Oscuro. |
-| `reverb_predelay_ms` | 100 | Separación. |
-| `reverb_mix` | 0.36 | Espacio. |
-| `reverb_width` | 0.85 | Ancho. |
-| `limiter_on` | true | Protección. |
-| `limiter_ceiling_db` | -1.0 | Techo. |
-| `oversample` | 1 2× | Calidad. |
-| `quality` | 1 Normal | Perfil. |
-| `rng_seed` | 3110 | Reproducible. |
-| `resonator_modes` | 8 | Ocho. |
-| `smoothing_ms` | 15 | Suave. |
-| `phase_random` | 0.30 | Variación. |
-| `osc_drift` | 0.08 | Deriva. |
-| `macro_*` (6) | 0.5 | Neutros. |
+| `df_level` | 0.72 | Fuente. |
+| `df_wave` | 0 | Wave. |
+| `df_fracture` | 0.55 | Fracture. |
+| `df_fold` | 0.4 | Fold. |
+| `df_sub_level` | 0.85 | Sub. |
+| `df_noise_level` | 0.18 | Noise. |
+| `cr_level` | 0.8 | CR level. |
+| `cr_material` | 2 | Material. |
+| `cr_decay_s` | 8.0 | Decay. |
+| `cr_brightness` | 0.7 | Brightness. |
+| `cr_inharmonic` | 0.72 | Inharmonic. |
+| `cr_bow` | 0.25 | Bow. |
+| `cr_resonance` | 0.8 | Q. |
+| `ca_level` | 0.6 | CA level. |
+| `ca_choir` | 0.55 | Choir. |
+| `ca_air` | 0.9 | Air. |
+| `ca_noise` | 0.45 | Noise. |
+| `pt_level` | 0.65 | PT level. |
+| `pt_character` | 4 | Character. |
+| `pt_decay_ms` | 180.0 | PT decay. |
+| `tc_amount` | 0.55 | Collapse. |
+| `tc_blur` | 0.6 | Blur. |
+| `tc_mix` | 0.38 | TC mix. |
+| `reverb_decay_s` | 9.0 | Reverb decay. |
+| `reverb_mix` | 0.45 | Reverb mix. |
+| `master_gain` | -9.5 | Master. |
 
----
+**Objetivo espectral.** Sub 20–60 Hz dominante; low-mid con cuerpo; mid con
+material; high-mid con tearing y shards; high con aire y cola. El sub no debe
+enmascarar el metal ni el silencio.
+
+**Comportamiento.** Ataque con shatter y breath; sub drop e implosión; el
+cuerpo metálico se abre; un hueco de 150–350 ms; la reverb se duckea; el freeze
+deja una cola que no vuelve al estado anterior. El preset es la referencia
+cinematográfica del banco, no una receta de melodía.
+
+**Evitar.** Riser de festival, reverb wash, drone estático, sub sin destino,
+metal que suena a bitcrush.
+
 
 ## 4. Init, identidad y mapeos
 

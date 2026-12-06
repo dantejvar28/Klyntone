@@ -405,6 +405,8 @@ pub struct IdentityEngine {
     tear_low_l: f32,
     tear_low_r: f32,
     event_env: f32,
+    gap_env: f32,
+    gap_timer: f32,
     event_pan: f32,
     event_pitch: f32,
     sub_phase: f32,
@@ -449,6 +451,8 @@ impl IdentityEngine {
             tear_low_l: 0.0,
             tear_low_r: 0.0,
             event_env: 0.0,
+            gap_env: 0.0,
+            gap_timer: 0.0,
             event_pan: 0.0,
             event_pitch: 0.0,
             sub_phase: 0.0,
@@ -503,6 +507,8 @@ impl IdentityEngine {
         self.tear_low_l = 0.0;
         self.tear_low_r = 0.0;
         self.event_env = 0.0;
+        self.gap_env = 0.0;
+        self.gap_timer = 0.0;
         self.sub_env = 0.0;
         self.sub_drop = 0.0;
         self.impact_env = 0.0;
@@ -616,6 +622,8 @@ impl IdentityEngine {
                 self.burst_timer = 0.0;
                 self.burst_interval = event.duration_s * self.sample_rate;
                 self.event_env = 1.0;
+                self.gap_env = 0.0;
+                self.gap_timer = 0.0;
                 self.event_pan = event.pan;
                 self.event_pitch = event.pitch;
                 if event.impact {
@@ -651,7 +659,14 @@ impl IdentityEngine {
                     }
                 }
                 self.event_env = sanitize(self.event_env).clamp(0.0, 1.0);
-                let gate = (1.0 - a_depth * (1.0 - self.event_env)) * (1.0 + 0.35 * a_depth);
+                if self.gap_timer > 0.0 {
+                    self.gap_timer -= 1.0;
+                    if self.gap_timer <= 0.0 {
+                        self.gap_env = 1.0;
+                    }
+                }
+                self.gap_env *= 0.998;
+                let gate = 1.0 - a_depth * self.gap_env;
                 wet_l *= gate;
                 wet_r *= gate;
                 let white = self.noise.next_white();
