@@ -706,9 +706,33 @@ impl SawTear {
     /// Adds the tear colouring, gate, saturation, roughness and resonator tail.
     /// Allocation-free and clock-advanced once per sample.
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
-        let frames = input.len().min(output.len());
+        self.process_inner(input, output, None);
+    }
+
+    /// Like [`Self::process`], and also writes the per-sample cut gate to
+    /// `gate_out` (`1.0` open, `1 - depth` in the hole).
+    ///
+    /// T4 uses this to duck the whole voice: the gate is the same one applied
+    /// inside the tear, so the dry body and the wet layer close together.
+    /// `input` may alias `output` as long as `gate_out` is disjoint.
+    /// Allocation-free and clock-advanced once per sample.
+    pub fn process_with_gate(&mut self, input: &[f32], output: &mut [f32], gate_out: &mut [f32]) {
+        self.process_inner(input, output, Some(gate_out));
+    }
+
+    fn process_inner(
+        &mut self,
+        input: &[f32],
+        output: &mut [f32],
+        mut gate_out: Option<&mut [f32]>,
+    ) {
+        let gate_frames = gate_out.as_ref().map_or(usize::MAX, |gates| gates.len());
+        let frames = input.len().min(output.len()).min(gate_frames);
         if !self.prepared {
             output[..frames].fill(0.0);
+            if let Some(gates) = gate_out.as_deref_mut() {
+                gates[..frames].fill(0.0);
+            }
             return;
         }
         let mix = self.settings.mix;
@@ -728,6 +752,9 @@ impl SawTear {
             let shaped = self.peaking.process(high);
             let rate = self.clock.rate_hz();
             let cut = self.gate.gain(self.clock.phase(), rate);
+            if let Some(gates) = gate_out.as_deref_mut() {
+                gates[index] = cut;
+            }
             let gated = shaped * cut;
             let saturated = (gated * self.drive).tanh() * self.makeup;
             let white = self.noise.next_white();
@@ -755,6 +782,11 @@ impl SawTear {
         }
         if frames < output.len() {
             output[frames..].fill(0.0);
+        }
+        if let Some(gates) = gate_out
+            && frames < gates.len()
+        {
+            gates[frames..].fill(0.0);
         }
     }
 

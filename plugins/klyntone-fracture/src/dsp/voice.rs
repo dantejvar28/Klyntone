@@ -171,6 +171,7 @@ pub struct Voice {
     scratch_pt_l: [f32; CONTROL_BLOCK],
     scratch_pt_r: [f32; CONTROL_BLOCK],
     scratch_tear: [f32; CONTROL_BLOCK],
+    scratch_tear_gate: [f32; CONTROL_BLOCK],
     tear: SawTear,
     last_tear: TearSettings,
     tear_enabled: bool,
@@ -239,6 +240,7 @@ impl Voice {
             scratch_pt_l: [0.0; CONTROL_BLOCK],
             scratch_pt_r: [0.0; CONTROL_BLOCK],
             scratch_tear: [0.0; CONTROL_BLOCK],
+            scratch_tear_gate: [0.0; CONTROL_BLOCK],
             tear: SawTear::new(TearSettings::saw_tear()),
             last_tear: TearSettings::saw_tear(),
             tear_enabled: true,
@@ -801,13 +803,18 @@ impl Voice {
         self.df
             .render_add(&mut self.scratch_df[..n], n, mods, &params.df);
 
-        // Saw Tear: additive layer fed by the dry DF saw. The dry copy keeps
-        // feeding CR below, so the gesture never replaces the voice body.
-        // With `id_tearing == 0` this branch is skipped (exact bypass).
+        // Saw Tear: the exported gate ducks the whole voice, matching the
+        // auditions where the decelerating tremolo shapes the full mix. The
+        // dry DF copy still feeds CR unchanged, and the gated wet layer is
+        // added on top. With `id_tearing == 0` this branch is skipped (exact
+        // bypass).
         let tear_active = self.tear_enabled && params.identity.tearing > 0.0;
         if tear_active {
-            self.scratch_tear[..n].copy_from_slice(&self.scratch_df[..n]);
-            self.tear.process_in_place(&mut self.scratch_tear[..n]);
+            self.tear.process_with_gate(
+                &self.scratch_df[..n],
+                &mut self.scratch_tear[..n],
+                &mut self.scratch_tear_gate[..n],
+            );
             self.tear_elapsed_s += n as f32 / self.render_rate;
         }
 
@@ -884,10 +891,16 @@ impl Voice {
             let ambient_l = dry + attack_l + body_l + air_l;
             let ambient_r = dry + attack_r + body_r + air_r;
             let (out_l, out_r) = if tear_active {
+                // `g` is 1 open and `1 - depth` in the hole. Squaring it
+                // deepens the floor without breaking the smooth edges, so the
+                // whole body (not only the wet layer) closes like the auditions.
+                let gated = self.scratch_tear_gate[i];
+                let shaped = gated * gated;
+                let duck = 1.0 - params.identity.tearing * (1.0 - shaped);
                 let tear = self.scratch_tear[i] * params.identity.tearing * TEAR_SEND_TRIM * amp;
                 (
-                    flush_denormal((ambient_l + tear) * pan_l),
-                    flush_denormal((ambient_r + tear) * pan_r),
+                    flush_denormal((ambient_l * duck + tear) * pan_l),
+                    flush_denormal((ambient_r * duck + tear) * pan_r),
                 )
             } else {
                 (

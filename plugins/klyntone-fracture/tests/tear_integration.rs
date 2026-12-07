@@ -1,8 +1,8 @@
-//! T4 integration tests for the per-voice Saw Tear.
+//! T4/T6 integration tests for the per-voice Saw Tear.
 //!
 //! The tests exercise the real engine (`Engine` → `VoiceManager` → `Voice`)
 //! with the three factory Saw Tear presets. WAVs are written to
-//! `/tmp/opencode/fracture-saw-tear-t4/`, outside the repository.
+//! `/tmp/opencode/fracture-saw-tear-cuts/`, outside the repository.
 //!
 //! ```text
 //! cargo test --release --test tear_integration -- --nocapture
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use klyntone_fracture::dsp::identity::tear::{TearClock, TearGate, TearSettings};
 use klyntone_fracture::dsp::{Engine, ModFrame, NoteContext, SharedState, SynthEvent};
 use klyntone_fracture::dsp::{TransportSnapshot, Voice};
-use klyntone_fracture::params::{FractureParams, FractureParamsNicePlug};
+use klyntone_fracture::params::{FractureParams, FractureParamsNicePlug, IdentityParams};
 use klyntone_fracture::presets::{apply_preset, presets};
 use nice_plug::context::gui::GuiContextInner;
 use nice_plug::params::internals::ParamPtr;
@@ -27,7 +27,7 @@ const BLOCK: usize = 512;
 const PRESETS: [&str; 3] = ["Saw Tear", "Razor Shard", "Saw Tear Hybrid"];
 
 fn output_dir() -> PathBuf {
-    PathBuf::from("/tmp/opencode/fracture-saw-tear-t4")
+    PathBuf::from("/tmp/opencode/fracture-saw-tear-cuts")
 }
 
 struct TestGui;
@@ -164,6 +164,12 @@ fn max_abs_diff(left: &[f32], right: &[f32]) -> f32 {
     left.iter()
         .zip(right)
         .fold(0.0_f32, |value, (a, b)| value.max((a - b).abs()))
+}
+
+fn max_abs_delta(signal: &[f32]) -> f32 {
+    signal
+        .windows(2)
+        .fold(0.0_f32, |value, pair| value.max((pair[1] - pair[0]).abs()))
 }
 
 fn write_wav(path: &Path, left: &[f32], right: &[f32]) {
@@ -303,6 +309,122 @@ impl Analyzer {
         }
         ((band_2_8 / total) as f32, (band_8_16 / total) as f32)
     }
+
+    /// Short-time 2–8 kHz envelope at `hop` samples, in dB.
+    ///
+    /// Frames are Hann-windowed FFTs; the value is the band power at each hop,
+    /// which is what the ear follows when the gate opens and closes.
+    fn envelope_2_8(&self, signal: &[f32], hop: usize) -> Vec<f32> {
+        let bin_hz = SAMPLE_RATE as f64 / self.size as f64;
+        let mut re = vec![0.0_f32; self.size];
+        let mut im = vec![0.0_f32; self.size];
+        let mut envelope = Vec::new();
+        let mut start = 0usize;
+        while start + self.size <= signal.len() {
+            for (index, (real, imag)) in re.iter_mut().zip(im.iter_mut()).enumerate() {
+                *real = signal[start + index] * self.window[index];
+                *imag = 0.0;
+            }
+            self.fft(&mut re, &mut im);
+            let mut band = 0.0_f64;
+            for (bin, (real, imag)) in re.iter().zip(&im).enumerate() {
+                let frequency = bin as f64 * bin_hz;
+                if (2_000.0..8_000.0).contains(&frequency) {
+                    band += f64::from(*real).powi(2) + f64::from(*imag).powi(2);
+                }
+            }
+            envelope.push((10.0 * band.max(1.0e-20).log10()) as f32);
+            start += hop;
+        }
+        envelope
+    }
+}
+
+/// Envelope dips detected on the full voice mix.
+struct DipMetrics {
+    /// Dip depth in dB for every cut, in time order.
+    depths: Vec<f32>,
+    /// Number of detected cuts whose minimum falls in each 0.75 s window.
+    window_counts: Vec<usize>,
+    /// End time of each dip, in seconds.
+    times: Vec<f32>,
+}
+
+/// Detects full-mix 2–8 kHz envelope holes and measures how deep they are.
+///
+/// A cut starts when the envelope falls 6 dB below the local open level (max
+/// of the previous 300 ms) and ends when it climbs back within 3 dB of it. The
+/// depth is the open reference minus the hole minimum. Reverb and body tails
+/// that stay open reduce the depth instead of being hidden by the detector.
+fn full_mix_dips(mono: &[f32], seconds: f32) -> DipMetrics {
+    const HOP: usize = 128;
+    const START_DB: f32 = 6.0;
+    const END_DB: f32 = 3.0;
+    const MIN_DEPTH_DB: f32 = 6.0;
+    const WINDOW_S: f32 = 0.75;
+    let analyzer = Analyzer::new(512);
+    let envelope = analyzer.envelope_2_8(mono, HOP);
+    let frame_s = HOP as f32 / SAMPLE_RATE as f32;
+    let peak_span = (0.30 / frame_s).ceil() as usize;
+    let windows = (seconds / WINDOW_S).ceil() as usize;
+    let mut window_counts = vec![0usize; windows];
+    let mut depths = Vec::new();
+    let mut times = Vec::new();
+    let mut in_dip = false;
+    let mut dip_frames = 0usize;
+    let mut reference = 0.0_f32;
+    let mut minimum = 0.0_f32;
+    let mut dip_end_s = 0.0_f32;
+
+    for (index, &level) in envelope.iter().enumerate() {
+        let time_s = index as f32 * frame_s;
+        // Skip the attack, where the envelope ramps up and would fake a cut.
+        if time_s < 0.20 {
+            continue;
+        }
+        let from = index.saturating_sub(peak_span);
+        let open = envelope[from..=index]
+            .iter()
+            .fold(f32::NEG_INFINITY, |value, sample| value.max(*sample));
+        if !in_dip {
+            if level < open - START_DB {
+                in_dip = true;
+                dip_frames = 1;
+                reference = open;
+                minimum = level;
+            }
+        } else {
+            dip_frames += 1;
+            minimum = minimum.min(level);
+            if level > reference - END_DB {
+                let depth = reference - minimum;
+                if depth >= MIN_DEPTH_DB && dip_frames >= 2 {
+                    depths.push(depth);
+                    times.push(dip_end_s);
+                    let window = (dip_end_s / WINDOW_S).floor() as usize;
+                    if window < window_counts.len() {
+                        window_counts[window] += 1;
+                    }
+                }
+                in_dip = false;
+            }
+        }
+        dip_end_s = time_s;
+    }
+    DipMetrics {
+        depths,
+        window_counts,
+        times,
+    }
+}
+
+fn median(values: &[f32]) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    sorted[sorted.len() / 2]
 }
 
 /// Gate onsets per 0.75 s window for the tear settings mapped from a preset.
@@ -480,6 +602,70 @@ fn note_off_tail_is_finite_and_decays() {
     );
 }
 
+/// The gate must duck the whole voice, not just the wet layer: the full-mix
+/// 2–8 kHz envelope has deep cuts that decelerate, while `id_tearing = 0`
+/// stays flat.
+#[test]
+fn full_mix_gate_dips_decelerate() {
+    let seconds = 5.0_f32;
+    let events = [
+        (0usize, Ev::On { note: 48, id: 0 }),
+        (
+            (4.0 * SAMPLE_RATE as f32) as usize,
+            Ev::Off { note: 48, id: 0 },
+        ),
+    ];
+    for name in PRESETS {
+        let params = load(name);
+        let (left, right) = render(params, seconds, &events);
+        let mono: Vec<f32> = left
+            .iter()
+            .zip(&right)
+            .map(|(l, r)| 0.5 * (l + r))
+            .collect();
+        let dips = full_mix_dips(&mono, seconds);
+        let depth = median(&dips.depths);
+        let decelerating = dips.window_counts.last().copied().unwrap_or(0)
+            < dips.window_counts.first().copied().unwrap_or(0);
+        println!(
+            "{name}: full-mix dips {} median {depth:.1} dB, windows {:?}",
+            dips.depths.len(),
+            dips.window_counts
+        );
+        assert!(
+            depth >= 10.0,
+            "{name}: median full-mix dip {depth:.1} dB is below 10 dB"
+        );
+        assert!(
+            decelerating,
+            "{name}: cuts do not decrease across 0.75 s windows"
+        );
+
+        // Control: tear off and the whole v2 identity insert bypassed. This
+        // isolates the un-gated voice; leaving the metallic combs running would
+        // add source-level comb dips unrelated to the tear gate.
+        let mut control = params;
+        control.identity = IdentityParams::default();
+        let (left, right) = render(control, seconds, &events);
+        let mono: Vec<f32> = left
+            .iter()
+            .zip(&right)
+            .map(|(l, r)| 0.5 * (l + r))
+            .collect();
+        let control_dips = full_mix_dips(&mono, seconds);
+        let control_depth = median(&control_dips.depths);
+        println!(
+            "{name}: no-tear control median dip {control_depth:.1} dB ({} dips at {:?})",
+            control_dips.depths.len(),
+            control_dips.times
+        );
+        assert!(
+            control_depth < 2.0,
+            "{name}: no-tear control still dips {control_depth:.1} dB"
+        );
+    }
+}
+
 /// Renders the three factory presets, writes WAVs and checks plan §9.2 ranges.
 #[test]
 fn factory_presets_render_with_tear_metrics() {
@@ -488,10 +674,10 @@ fn factory_presets_render_with_tear_metrics() {
     let analyzer = Analyzer::new(8192);
     let seconds = 5.0_f32;
     let events = [
-        (0usize, Ev::On { note: 60, id: 0 }),
+        (0usize, Ev::On { note: 48, id: 0 }),
         (
             (4.0 * SAMPLE_RATE as f32) as usize,
-            Ev::Off { note: 60, id: 0 },
+            Ev::Off { note: 48, id: 0 },
         ),
     ];
 
@@ -516,19 +702,22 @@ fn factory_presets_render_with_tear_metrics() {
         let cuts = cut_windows(settings, seconds);
         let decreasing = cuts.last().copied().unwrap_or(0) < cuts.first().copied().unwrap_or(0);
         any_cut_decay |= decreasing;
+        let dips = full_mix_dips(&mono, seconds);
+        let dip_depth = median(&dips.depths);
+        let max_delta = max_abs_delta(&left).max(max_abs_delta(&right));
 
         let file = output.join(format!("{}.wav", name.to_lowercase().replace(' ', "-")));
         write_wav(&file, &left, &right);
 
         println!(
-            "{name}: peak {peak_db:.2} dBFS, rms {rms_db:.2} dBFS, 2-8k {:.1}%, 8-16k {:.1}%, cuts/0.75s {:?} -> {}",
+            "{name}: peak {peak_db:.2} dBFS, rms {rms_db:.2} dBFS, 2-8k {:.1}%, 8-16k {:.1}%, cuts/0.75s {:?}, median dip {dip_depth:.1} dB, max delta {max_delta:.4} -> {}",
             share_2_8 * 100.0,
             share_8_16 * 100.0,
             cuts,
             file.display()
         );
         rows.push((
-            name, peak_db, rms_db, share_2_8, share_8_16, cuts, decreasing,
+            name, peak_db, rms_db, share_2_8, share_8_16, cuts, decreasing, dip_depth, max_delta,
         ));
 
         assert!(
@@ -549,11 +738,15 @@ fn factory_presets_render_with_tear_metrics() {
         "no variant shows fewer cuts in the last 0.75 s window"
     );
 
-    println!("\npreset,peak_dbfs,rms_dbfs,share_2_8,share_8_16,cuts,cuts_decreasing");
-    for (name, peak_db, rms_db, share_2_8, share_8_16, cuts, decreasing) in rows {
+    println!(
+        "\npreset,peak_dbfs,rms_dbfs,share_2_8,share_8_16,cuts,cuts_decreasing,median_dip_db,max_delta"
+    );
+    for (name, peak_db, rms_db, share_2_8, share_8_16, cuts, decreasing, dip_depth, max_delta) in
+        rows
+    {
         let cuts: Vec<String> = cuts.iter().map(usize::to_string).collect();
         println!(
-            "{name},{peak_db:.2},{rms_db:.2},{:.3},{:.3},[{}],{decreasing}",
+            "{name},{peak_db:.2},{rms_db:.2},{:.3},{:.3},[{}],{decreasing},{dip_depth:.1},{max_delta:.4}",
             share_2_8,
             share_8_16,
             cuts.join(" "),
