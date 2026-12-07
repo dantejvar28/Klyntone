@@ -1,4 +1,4 @@
-//! WP14 loudness and mono compatibility of the ten QA renders (AQ-08, AQ-11,
+//! WP14 loudness and mono compatibility of the thirteen QA renders (AQ-08, AQ-11,
 //! I-MONO-01/02).
 //!
 //! This is an `#[ignore]` release check because it needs the rendered WAVs and
@@ -12,8 +12,7 @@
 //! `FRACTURE_RENDER_DIR` overrides the render directory. Integrated loudness
 //! and true peak come from `ffmpeg ebur128=peak=true`; stereo correlation and
 //! the mono fold are computed from the 16-bit PCM samples. The factory bank is
-//! gain-staged to the −18 LUFS target (Gravity Well and Signal Void floor at
-//! −20 LUFS for the sub/void headroom rule), so the test gates the 3 LU spread
+//! gain-staged to the −18 LUFS target, so the test gates the 3 LU spread
 //! target from the test plan instead of only reporting it.
 
 use std::fs;
@@ -179,13 +178,13 @@ fn ebur128(path: &Path) -> (f64, f64) {
 
 #[test]
 #[ignore = "needs the rendered WAVs and ffmpeg; run explicitly"]
-fn ten_renders_report_loudness_true_peak_and_mono_compatibility() {
+fn thirteen_renders_report_loudness_true_peak_and_mono_compatibility() {
     let directory = render_dir();
     let files = wav_files(&directory);
     assert_eq!(
         files.len(),
-        10,
-        "expected 10 QA WAVs in {}, found {}; run render_presets first",
+        13,
+        "expected 13 QA WAVs (Init + 13 factory presets; Init is not rendered) in {}, found {}; run render_presets first",
         directory.display(),
         files.len()
     );

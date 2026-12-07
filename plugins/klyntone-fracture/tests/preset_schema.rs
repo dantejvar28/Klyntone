@@ -1,7 +1,7 @@
 //! WP12 preset-bank schema and contract tests.
 //!
-//! The embedded bank must contain `Init` plus the ten original presets, each
-//! with exactly the frozen 144 native IDs. The parser stays tolerant for user
+//! The embedded bank must contain `Init` plus the thirteen original presets,
+//! each with exactly the frozen 144 native IDs. The parser stays tolerant for user
 //! banks (unknown IDs, missing IDs, numeric strings) but rejects duplicate
 //! names and inconsistent macro blocks.
 
@@ -13,7 +13,7 @@ use klyntone_fracture::presets::{
     parse_bank, presets,
 };
 
-const FACTORY_NAMES: [&str; 10] = [
+const FACTORY_NAMES: [&str; 13] = [
     "Temporal Shatter",
     "Instability Drift",
     "Shear Line",
@@ -24,16 +24,19 @@ const FACTORY_NAMES: [&str; 10] = [
     "Iron Choir",
     "Collapse Cascade",
     "Black Horizon",
+    "Saw Tear",
+    "Razor Shard",
+    "Saw Tear Hybrid",
 ];
 
 #[test]
-fn embedded_bank_has_init_plus_ten_presets() {
+fn embedded_bank_has_init_plus_thirteen_presets() {
     let bank = bank();
     assert_eq!(bank.schema, PRESET_SCHEMA);
     assert_eq!(bank.version, PRESET_VERSION);
     assert_eq!(bank.categories, CATEGORY_NAMES);
-    assert_eq!(bank.presets.len(), 11);
-    assert_eq!(presets().len(), 11);
+    assert_eq!(bank.presets.len(), 14);
+    assert_eq!(presets().len(), 14);
 
     assert_eq!(bank.presets[0].name, "Init");
     assert_eq!(bank.presets[0].category, "Hybrid");
@@ -44,7 +47,7 @@ fn embedded_bank_has_init_plus_ten_presets() {
         .iter()
         .map(|preset| preset.name.as_str())
         .collect();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 14);
     for name in FACTORY_NAMES {
         assert!(names.contains(name), "missing preset {name}");
     }
@@ -261,7 +264,7 @@ fn parser_rejects_foreign_schema_version_and_value_format() {
 
 #[test]
 fn every_preset_category_has_a_valid_promise() {
-    // The ten factory presets cover the eight categories without collapsing
+    // The thirteen factory presets cover the eight categories without collapsing
     // into a single pad: each category from the spec appears at least once.
     let used: BTreeSet<&str> = presets()
         .iter()

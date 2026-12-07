@@ -113,7 +113,7 @@ reescriben los motores del baseline: los usan como fuentes y cuerpos.
 | UI | Página IDENTITY con los 11 controles, cobertura 144 y browser con scroll/barra | `ui_parameter_coverage`/`ui_layout`/`ui_snapshot`/`preset_browser_scrolls...` |
 | Tests | Contrato, scheduler, bypass, insert, presets, UI y render | **229 pasan, 0 fallan, 8 QA ignorados**; `identity_contract` 7/7, `preset_render` 3/3, `preset_cycles` 1/1, UI 21/21 |
 | Calidad | `cargo fmt --check`, `clippy --all-targets -D warnings`, `presets/validate.py` | limpios |
-| Loudness | 10 renders v2 calibrados | −18,0 LUFS; **0,0 LU** de spread; true peak máx −6,5 dBFS |
+| Loudness | 10 renders v2 calibrados | −18,0..−17,2 LUFS; **0,8 LU** de spread; true peak máx −6,8 dBFS |
 | CPU | 16 voces, 2×, 8 modos, APU de 4 núcleos | bypass 58,3 % · identidad 63,6 % de un núcleo |
 
 ### 2.5 Renders aislados R1–R6
@@ -135,10 +135,10 @@ Bandas en dB relativos al total. La correlación L/R del full fracture es 0,81 y
 la pérdida al sumar a mono es −0,4 dB; el collapse baja a 0,66/−0,8 dB. Todos
 los renders son finitos y quedan por debajo de full scale sin limiter externo.
 
-El banco v2 de 10 presets se calibró a **−18 LUFS**: spread integrado **0,0 LU**,
-true peak máximo −6,5 dBFS y mono Δ ≤ 1,52 dB. `Black Horizon` es el preset de
-referencia cinematográfica y queda en −18,0 LUFS con true peak −10,2 dBFS.
-Esto cumple el gate AQ-08 de ≤ 3 LU.
+El banco v2 de 10 presets se calibró a **−18 LUFS**: spread integrado **0,8 LU**
+(−18,0..−17,2), true peak máximo −6,8 dBFS y mono Δ ≤ 1,52 dB.
+`Black Horizon` es el preset de referencia cinematográfica y queda en −17,6
+LUFS con true peak −10,2 dBFS. Esto cumple el gate AQ-08 de ≤ 3 LU.
 
 ### 2.6 Probe y bundle v2
 
@@ -153,6 +153,45 @@ Esto cumple el gate AQ-08 de ≤ 3 LU.
 
 El baseline v0.2.1 sigue siendo la referencia empaquetada. La validación
 perceptual, la escucha A/B, el host/DAW manual y el AppImage final son R10.
+
+### 2.7 Saw Tear implementado (T1–T6)
+
+El gesto **Saw Tear** está implementado de extremo a extremo:
+
+- **DSP por voz:** `TearClock` (curva de desaceleración analítica), `TearGate`
+  (cortes con edge suave) y `SawTear` (paso alto, realce 2–5 kHz, saturación,
+  ruido filtrado y cuatro resonadores inarmónicos) viven en cada `Voice`.
+- **Bypass exacto:** con `id_tearing = 0` la rama del tear se omite y la voz es
+  bit-idéntica al path previo.
+- **Límite de polifonía:** el `VoiceManager` decide el presupuesto en note-on y
+  permite como máximo **8 voces con tear simultáneo**; el resto sigue sonando
+  sin la capa aditiva.
+- **Telemetría/UI:** `SharedState` publica tasa inicial/final, duración, tasa
+  instantánea, fase, profundidad y número de voces con tear. La página IDENTITY
+  muestra `TEAR 19.0->4.1 Hz · 2.7 s · D 0.82` y `TEAR VOICES n/8` como
+  readouts de solo lectura, sin knobs nuevos ni cambios de contrato.
+- **Presets:** banco de 14 (`Init + 13`) con tres variantes experimentales:
+
+| Preset | Categoría | Tear | Duty | Depth |
+| --- | --- | --- | ---: | ---: |
+| Saw Tear | Glass | 19 → 4,1 Hz en 2,7 s | 0,64 | 0,82 |
+| Razor Shard | Glass | 26 → 3,1 Hz en 3,0 s | 0,52 | 0,96 |
+| Saw Tear Hybrid | Hybrid | 22 → 3,7 Hz en 2,8 s | 0,59 | 0,88 |
+
+Evidencia automatizada de T4/T6 (48 kHz, 5 s, tres presets):
+
+| Preset | Peak dBFS | RMS dBFS | 2–8 kHz | 8–16 kHz | Cortes por 0,75 s | Frenan |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| Saw Tear | −13,2 | −23,5 | 31,2 % | 2,4 % | 13, 9, 6, 4, 3, 3, 2 | sí |
+| Razor Shard | −15,4 | −22,6 | 43,2 % | 2,0 % | 17, 12, 7, 4, 2, 2, 2 | sí |
+| Saw Tear Hybrid | −14,1 | −23,2 | 35,2 % | 1,8 % | 15, 10, 7, 3, 3, 3, 2 | sí |
+
+`tear_integration` 5/5 (bypass bit-exacto, determinismo, cola de note-off, tope
+de 8 voces y métricas de los tres presets), `tear_performance` 16 voces con
+tear a **≈6× tiempo real** (5,9–6,1× en este host) y máximo **8** voces, y la
+suite `--lib` 124/124.
+T7 queda con la evidencia automatizada cerrada; **falta la A/B humana** para
+decidir si las tres variantes se promueven o se retiran.
 
 ## 3. Estado WP0–WP14
 

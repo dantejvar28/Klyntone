@@ -14,7 +14,7 @@ member of the Klyntone DAW workspace and must not be added to the root
   (15), Cinematic Resonance (14), Cosmic Atmosphere (13), Procedural Transient
   (9), Temporal Modulation (18), Temporal Collapse (15), Chain (17) and
   Advanced (11). `tests/parameter_contract.rs` is the gate.
-- **11 presets**: the factory `Init` plus ten read-only sound-design presets
+- **14 presets**: the factory `Init` plus thirteen read-only sound-design presets
   (`presets/presets.json`, validated by `presets/validate.py`).
 - **Full engine**: Digital Fracture, Cinematic Resonance, Cosmic Atmosphere,
   Procedural Transient, Temporal Modulation, Temporal Collapse and the output
@@ -123,7 +123,7 @@ deliverable.
 
 ## QA renders
 
-The ten sound-design presets are rendered offline to stereo 48 kHz / 16-bit
+The thirteen sound-design presets are rendered offline to stereo 48 kHz / 16-bit
 WAV (10 s each) with the C3/E3/G3/C4 gesture and slower overlapping variations
 for Drone/Noir/Glass presets:
 
@@ -136,16 +136,16 @@ Output, per-preset peak/RMS/DC metrics and reproduction notes are in
 are regenerable QA artifacts (`.gitignore`d), not product content; the plugin
 never reads audio files.
 
-Loudness, true peak, stereo correlation and mono compatibility of those ten
+Loudness, true peak, stereo correlation and mono compatibility of those thirteen
 WAVs are measured with `ffmpeg ebur128=peak=true` and a PCM fold:
 
 ```sh
 cargo test --release --test loudness_mono -- --ignored --nocapture
 ```
 
-All ten renders are below 0 dBFS true peak, correlate positively in mono
-(+0.389..+0.956) and lose at most 1.58 dB in the mono fold. The integrated
-loudness spread is 2.0 LU (−20.0..−18.0 LUFS), inside the 3 LU test-plan
+All thirteen renders are below 0 dBFS true peak, correlate positively in mono
+(+0.408..+0.966) and lose at most 1.53 dB in the mono fold. The integrated
+loudness spread is 0.8 LU (−18.0..−17.2 LUFS), inside the 3 LU test-plan
 target; the gain staging lives in the factory presets.
 
 ## Sample-rate and preset-cycle gates

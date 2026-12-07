@@ -4,7 +4,7 @@ Sintetizador cinematográfico autónomo para Klyntone. **Baseline implementado y
 empaquetado: Fracture v0.2.1 para Linux x86_64** (contrato de 133 IDs, 6 macros
 legacy y 11 presets). **Target v2 “Cinematic Temporal Distortion”: implementado y empaquetado
 localmente, pendiente de validación perceptual y host/DAW** (144 IDs,
-11 controles de identidad, capas A–E y ola R0–R10). La evidencia de release está en
+11 controles de identidad, 14 presets, capas A–E y ola R0–R10). La evidencia de release está en
 [STATUS](TEMPORAL_FRACTURE_STATUS.md).
 
 ## Baseline v0.2.1 vs target v2
@@ -12,7 +12,7 @@ localmente, pendiente de validación perceptual y host/DAW** (144 IDs,
 | Dimensión | Baseline v0.2.1 (implementado) | Target v2 (en árbol de trabajo) |
 | --- | --- | --- |
 | Estado | Release candidate Linux x86_64; WP0–WP14 cerrados (WP14 con desviaciones documentadas) | Implementado y empaquetado local: 144 IDs, motor de identidad, presets v2, página IDENTITY, bundle y probe; pendiente R10 perceptual y host/DAW |
-| Contrato | 133 IDs host y schema v1; 11 presets (Init + 10) | 144 IDs = 133 heredados + 11 `id_*`; schema de presets v2 |
+| Contrato | 133 IDs host y schema v1; 11 presets (Init + 10) | 144 IDs = 133 heredados + 11 `id_*`; schema de presets v2 (Init + 13, 14 presets) |
 | Superficie de control | 6 macros de performance: `macro_fracture`, `macro_resonance`, `macro_atmosphere`, `macro_collapse`, `macro_motion`, `macro_tone` | 11 controles de identidad (4 macros, 6 motores, 1 híbrido): FRACTURE, SHATTER, DENSITY, INSTABILITY, METALLIC, SUCTION, TEARING, COLLAPSE, EVOLUTION, VOID, RESONANCE |
 | Organización perceptual | 6 motores DSP; los macros actúan como offsets lineales | Capas A–E (Temporal Shatter, Metallic Tearing, Spatial Suction, Spectral Disintegration, Cinematic Impact / Silence) y 5 etapas (Instability, Temporal Distortion, Fracture, Collapse, Void) |
 | Ejecución | Work packages WP0–WP14; gates G0–G3 | Ola R0–R10; gates V-G0..V-G6; R1–R9 implementados, R10 y empaquetado pendientes |
@@ -35,7 +35,7 @@ performance.
 | [DSP spec](TEMPORAL_FRACTURE_DSP_SPEC.md) | Algoritmos, ecuaciones, pseudocódigo, mapeo de parámetros, CPU, anti-aliasing, RNG, collapse, tests DSP e interfaces de audio; camino heredado DF/CR/CA/PT/TM/TC/Chain y extensión v2 para las capas A–E. |
 | [Plan de implementación](TEMPORAL_FRACTURE_IMPLEMENTATION_PLAN.md) | Fase A implementada (WP0–WP14, baseline v0.2.1) y Fase B (ola R0–R10) implementada hasta R9; R10 perceptual y host/DAW pendientes. |
 | [UI spec](TEMPORAL_FRACTURE_UI_SPEC.md) | UI objetivo v2: concepto “tiempo fracturado”, layout 1280×800, 8 páginas con rail IDENTITY de 11 controles, componentes, visualizadores, interacción, accesibilidad y contratos UI↔audio. |
-| [Preset spec](TEMPORAL_FRACTURE_PRESET_SPEC.md) | Banco v2 `Init + 10`, schema JSON v2, 144 valores por preset, reglas de capas y controles, validación y criterios musicales (baseline v0.2.1: 11 presets × 133 IDs). |
+| [Preset spec](TEMPORAL_FRACTURE_PRESET_SPEC.md) | Banco v2 `Init + 13` (14 presets), schema JSON v2, 144 valores por preset, reglas de capas y controles, validación y criterios musicales (baseline v0.2.1: 11 presets × 133 IDs). |
 | [Test plan](TEMPORAL_FRACTURE_TEST_PLAN.md) | Plan de pruebas v2: 10 niveles (unit, integration, render, identity, perceptual, host, UI, performance, long-run y fuzz/property), umbrales, gates y criterios de aceptación; no reclama resultados v2. |
 | [Riesgos](TEMPORAL_FRACTURE_RISKS.md) | 64 riesgos del baseline + 9 riesgos nuevos de la ola v2, decisiones abiertas, spikes, top 10, plan de validación temprana y legal. |
 
@@ -53,6 +53,23 @@ referencia de diseño. La captura `editor-real.png` corresponde al editor actual
 - [MAIN](../../plugins/klyntone-fracture/design/mockup-main.png): rail IDENTITY, Event Field, carriles A–E, etapas, freeze/collapse, voces/MPE y teclado.
 - [ADVANCED](../../plugins/klyntone-fracture/design/mockup-advanced.png): matriz A–E, scheduler, tearing espectral, sub suction, collapse/void y OUTPUT/chain.
 - [Especificación de diseño](../../plugins/klyntone-fracture/design/README.md).
+
+## Saw Tear (T1–T6)
+
+El gesto Saw Tear está implementado por voz con bypass exacto en
+`id_tearing = 0` y un tope de 8 voces con tear simultáneo. El banco de 14
+presets incluye las tres variantes experimentales:
+
+- **Saw Tear** (Glass): 19 → 4,1 Hz en 2,7 s, duty 0,64, depth 0,82.
+- **Razor Shard** (Glass): 26 → 3,1 Hz en 3,0 s, duty 0,52, depth 0,96.
+- **Saw Tear Hybrid** (Hybrid): 22 → 3,7 Hz en 2,8 s, duty 0,59, depth 0,88.
+
+La página IDENTITY muestra los readouts `TEAR start->end Hz · duración · D
+profundidad` y `TEAR VOICES n/8`. La evidencia automatizada está cerrada
+(`tear_integration`, `tear_performance`, suite release); la A/B humana sigue
+pendiente antes de promover o retirar variantes. Ver
+[STATUS](TEMPORAL_FRACTURE_STATUS.md) §2.7 y el
+[plan de Saw Tear](TEMPORAL_FRACTURE_SAW_TEAR_PLAN.md).
 
 ## Decisiones clave
 

@@ -13,17 +13,27 @@ use core::f32::consts::{PI, TAU};
 use crate::dsp::engines::{
     CinematicResonance, CosmicAtmosphere, DigitalFracture, ProceduralTransient,
 };
+use crate::dsp::identity::tear::{SawTear, TearSettings};
 use crate::dsp::{Adsr, EnvSettings};
 use crate::dsp::{
     CONTROL_BLOCK, MAX_OVERSAMPLE, ModFrame, NoteContext, flush_denormal, midi_note_to_hz,
 };
-use crate::params::FractureParams;
+use crate::params::{FractureParams, IdentityParams};
 
 /// Amplitude of the WP2 test oscillator, per voice. Chosen so a full 16-voice
 /// chord stays below unity before the chain limiter exists.
 const TEST_TONE_LEVEL: f32 = 0.04;
 /// Default steal fade in milliseconds (§9.9).
 pub const STEAL_FADE_MS: f32 = 2.0;
+/// Additive send gain of the per-voice Saw Tear, multiplied by `id_tearing`.
+///
+/// T4 contract: the tear is additive, not a replacement, so `id_tearing` is
+/// scaled here rather than inside the processor. `0.5` keeps the three factory
+/// Saw Tear presets below the -1 dBFS ceiling (see
+/// `tests/tear_integration.rs`) while the mapped 2–8 kHz layer stays audible.
+/// With `id_tearing == 0` the branch is skipped entirely and the voice output is
+/// bit-identical to the pre-T4 path.
+pub const TEAR_SEND_TRIM: f32 = 0.5;
 
 /// Voice lifecycle state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -160,6 +170,16 @@ pub struct Voice {
     scratch_ca_r: [f32; CONTROL_BLOCK],
     scratch_pt_l: [f32; CONTROL_BLOCK],
     scratch_pt_r: [f32; CONTROL_BLOCK],
+    scratch_tear: [f32; CONTROL_BLOCK],
+    tear: SawTear,
+    last_tear: TearSettings,
+    tear_enabled: bool,
+    /// Mirrors the Saw Tear clock elapsed time for the UI telemetry readouts.
+    ///
+    /// `SawTear` keeps its clock private, so the voice advances this counter by
+    /// the same `n / render_rate` the processor covers. It never feeds audio;
+    /// it only drives the read-only rate/phase shown in the editor.
+    tear_elapsed_s: f32,
 }
 
 impl Voice {
@@ -218,6 +238,11 @@ impl Voice {
             scratch_ca_r: [0.0; CONTROL_BLOCK],
             scratch_pt_l: [0.0; CONTROL_BLOCK],
             scratch_pt_r: [0.0; CONTROL_BLOCK],
+            scratch_tear: [0.0; CONTROL_BLOCK],
+            tear: SawTear::new(TearSettings::saw_tear()),
+            last_tear: TearSettings::saw_tear(),
+            tear_enabled: true,
+            tear_elapsed_s: 0.0,
         };
         voice.reset();
         voice
@@ -244,6 +269,7 @@ impl Voice {
         self.cr.prepare(self.render_rate, self.oversample);
         self.ca.prepare(self.render_rate, self.oversample);
         self.pt.prepare(self.render_rate, self.oversample);
+        self.tear.prepare(self.render_rate);
         self.reset();
     }
 
@@ -279,6 +305,12 @@ impl Voice {
         self.cr.reset();
         self.ca.reset();
         self.pt.reset();
+        self.tear.reset();
+        self.last_tear = TearSettings::from_identity(&IdentityParams::default());
+        self.tear_elapsed_s = 0.0;
+        // Free voices are always ready for the tear; the manager decides the
+        // per-note budget at note-on and never changes it mid-note.
+        self.tear_enabled = true;
         self.sounding_note = 0.0;
         self.glide_current = 0.0;
         self.glide_target = 0.0;
@@ -525,6 +557,96 @@ impl Voice {
         }
     }
 
+    /// Enables or disables the per-voice Saw Tear for the next note.
+    ///
+    /// The manager sets this at note-on only; changing it while a note sounds
+    /// would click, so callers must not toggle it mid-note.
+    pub fn set_tear_enabled(&mut self, enabled: bool) {
+        self.tear_enabled = enabled;
+    }
+
+    /// True when this voice is allowed to run the Saw Tear.
+    #[must_use]
+    pub const fn tear_enabled(&self) -> bool {
+        self.tear_enabled
+    }
+
+    /// Tear parameterisation applied at the last note-on.
+    #[must_use]
+    pub const fn tear_settings(&self) -> TearSettings {
+        self.last_tear
+    }
+
+    /// True while this voice is sounding and its tear clock has not reached
+    /// the end of the deceleration.
+    #[must_use]
+    pub fn tear_active(&self) -> bool {
+        self.is_active() && self.tear_enabled && self.tear_elapsed_s < self.last_tear.duration_s
+    }
+
+    /// Saw Tear start rate for the active note.
+    #[must_use]
+    pub fn tear_start_hz(&self) -> f32 {
+        self.last_tear.start_hz
+    }
+
+    /// Saw Tear end rate for the active note.
+    #[must_use]
+    pub fn tear_end_hz(&self) -> f32 {
+        self.last_tear.end_hz
+    }
+
+    /// Saw Tear deceleration duration for the active note.
+    #[must_use]
+    pub fn tear_duration_s(&self) -> f32 {
+        self.last_tear.duration_s
+    }
+
+    /// Saw Tear cut depth for the active note.
+    #[must_use]
+    pub fn tear_depth(&self) -> f32 {
+        self.last_tear.depth
+    }
+
+    /// Instantaneous tear rate at the mirrored clock position.
+    #[must_use]
+    pub fn tear_rate_hz(&self) -> f32 {
+        let settings = self.last_tear;
+        let duration = settings.duration_s;
+        let u = if duration > 0.0 {
+            (self.tear_elapsed_s / duration).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        settings.end_hz + (settings.start_hz - settings.end_hz) * (1.0 - u).powf(settings.curve)
+    }
+
+    /// Cut phase at the mirrored clock position, in `0..1`.
+    ///
+    /// The bounded phase jitter lives inside `SawTear`; this read-only mirror
+    /// reports the smooth analytic phase for the editor.
+    #[must_use]
+    pub fn tear_phase(&self) -> f32 {
+        let settings = self.last_tear;
+        let time = self.tear_elapsed_s.max(0.0);
+        let duration = settings.duration_s;
+        let cycles = if duration <= 0.0 {
+            settings.end_hz * time
+        } else if time < duration {
+            let u = (time / duration).clamp(0.0, 1.0);
+            let exponent = settings.curve + 1.0;
+            settings.end_hz * time
+                + (settings.start_hz - settings.end_hz)
+                    * duration
+                    * (1.0 - (1.0 - u).powf(exponent))
+                    / exponent
+        } else {
+            settings.end_hz * time
+                + (settings.start_hz - settings.end_hz) * duration / (settings.curve + 1.0)
+        };
+        cycles.rem_euclid(1.0)
+    }
+
     /// Adds this voice to the stereo bus. Sums, never replaces.
     pub fn render_add(
         &mut self,
@@ -567,6 +689,18 @@ impl Voice {
         self.cr.note_on(ctx, &params.cr);
         self.ca.note_on(ctx, &params.ca);
         self.pt.trigger(ctx, &params.pt);
+        // The only place the tear settings are applied: `set_settings` clears
+        // the resonator tail, so this must not run per block. Identity values
+        // are mapped once per note; `id_tearing` remains the additive send gain.
+        let settings = TearSettings::from_identity(&params.identity);
+        self.last_tear = settings;
+        self.tear.set_settings(settings);
+        let tear_seed = self.seed
+            ^ u32::from(ctx.note) << 8
+            ^ u32::from(ctx.channel) << 16
+            ^ self.velocity.to_bits();
+        self.tear.note_on(tear_seed);
+        self.tear_elapsed_s = 0.0;
         self.test_phase = 0.0;
         self.steal_fade.reset();
         self.pending = None;
@@ -596,6 +730,7 @@ impl Voice {
             return;
         };
         let seq = self.seq;
+        let tear_enabled = self.tear_enabled;
         let glide_source = if params.main.glide_ms > 0.0 && self.glide_current > 0.0 {
             self.glide_current
         } else {
@@ -603,6 +738,9 @@ impl Voice {
         };
         self.reset();
         self.seq = seq;
+        // `reset` restores the free-voice default; keep the budget decision the
+        // manager made when this steal started so the pending note respects it.
+        self.tear_enabled = tear_enabled;
         self.glide_source = glide_source;
         self.state = VoiceState::Active;
         self.note_on(&ctx, params);
@@ -662,6 +800,16 @@ impl Voice {
 
         self.df
             .render_add(&mut self.scratch_df[..n], n, mods, &params.df);
+
+        // Saw Tear: additive layer fed by the dry DF saw. The dry copy keeps
+        // feeding CR below, so the gesture never replaces the voice body.
+        // With `id_tearing == 0` this branch is skipped (exact bypass).
+        let tear_active = self.tear_enabled && params.identity.tearing > 0.0;
+        if tear_active {
+            self.scratch_tear[..n].copy_from_slice(&self.scratch_df[..n]);
+            self.tear.process_in_place(&mut self.scratch_tear[..n]);
+            self.tear_elapsed_s += n as f32 / self.render_rate;
+        }
 
         let mut pt_active = self.pt.is_active();
         for i in 0..n {
@@ -733,8 +881,20 @@ impl Voice {
             let air_r = self.scratch_ca_r[i] * params.ca.level * amp;
             let attack_l = self.scratch_pt_l[i] * params.pt.level * amp;
             let attack_r = self.scratch_pt_r[i] * params.pt.level * amp;
-            let out_l = flush_denormal((dry + attack_l + body_l + air_l) * pan_l);
-            let out_r = flush_denormal((dry + attack_r + body_r + air_r) * pan_r);
+            let ambient_l = dry + attack_l + body_l + air_l;
+            let ambient_r = dry + attack_r + body_r + air_r;
+            let (out_l, out_r) = if tear_active {
+                let tear = self.scratch_tear[i] * params.identity.tearing * TEAR_SEND_TRIM * amp;
+                (
+                    flush_denormal((ambient_l + tear) * pan_l),
+                    flush_denormal((ambient_r + tear) * pan_r),
+                )
+            } else {
+                (
+                    flush_denormal(ambient_l * pan_l),
+                    flush_denormal(ambient_r * pan_r),
+                )
+            };
             if out_l.is_finite() {
                 left[i] += out_l;
             } else {

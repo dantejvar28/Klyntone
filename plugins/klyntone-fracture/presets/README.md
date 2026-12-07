@@ -14,9 +14,9 @@ for parameters only.
 ## Factory bank
 
 `presets/presets.json` is embedded at compile time (`src/presets.rs::bank()`)
-and exposes `Init` plus the ten original sound-design presets. `Init` is the
-factory state (§4.1 of the preset spec) and is not counted as one of the ten
-design presets. Every preset serializes all 144 native IDs so a future default
+and exposes `Init` plus the thirteen sound-design presets. `Init` is the
+factory state (§4.1 of the preset spec) and is not counted as one of the
+thirteen design presets. Every preset serializes all 144 native IDs so a future default
 change cannot alter a historical preset.
 
 | # | Preset | Category | Gesture | Mix |
@@ -32,6 +32,9 @@ change cannot alter a historical preset.
 | 8 | Iron Choir | Hybrid | metal y coro congelado | B/D |
 | 9 | Collapse Cascade | Drone | pérdida de tiempo acumulada | C/D/E |
 | 10 | Black Horizon | Impact | sub, metal, coro congelado y silencio | C/D/E |
+| 11 | Saw Tear | Glass | sierra metálica desgarrada | A/B |
+| 12 | Razor Shard | Glass | esquirla resonante y cortante | B |
+| 13 | Saw Tear Hybrid | Hybrid | sierra y resonadores medios | A/B |
 
 All six macros are `0.5` in the factory bank; the tables below are the sound
 actually heard on load. The envelope uses the eight categories from §1.3, in
@@ -43,7 +46,7 @@ schema order, and never references artists, films or external material.
 `src/params.rs` and checks the bank against it:
 
 - schema, version, `value_format: "native"`, engine and category order;
-- exactly `Init` + 10 presets, unique names, descriptions, tags and categories;
+- exactly `Init` + 13 presets, unique names, descriptions, tags and categories;
 - exactly 144 IDs per preset, no unknown or missing IDs;
 - native JSON types (bool/int/float), ranges, enum domains and special limits;
 - `Init` equal to the contract defaults and factory macros neutral;
@@ -53,7 +56,7 @@ schema order, and never references artists, films or external material.
 
 ```bash
 python3 presets/validate.py
-# OK: 11 presets (Init + 10), 144 IDs each, 8 categories, no audio assets
+# OK: 14 presets (Init + 13), 144 IDs each, 8 categories, no audio assets
 ```
 
 `tests/preset_schema.rs` and `tests/preset_render.rs` cover the same contract in
@@ -64,20 +67,23 @@ current bank (release build, ceiling −1 dBFS):
 
 | Preset | Peak | RMS | LUFS-I | True peak |
 | --- | --- | --- | --- | --- |
-| Temporal Shatter | -11.00 dBFS | -20.89 dBFS | -18.0 | -10.9 |
-| Instability Drift | -8.14 dBFS | -20.29 dBFS | -18.0 | -8.1 |
-| Shear Line | -8.63 dBFS | -20.80 dBFS | -18.0 | -8.6 |
-| Torn Steel | -12.30 dBFS | -21.87 dBFS | -18.0 | -12.3 |
-| Gravity Well | -8.30 dBFS | -16.83 dBFS | -18.0 | -8.2 |
-| Ash Bloom | -7.31 dBFS | -20.05 dBFS | -18.0 | -7.3 |
-| Signal Void | -6.55 dBFS | -20.72 dBFS | -18.0 | -6.5 |
-| Iron Choir | -11.07 dBFS | -20.78 dBFS | -18.0 | -11.1 |
-| Collapse Cascade | -8.07 dBFS | -19.53 dBFS | -18.0 | -8.1 |
-| Black Horizon | -10.50 dBFS | -19.12 dBFS | -18.0 | -10.2 |
+| Temporal Shatter | -11.00 dBFS | -20.42 dBFS | -17.4 | -10.9 |
+| Instability Drift | -8.14 dBFS | -20.23 dBFS | -17.9 | -8.1 |
+| Shear Line | -8.63 dBFS | -20.62 dBFS | -17.8 | -8.6 |
+| Torn Steel | -12.16 dBFS | -21.85 dBFS | -18.0 | -12.1 |
+| Gravity Well | -8.30 dBFS | -16.40 dBFS | -17.5 | -8.2 |
+| Ash Bloom | -7.00 dBFS | -19.21 dBFS | -17.3 | -7.0 |
+| Signal Void | -6.79 dBFS | -20.20 dBFS | -18.0 | -6.8 |
+| Iron Choir | -10.94 dBFS | -20.66 dBFS | -17.9 | -10.9 |
+| Collapse Cascade | -8.10 dBFS | -18.67 dBFS | -17.2 | -8.1 |
+| Black Horizon | -10.50 dBFS | -18.75 dBFS | -17.6 | -10.2 |
+| Saw Tear | -13.20 dBFS | -22.35 dBFS | -18.0 | -12.3 |
+| Razor Shard | -15.40 dBFS | -22.77 dBFS | -18.0 | -14.3 |
+| Saw Tear Hybrid | -14.10 dBFS | -22.18 dBFS | -18.0 | -13.6 |
 
 
-All ten presets stay below the −0.5 dBFS test ceiling and below the −1 dBFS limiter ceiling. `master_gain`
-is calibrated per preset to a **−18 LUFS** target; the resulting **0.0 LU
+All thirteen presets stay below the −0.5 dBFS test ceiling and below the −1 dBFS limiter ceiling. `master_gain`
+is calibrated per preset to a **−18 LUFS** target; the resulting **0.8 LU
 spread** is inside the 3 LU target. That is pure gain staging, not
 hidden compression; see `/tmp/opencode/fracture-presets/metrics.csv` for the
 measured table.
@@ -304,7 +310,7 @@ Temporal Collapse 15, Chain 17, Advanced 11, Identity 11.
 
 ## Status
 
-The v2 bank is schema 2, `identity_version: 1`, `Init` + 10 presets and 144
+The v2 bank is schema 2, `identity_version: 1`, `Init` + 13 presets and 144
 native IDs per preset. The loader still accepts schema 1 files, filling the 11
 identity defaults for compatibility. WP1/WP12 created the parser and validator;
 the v2 identity engine adds the 11 controls and the 144-ID contract.

@@ -185,14 +185,14 @@ def validate_schema(bank: dict) -> list[dict]:
     presets = bank.get("presets")
     if not isinstance(presets, list):
         fail("SCH-006", "presets must be an array")
-    if len(presets) != 11:
-        fail("SCH-006", f"expected Init + 10 factory presets, found {len(presets)}")
+    if len(presets) != 14:
+        fail("SCH-006", f"expected Init + 13 factory presets, found {len(presets)}")
     names = [preset.get("name") for preset in presets if isinstance(preset, dict)]
     init_count = names.count("Init")
     if init_count != 1:
         fail("SCH-006", f"expected exactly one Init preset, found {init_count}")
-    if len(names) - init_count != 10:
-        fail("SCH-006", "expected 10 sound-design presets plus Init")
+    if len(names) - init_count != 13:
+        fail("SCH-006", "expected 13 sound-design presets plus Init")
 
     seen_names = set()
     for preset in presets:
@@ -486,7 +486,7 @@ def main(argv: list[str]) -> int:
             args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
         print(
-            f"OK: {len(presets)} presets (Init + 10), "
+            f"OK: {len(presets)} presets (Init + 13), "
             f"{len(order)} IDs each, {len(CATEGORIES)} categories, no audio assets"
         )
         return 0

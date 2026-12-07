@@ -14,6 +14,9 @@ use crate::params::FractureParams;
 const NOTE_EXPRESSION_SLOTS: usize = 64;
 const MPE_MASTER_LOW: u8 = 0;
 const MPE_MASTER_HIGH: u8 = 15;
+/// Maximum simultaneous Saw Tears (plan §6). A CPU budget, not a parameter:
+/// voices above it keep their normal path and simply skip the additive tear.
+const TEAR_VOICE_LIMIT: usize = 8;
 
 #[derive(Clone, Copy)]
 struct NoteExpression {
@@ -379,6 +382,17 @@ impl VoiceManager {
         self.voices.iter().filter(|voice| voice.is_active()).count()
     }
 
+    /// Number of sounding voices allowed to run the Saw Tear.
+    ///
+    /// The manager caps this at eight; exposed for the T4 integration tests.
+    #[must_use]
+    pub fn tear_enabled_count(&self) -> usize {
+        self.voices
+            .iter()
+            .filter(|voice| voice.is_active() && voice.tear_enabled())
+            .count()
+    }
+
     /// Fixed voice slot.
     #[must_use]
     pub fn voice(&self, index: usize) -> Option<&Voice> {
@@ -447,15 +461,40 @@ impl VoiceManager {
     /// Publishes the voice telemetry to the editor without locks.
     pub fn publish_to(&self, shared: &SharedState) {
         let mut active = 0;
+        let tearing_on = self.params.identity.tearing > 0.0;
+        let mut tear_count = 0usize;
+        let mut tear_voice: Option<&Voice> = None;
         for (index, voice) in self.voices.iter().enumerate() {
             if voice.is_active() {
                 active += 1;
                 shared.publish_voice(index, voice.note, voice.aftertouch, voice.engine_mask());
+                if tearing_on && voice.tear_active() {
+                    tear_count += 1;
+                    if tear_voice.is_none() {
+                        tear_voice = Some(voice);
+                    }
+                }
             } else {
                 shared.clear_voice(index);
             }
         }
         shared.set_active_voices(active);
+        shared.set_tear_voice_count(tear_count);
+        if let Some(voice) = tear_voice {
+            shared.set_tear_start_hz(voice.tear_start_hz());
+            shared.set_tear_end_hz(voice.tear_end_hz());
+            shared.set_tear_duration_s(voice.tear_duration_s());
+            shared.set_tear_rate_hz(voice.tear_rate_hz());
+            shared.set_tear_phase(voice.tear_phase());
+            shared.set_tear_depth(voice.tear_depth());
+        } else {
+            shared.set_tear_start_hz(0.0);
+            shared.set_tear_end_hz(0.0);
+            shared.set_tear_duration_s(0.0);
+            shared.set_tear_rate_hz(0.0);
+            shared.set_tear_phase(0.0);
+            shared.set_tear_depth(0.0);
+        }
     }
 
     fn trigger(&mut self, index: usize, ctx: &NoteContext, params: &FractureParams) {
@@ -466,7 +505,26 @@ impl VoiceManager {
         } else {
             0.0
         };
+        // Decide the tear budget at note-on, never mid-note. Mono/legato voice 0
+        // keeps whatever flag it already has; the other voices may enable the
+        // tear only while fewer than `TEAR_VOICE_LIMIT` sounding voices use it.
+        // Free voices are excluded, so released/stolen slots free the budget as
+        // soon as they are reinitialised.
+        let tear_enabled = if params.main.voice_mode != 0 && index == 0 {
+            self.voices[index].tear_enabled()
+        } else {
+            let other_tears = self
+                .voices
+                .iter()
+                .enumerate()
+                .filter(|&(other, voice)| {
+                    other != index && voice.is_active() && voice.tear_enabled()
+                })
+                .count();
+            other_tears < TEAR_VOICE_LIMIT
+        };
         let voice = &mut self.voices[index];
+        voice.set_tear_enabled(tear_enabled);
         voice.seq = seq;
         voice.set_glide_source(glide_source);
         if voice.is_active() {

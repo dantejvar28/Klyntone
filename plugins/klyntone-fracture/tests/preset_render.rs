@@ -1,6 +1,6 @@
 //! WP12 preset render QA.
 //!
-//! Each of the eleven embedded presets (`Init` + ten sound-design presets) is
+//! Each of the fourteen embedded presets (`Init` + thirteen sound-design presets) is
 //! applied through `apply_preset`, rendered for four seconds at 48 kHz stereo
 //! and checked for NaN/Inf, silence and headroom. The limiter/ceiling contract
 //! is `limiter_on = true`, `limiter_ceiling_db = -1.0`; the test requires a
@@ -181,7 +181,7 @@ fn lin_to_db(peak: f32) -> f32 {
 
 #[test]
 fn all_presets_render_finite_audible_and_with_headroom() {
-    assert_eq!(presets().len(), 11);
+    assert_eq!(presets().len(), 14);
     for preset in presets() {
         let stats = render_preset(preset);
         assert!(stats.finite, "{} produced non-finite samples", preset.name);

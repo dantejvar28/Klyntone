@@ -210,6 +210,20 @@ pub struct SharedState {
     /// Monotonic preset-load epoch. The engine resets voices/effects when it
     /// changes, so a state load cannot mix old and new preset tails.
     pub preset_epoch: AtomicU32,
+    /// Saw Tear start rate in Hz as `f32::to_bits`.
+    pub tear_start_hz: AtomicU32,
+    /// Saw Tear end rate in Hz as `f32::to_bits`.
+    pub tear_end_hz: AtomicU32,
+    /// Saw Tear deceleration duration in seconds as `f32::to_bits`.
+    pub tear_duration_s: AtomicU32,
+    /// Saw Tear instantaneous rate in Hz as `f32::to_bits`.
+    pub tear_rate_hz: AtomicU32,
+    /// Saw Tear cut phase in `0..1` as `f32::to_bits`.
+    pub tear_phase: AtomicU32,
+    /// Saw Tear cut depth in `0..1` as `f32::to_bits`.
+    pub tear_depth: AtomicU32,
+    /// Number of voices currently running the Saw Tear.
+    pub tear_voice_count: AtomicU32,
     /// UI → audio audition/panic ring.
     ring: CommandRing,
 }
@@ -230,6 +244,13 @@ impl SharedState {
             nan_events: AtomicU32::new(0),
             dropped_events: AtomicU32::new(0),
             preset_epoch: AtomicU32::new(0),
+            tear_start_hz: AtomicU32::new(0),
+            tear_end_hz: AtomicU32::new(0),
+            tear_duration_s: AtomicU32::new(0),
+            tear_rate_hz: AtomicU32::new(0),
+            tear_phase: AtomicU32::new(0),
+            tear_depth: AtomicU32::new(0),
+            tear_voice_count: AtomicU32::new(0),
             ring: CommandRing::new(),
         }
     }
@@ -404,6 +425,91 @@ impl SharedState {
             .wrapping_add(1)
     }
 
+    /// Stores the Saw Tear start rate.
+    pub fn set_tear_start_hz(&self, value: f32) {
+        self.tear_start_hz.store(
+            sanitize_range(value, 0.0, 200.0).to_bits(),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Reads the Saw Tear start rate.
+    pub fn tear_start_hz(&self) -> f32 {
+        f32::from_bits(self.tear_start_hz.load(Ordering::Relaxed))
+    }
+
+    /// Stores the Saw Tear end rate.
+    pub fn set_tear_end_hz(&self, value: f32) {
+        self.tear_end_hz.store(
+            sanitize_range(value, 0.0, 200.0).to_bits(),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Reads the Saw Tear end rate.
+    pub fn tear_end_hz(&self) -> f32 {
+        f32::from_bits(self.tear_end_hz.load(Ordering::Relaxed))
+    }
+
+    /// Stores the Saw Tear deceleration duration.
+    pub fn set_tear_duration_s(&self, value: f32) {
+        self.tear_duration_s.store(
+            sanitize_range(value, 0.0, 60.0).to_bits(),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Reads the Saw Tear deceleration duration.
+    pub fn tear_duration_s(&self) -> f32 {
+        f32::from_bits(self.tear_duration_s.load(Ordering::Relaxed))
+    }
+
+    /// Stores the Saw Tear instantaneous rate.
+    pub fn set_tear_rate_hz(&self, value: f32) {
+        self.tear_rate_hz.store(
+            sanitize_range(value, 0.0, 200.0).to_bits(),
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Reads the Saw Tear instantaneous rate.
+    pub fn tear_rate_hz(&self) -> f32 {
+        f32::from_bits(self.tear_rate_hz.load(Ordering::Relaxed))
+    }
+
+    /// Stores the Saw Tear cut phase, clamped to `0..1`.
+    pub fn set_tear_phase(&self, value: f32) {
+        self.tear_phase
+            .store(sanitize_range(value, 0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Reads the Saw Tear cut phase.
+    pub fn tear_phase(&self) -> f32 {
+        f32::from_bits(self.tear_phase.load(Ordering::Relaxed))
+    }
+
+    /// Stores the Saw Tear cut depth.
+    pub fn set_tear_depth(&self, value: f32) {
+        self.tear_depth
+            .store(sanitize_range(value, 0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Reads the Saw Tear cut depth.
+    pub fn tear_depth(&self) -> f32 {
+        f32::from_bits(self.tear_depth.load(Ordering::Relaxed))
+    }
+
+    /// Stores the number of voices running the Saw Tear.
+    pub fn set_tear_voice_count(&self, count: usize) {
+        self.tear_voice_count
+            .store(count.min(MAX_VOICES) as u32, Ordering::Relaxed);
+    }
+
+    /// Reads the number of voices running the Saw Tear.
+    pub fn tear_voice_count(&self) -> usize {
+        self.tear_voice_count.load(Ordering::Relaxed) as usize
+    }
+
     /// Clears all telemetry. Called from `Engine::reset`.
     pub fn reset_telemetry(&self) {
         self.set_active_voices(0);
@@ -415,6 +521,13 @@ impl SharedState {
         self.set_freeze_active(false);
         self.set_tempo(120.0);
         self.dropped_events.store(0, Ordering::Relaxed);
+        self.set_tear_start_hz(0.0);
+        self.set_tear_end_hz(0.0);
+        self.set_tear_duration_s(0.0);
+        self.set_tear_rate_hz(0.0);
+        self.set_tear_phase(0.0);
+        self.set_tear_depth(0.0);
+        self.set_tear_voice_count(0);
         self.ring.reset();
     }
 }
@@ -436,6 +549,14 @@ fn sanitize_peak(value: f32) -> f32 {
 fn sanitize_unit(value: f32) -> f32 {
     if value.is_finite() {
         value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+fn sanitize_range(value: f32, minimum: f32, maximum: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(minimum, maximum)
     } else {
         0.0
     }
@@ -491,5 +612,23 @@ mod tests {
         assert_eq!(shared.voice_mask(0), 0b101);
         shared.clear_voice(0);
         assert_eq!(shared.voice_note(0), None);
+
+        shared.set_tear_start_hz(19.0);
+        shared.set_tear_end_hz(4.2);
+        shared.set_tear_duration_s(f32::NAN);
+        shared.set_tear_rate_hz(1_000.0);
+        shared.set_tear_phase(0.25);
+        shared.set_tear_depth(2.0);
+        shared.set_tear_voice_count(99);
+        assert_eq!(shared.tear_start_hz(), 19.0);
+        assert_eq!(shared.tear_end_hz(), 4.2);
+        assert_eq!(shared.tear_duration_s(), 0.0);
+        assert_eq!(shared.tear_rate_hz(), 200.0);
+        assert_eq!(shared.tear_phase(), 0.25);
+        assert_eq!(shared.tear_depth(), 1.0);
+        assert_eq!(shared.tear_voice_count(), MAX_VOICES);
+        shared.reset_telemetry();
+        assert_eq!(shared.tear_start_hz(), 0.0);
+        assert_eq!(shared.tear_voice_count(), 0);
     }
 }

@@ -13,6 +13,8 @@
 //! grain buffers are reserved in [`IdentityEngine::prepare`]. The scheduler is
 //! deterministic from `adv.rng_seed` and independent of block size.
 
+pub mod tear;
+
 use core::f32::consts::TAU;
 
 use crate::dsp::{MAX_BLOCK_FRAMES, TransportSnapshot, flush_denormal};
@@ -207,7 +209,7 @@ impl Scheduler {
         let duration_s =
             (0.002 + self.rng.next_f32() * (0.008 + 0.020 * shatter)).clamp(0.002, 0.030);
         let impact = self.rng.next_f32() < 0.10 + 0.35 * identity.collapse;
-        let void = identity.void > 0.02 && self.rng.next_f32() < 0.06 + 0.38 * identity.void;
+        let void = identity.void > 0.02 && self.rng.next_f32() < 0.03 + 0.15 * identity.void;
         Some(IdentityEvent {
             strength,
             pan: (self.rng.next_f32() * 2.0 - 1.0) * (0.25 + 0.75 * shatter),
@@ -420,6 +422,7 @@ pub struct IdentityEngine {
     void_env: f32,
     void_target: f32,
     void_timer: f32,
+    void_cooldown: f32,
     combs_l: Vec<Comb>,
     combs_r: Vec<Comb>,
     comb_phase: [f32; COMB_COUNT],
@@ -466,6 +469,7 @@ impl IdentityEngine {
             void_env: 0.0,
             void_target: 0.0,
             void_timer: 0.0,
+            void_cooldown: 0.0,
             combs_l: (0..COMB_COUNT).map(|_| Comb::new()).collect(),
             combs_r: (0..COMB_COUNT).map(|_| Comb::new()).collect(),
             comb_phase: [0.0; COMB_COUNT],
@@ -515,6 +519,7 @@ impl IdentityEngine {
         self.void_env = 0.0;
         self.void_target = 0.0;
         self.void_timer = 0.0;
+        self.void_cooldown = 0.0;
         self.post_gain.fill(1.0);
     }
 
@@ -608,7 +613,7 @@ impl IdentityEngine {
 
         let release = one_pole_coeff(ENV_RELEASE_MS, self.sample_rate);
         let sub_release = one_pole_coeff(650.0, self.sample_rate);
-        let void_coeff = one_pole_coeff(12.0, self.sample_rate);
+        let void_coeff = one_pole_coeff(30.0, self.sample_rate);
         let control_block = 16usize;
 
         let mut block_offset = 0usize;
@@ -634,8 +639,9 @@ impl IdentityEngine {
                     self.sub_drop = 0.0;
                     self.sub_phase = 0.0;
                 }
-                if event.void {
+                if event.void && self.void_cooldown <= 0.0 {
                     self.void_timer = event.silence_s.max(0.02);
+                    self.void_cooldown = 2.0 + self.rng.next_f32() * 2.0;
                 }
             }
 
@@ -767,7 +773,9 @@ impl IdentityEngine {
                     }
                 }
 
-                // Void window (applied after the chain as well).
+                // Void window (applied after the chain as well). A cooldown
+                // keeps Signal Void from turning into rapid on/off dropouts.
+                self.void_cooldown = (self.void_cooldown - 1.0 / self.sample_rate).max(0.0);
                 if self.void_timer > 0.0 {
                     self.void_timer -= 1.0 / self.sample_rate;
                     self.void_target = 0.55 + 0.45 * e_gain;

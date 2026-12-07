@@ -32,7 +32,7 @@ Evidencia ejecutada en esta pasada:
 - `identity_contract`: 7/7; `preset_schema`: 13/13; `preset_render`: 3/3;
   `ui_parameter_coverage`: 3/3; `preset_cycles`: 1/1;
 - renders aislados R1–R6: 6 WAV de 6 s, waveform y espectrogramas revisados;
-- loudness de los 10 presets: **0,0 LU** de spread, −18,0 LUFS;
+- loudness de los 10 presets: **0,8 LU** de spread, −18,0..−17,2 LUFS;
 - CPU de identidad: **63,6 %** de un núcleo (16 voces, 2×, 8 modos), vs. 58,3 %
   en bypass;
 - `cargo fmt --check` y `clippy --all-targets -D warnings`: limpios.

@@ -2040,6 +2040,41 @@ fn identity_page(
                 6.4,
                 palette::MUTED,
             );
+            // Saw Tear telemetry: read-only, published by the audio thread at
+            // the end of each block. The 8-voice cap is the T4 CPU budget.
+            let shared = store.shared();
+            let start_hz = shared.tear_start_hz();
+            let end_hz = shared.tear_end_hz();
+            let duration_s = shared.tear_duration_s();
+            let depth = shared.tear_depth();
+            let tear_text = if start_hz > 0.0 && duration_s > 0.0 {
+                format!("TEAR {start_hz:.1}->{end_hz:.1} Hz · {duration_s:.1} s · D {depth:.2}")
+            } else {
+                "TEAR --".to_owned()
+            };
+            mono(
+                ui,
+                c,
+                help.left() + 16.0,
+                help.top() + 92.0,
+                tear_text,
+                6.4,
+                palette::TEXT,
+            );
+            let tear_voices = shared.tear_voice_count();
+            mono(
+                ui,
+                c,
+                help.left() + 16.0,
+                help.top() + 108.0,
+                format!("TEAR VOICES {tear_voices}/8"),
+                6.4,
+                if tear_voices > 0 {
+                    palette::AMBER
+                } else {
+                    palette::MUTED
+                },
+            );
         },
     );
 }

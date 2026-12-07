@@ -1,4 +1,4 @@
-//! WP14 QA renders: the ten sound-design presets rendered offline to
+//! WP14 QA renders: the thirteen sound-design presets rendered offline to
 //! 48 kHz / 16-bit stereo WAV for listening and release evidence.
 //!
 //! This is an `#[ignore]` test because it writes multi-megabyte WAV files:
@@ -88,11 +88,11 @@ fn profile_for(name: &str) -> Profile {
         "Temporal Shatter" => Profile::Strike,
         "Instability Drift" => Profile::Sparse,
         "Shear Line" => Profile::Pulse,
-        "Torn Steel" => Profile::Halo,
+        "Torn Steel" | "Saw Tear" | "Razor Shard" => Profile::Halo,
         "Gravity Well" | "Ash Bloom" => Profile::Drone,
         "Signal Void" => Profile::Sparse,
         "Black Horizon" => Profile::Drone,
-        "Iron Choir" => Profile::Sustain,
+        "Iron Choir" | "Saw Tear Hybrid" => Profile::Sustain,
         "Collapse Cascade" => Profile::Swell,
         other => panic!("no gesture profile for preset {other}"),
     }
@@ -556,7 +556,7 @@ fn ebur128(path: &Path) -> (f64, f64) {
 
 #[test]
 #[ignore = "writes multi-megabyte QA WAVs; run explicitly"]
-fn ten_presets_render_to_48k_16bit_wav() {
+fn thirteen_presets_render_to_48k_16bit_wav() {
     let output = render_dir();
     fs::create_dir_all(&output).expect("create render directory");
 
@@ -564,7 +564,7 @@ fn ten_presets_render_to_48k_16bit_wav() {
         .iter()
         .filter(|preset| preset.name != "Init")
         .collect();
-    assert_eq!(renders.len(), 10, "expected ten design presets");
+    assert_eq!(renders.len(), 13, "expected thirteen design presets");
 
     let mut csv = String::from(
         "index,preset,category,profile,file,seconds,peak_dbfs,rms_dbfs,max_abs_diff,dc_dbfs,out_of_range,lufs_i,true_peak_dbfs,correlation,mono_delta_db,mono_peak_dbfs\n",
@@ -697,7 +697,7 @@ fn ten_presets_render_to_48k_16bit_wav() {
     let csv_path = output.join("metrics.csv");
     fs::write(&csv_path, csv).expect("write metrics.csv");
     println!(
-        "\nWrote 10 WAV files and metrics.csv to {}",
+        "\nWrote 13 WAV files and metrics.csv to {}",
         output.display()
     );
 }

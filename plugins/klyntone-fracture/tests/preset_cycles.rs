@@ -111,7 +111,8 @@ fn block_peak(left: &[f32], right: &[f32]) -> f32 {
 #[test]
 fn one_hundred_preset_changes_do_not_nan_stick_or_allocate() {
     let bank = presets();
-    assert_eq!(bank.len(), 11);
+    // Init + 13 design presets.
+    assert_eq!(bank.len(), 14);
 
     let params = FractureParamsNicePlug::default();
     let map: Vec<(String, ParamPtr)> = params

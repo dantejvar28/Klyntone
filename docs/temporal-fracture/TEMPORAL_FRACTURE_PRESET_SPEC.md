@@ -8,7 +8,7 @@
 | Identidad | Cinematic Temporal Distortion (capa A–E, cinco etapas) |
 | Fuentes normativas | `TEMPORAL_FRACTURE_SONIC_IDENTITY.md`, `TEMPORAL_FRACTURE_SOUND_DESIGN_REFERENCE.md`, `TEMPORAL_FRACTURE_ARCHITECTURE.md` §6–§7, `TEMPORAL_FRACTURE_DSP_SPEC.md` §2–§8 |
 | Estado | Especificación de diseño; no implementa código ni audio |
-| Alcance | Banco `Init + 10`, schema v2, 144 IDs, recetas de los 6 estímulos, capas A–E, validación y criterios musicales |
+| Alcance | Banco `Init + 13` (14 presets), schema v2, 144 IDs, recetas de los 6 estímulos, capas A–E, validación y criterios musicales |
 | Contrato | Exactamente **144 IDs** = 133 existentes + 11 `id_*`; valores nativos; sin parámetros nuevos fuera de ese contrato |
 
 > **Regla de lectura.** §7 de la arquitectura y `parameter_contract.rs` son la
@@ -23,7 +23,7 @@
 
 Fracture deja de ser “un sintetizador con efectos” y pasa a ser **un objeto que
 pierde y recupera el tiempo**. El banco de fábrica se rediseña por completo para
-esa identidad: **Init + 10 presets originales**, todos escritos con **144 valores
+esa identidad: **Init + 13 presets originales**, todos escritos con **144 valores
 nativos** y schema **v2**.
 
 Decisiones cerradas:
@@ -328,7 +328,7 @@ El ejemplo omite IDs para mostrar el parser; el banco de fábrica serializa los
 
 ---
 
-## 3. Banco: Init + 10 presets
+## 3. Banco: Init + 13 presets
 
 ### 3.1 Política de serialización
 
@@ -357,9 +357,14 @@ comprueba que el resultado tiene exactamente 144 IDs.
 | 8 | **Iron Choir** | Hybrid | Collapse | Metal + coro congelado | B/D | R4 |
 | 9 | **Collapse Cascade** | Drone | Collapse | Pérdida de tiempo por acumulación | C/D/E | R6 |
 | 10 | **Black Horizon** | Impact | Collapse → Void | Sub, metal, coro congelado y silencio | C/D/E | R6 |
+| 11 | **Saw Tear** | Glass | Fracture | Sierra metálica desgarrada; cortes que frenan | A/B | R2 |
+| 12 | **Razor Shard** | Glass | Fracture | Esquirla de vidrio resonante y cortante | A/B | R2 |
+| 13 | **Saw Tear Hybrid** | Hybrid | Temporal Distortion | Punto medio: sierra, ruido y resonadores | A/B | R2 |
 
 Ninguno reutiliza nombres, valores ni gestos del banco v1. No hay melodías: los
-estímulos son notas aisladas, acordes y controles.
+estímulos son notas aisladas, acordes y controles. Los presets 11–13 son las
+variantes experimentales de Saw Tear (tag `experimental`); se promueven o se
+retiran tras la A/B descrita en el plan de Saw Tear.
 
 > **Preset de firma.** El preset 1 se muestra en la UI como **Fracture /
 > Temporal Shatter**; su campo `name` es `Temporal Shatter` para cumplir el
@@ -1116,117 +1121,57 @@ una reverb larga; es materia que recuerda.
 
 #### 3.4.7 Signal Void — Collapse — Void
 
-**Intención.** El silencio como instrumento: cola cortada, ducking, bloom y un
-vacío que sigue sonando. No es un mute ni una reverb que llena.
+**Intención.** Silencio con forma: un evento escaso, un sub que cae y una cola
+cortada. El void debe sentirse como espacio negativo, no como un mute aleatorio.
 
 **Identidad y capas.**
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `id_fracture` | 0.90 | Void. |
-| `id_shatter` | 0.08 | Casi nada. |
-| `id_density` | 0.12 | Muy escaso. |
-| `id_instability` | 0.30 | Bajo. |
-| `id_metallic` | 0.15 | Casi nada. |
-| `id_suction` | 0.25 | Leve. |
-| `id_tearing` | 0.10 | Leve. |
-| `id_collapse` | 0.60 | Freeze. |
-| `id_evolution` | 0.40 | Deriva. |
-| `id_void` | 0.92 | Silencio. |
-| `id_resonance` | 0.42 | Seco. |
-| `layers.a_shatter` | 0.05 | A. |
-| `layers.b_tearing` | 0.10 | B. |
-| `layers.c_suction` | 0.20 | C. |
-| `layers.d_disintegration` | 0.45 | D. |
-| `layers.e_impact_silence` | 1.00 | E protagonista. |
+| `id_fracture` | 0.85 | Capa/etapa. |
+| `id_shatter` | 0.08 | Capa/etapa. |
+| `id_density` | 0.16 | Capa/etapa. |
+| `id_instability` | 0.30 | Capa/etapa. |
+| `id_metallic` | 0.15 | Capa/etapa. |
+| `id_suction` | 0.25 | Capa/etapa. |
+| `id_tearing` | 0.10 | Capa/etapa. |
+| `id_collapse` | 0.55 | Capa/etapa. |
+| `id_evolution` | 0.45 | Capa/etapa. |
+| `id_void` | 0.65 | Capa/etapa. |
+| `id_resonance` | 0.42 | Capa/etapa. |
 
-**Motores y valores.**
+**Motores y valores clave.**
 
 | ID | Valor | Comentario |
 | --- | ---: | --- |
-| `master_gain` | -1.6 | Ganancia calibrada R10. |
-| `master_width` | 0.90 | Estrecho. |
-| `voice_mode` | 0 Poly | Acordes. |
-| `voice_count` | 16 | Polifonía. |
-| `glide_ms` | 80 | Lento. |
-| `key_track` | 0.45 | Neutro. |
-| `velocity_sens` | 0.35 | Poca. |
-| `aftertouch_collapse` | 0.10 | Leve. |
-| `modwheel_collapse` | 0.10 | Leve. |
-| `df_level` | 0.35 | Sombra. |
-| `df_wave` | 4 Sine | Suave. |
-| `df_fracture` | 0.10 | Casi limpio. |
-| `df_fold` | 0.0 | Sin fold. |
-| `df_detune` | 3 ct | Estrecho. |
-| `df_sub_level` | 0.30 | Peso. |
-| `df_noise_level` | 0.06 | Aire. |
-| `df_noise_color` | 1 Pink | Suave. |
-| `df_drive` | 0.05 | Limpio. |
-| `cr_level` | 0.30 | Poco cuerpo. |
-| `cr_material` | 4 Stone | Piedra. |
-| `cr_decay_s` | 8.0 | Largo. |
-| `cr_damping` | 0.70 | Oscuro. |
-| `cr_brightness` | 0.22 | Muy bajo. |
-| `cr_inharmonic` | 0.35 | Leve. |
-| `cr_bow` | 0.10 | Poco. |
-| `cr_spread` | 0.45 | Estrecho. |
-| `ca_on` | true | Aire. |
-| `ca_level` | 0.28 | Bajo. |
-| `ca_detune` | 10 ct | Suave. |
-| `ca_voices` | 2 | Dos. |
-| `ca_formant` | 0.25 | Oscuro. |
-| `ca_air` | 0.35 | Poco. |
-| `ca_noise` | 0.20 | Poco. |
-| `ca_evolution` | 0.10 | Casi estático. |
-| `ca_spread` | 0.50 | Estrecho. |
-| `pt_level` | 0.18 | Casi nada. |
-| `pt_character` | 3 Breath | Aire. |
-| `pt_decay_ms` | 700 | Largo. |
-| `pt_random` | 0.15 | Variación. |
-| `pt_resonator_send` | 0.60 | Alimenta CR. |
-| `tm_rate_hz` | 0.10 | Muy lento. |
-| `tm_sync` | false | Free-run. |
-| `tm_shape` | 1 Triangle | Suave. |
-| `tm_pitch_depth` | 0.03 | Leve. |
-| `tm_cutoff_depth` | 0.06 | Leve. |
-| `tm_chaos` | 0.04 | Bajo. |
-| `tm_step_count` | 8 | Ocho. |
-| `tm_step_smooth` | 0.70 | Suave. |
-| `tm2_rate_hz` | 0.03 | Deriva. |
-| `tm2_depth` | 0.20 | Deriva. |
-| `tc_amount` | 0.60 | Colapso. |
-| `tc_freeze` | true | Freeze. |
-| `tc_freeze_amount` | 0.72 | Alto. |
-| `tc_time` | 0.70 | Muy largo. |
-| `tc_feedback` | 0.60 | Cola. |
-| `tc_diffusion` | 0.80 | Difusión. |
-| `tc_damping` | 0.60 | Oscuro. |
-| `tc_pitch_drift` | 0.25 | Deriva. |
-| `tc_blur` | 0.65 | Smear. |
-| `tc_mix` | 0.40 | Wet. |
-| `tc_routing` | 0 Serial | Crossfade. |
-| `chain_drive` | 0.04 | Limpio. |
-| `chain_tone` | -0.20 | Oscuro. |
-| `chain_eq_low_db` | 1.0 | Peso. |
-| `chain_eq_high_db` | -3.0 | Damping. |
-| `chorus_mix` | 0.0 | Sin chorus. |
-| `reverb_mode` | 1 Hall | Hall. |
-| `reverb_size` | 0.90 | Enorme. |
-| `reverb_decay_s` | 12.0 | Muy largo. |
-| `reverb_damping` | 0.70 | Muy oscuro. |
-| `reverb_predelay_ms` | 120 | Separación. |
-| `reverb_mix` | 0.38 | Espacio. |
-| `reverb_width` | 0.85 | Ancho. |
-| `limiter_on` | true | Protección. |
-| `limiter_ceiling_db` | -1.0 | Techo. |
-| `oversample` | 1 2× | Calidad. |
-| `quality` | 1 Normal | Perfil. |
-| `rng_seed` | 3107 | Reproducible. |
-| `resonator_modes` | 8 | Ocho. |
-| `smoothing_ms` | 15 | Suave. |
-| `phase_random` | 0.35 | Variación. |
-| `osc_drift` | 0.08 | Deriva. |
-| `macro_*` (6) | 0.5 | Neutros. |
+| `df_level` | 0.35 | Fuente. |
+| `df_wave` | 4 | Wave. |
+| `df_fracture` | 0.1 | Fracture. |
+| `df_sub_level` | 0.3 | Sub. |
+| `df_noise_level` | 0.06 | Noise. |
+| `cr_level` | 0.3 | CR level. |
+| `cr_material` | 4 | Material. |
+| `cr_decay_s` | 8.0 | Decay. |
+| `cr_inharmonic` | 0.35 | Inharmonic. |
+| `cr_resonance` | 0.5 | Q. |
+| `ca_level` | 0.28 | CA level. |
+| `ca_choir` | 0.0 | Choir. |
+| `ca_noise` | 0.2 | Noise. |
+| `pt_level` | 0.18 | PT level. |
+| `pt_character` | 3 | Character. |
+| `tc_amount` | 0.55 | Collapse. |
+| `tc_blur` | 0.6 | Blur. |
+| `tc_mix` | 0.34 | TC mix. |
+| `reverb_decay_s` | 12.0 | Reverb decay. |
+| `reverb_mix` | 0.34 | Reverb mix. |
+| `master_gain` | -3.3 | Master. |
+
+**Comportamiento.** Eventos escasos; el sub cae; el freeze deja una cola corta;
+VOID abre huecos de 100–250 ms con ducking de reverb. El cooldown evita que los
+huecos se encadenen y suenen como apagados aleatorios.
+
+**Evitar.** Silencios cada 300 ms, mute duro, reverb que llena el hueco, sub
+sin destino.
 
 #### 3.4.8 Iron Choir — Hybrid — Collapse
 
@@ -1537,7 +1482,7 @@ metal que suena a bitcrush.
 - `layers` A–E en 0.00;
 - `stage_hint = "instability"` como metadata, sin activar el scheduler.
 
-`Init` no cuenta como uno de los 10 presets del core. Se ofrece como “Init” /
+`Init` no cuenta como uno de los 13 presets del core. Se ofrece como “Init” /
 “Reset to factory”. Si el usuario lo guarda, usa `category: "Hybrid"` y
 `tags: ["init","factory"]`.
 
@@ -2171,7 +2116,7 @@ ataques brillantes en Collapse, sub que no baja de pitch.
 
 ### 8.3 Go/No-Go
 
-- **Go** solo si: contrato 144 verde, P1–P8 pasan, los 10 presets pasan
+- **Go** solo si: contrato 144 verde, P1–P8 pasan, los 13 presets pasan
   validación, escucha ciega ≥ 4/5, CPU ≤ 60 %, legal OK.
 - **No-Go** si: hay NaN, clip, preset duplicado, etapa no identificable, freeze
   inestable, stutter con grilla, o cualquier sample/IR en `presets/`.
@@ -2453,7 +2398,7 @@ Reglas:
 ## Apéndice D — Checklist de release
 
 - [ ] `parameter_contract.rs` verde con 144 IDs; orden 133 + 11.
-- [ ] `presets/presets.json` con schema v2, `identity_version: 1`, 10 presets y
+- [ ] `presets/presets.json` con schema v2, `identity_version: 1`, 13 presets y
       144 valores por preset.
 - [ ] `validate.py` sin errores: schema, cobertura, duplicados, capas, silencio.
 - [ ] R1–R6 renderizados a 44.1/48/96 kHz.
