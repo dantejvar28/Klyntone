@@ -37,10 +37,9 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
-  # Windows target (P0). klyntone-app still contains Linux-only code (ALSA, X11)
-  # until P1 moves it behind platform/ facades, so only the portable crates are
-  # checked as a blocking step. The full workspace check is informative and
-  # becomes blocking at the end of P3.
+  # Windows target. P1 moved the Linux-only modules (ALSA, X11, yabridge) behind
+  # platform/ facades, so the whole workspace must check on Windows. Editor and
+  # MIDI behavior lands in P3/P4, but the code must compile today.
   windows:
     runs-on: windows-latest
 
@@ -99,9 +98,6 @@ jobs:
       - name: Check portable crates
         run: cargo check -p klyntone-core -p klyntone-dsp -p klyntone-ui -p klyntone-media
 
-      # Informative until P3: fails today because klyntone-app has Linux-only
-      # modules (ALSA/X11) that P1 will move behind platform/ facades. Becomes a
-      # blocking step at the end of P3.
-      - name: cargo check workspace (informative, non-blocking until P3)
-        continue-on-error: true
+      # Blocking since P1: the Windows stubs must keep the workspace compiling.
+      - name: Check workspace
         run: cargo check --workspace --all-targets
