@@ -15,7 +15,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             base-devel git rust ffmpeg pkgconf clang \
-            alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader rubberband
+            alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader rubberband lilv
 
       - uses: actions/checkout@v4
 
@@ -34,5 +34,83 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Tests
+        run: cargo test --workspace
+
+  # Windows target. P1 moved the Linux-only modules (ALSA, X11, yabridge) behind
+  # platform/ facades, so the whole workspace must check on Windows. Editor and
+  # MIDI behavior lands in P3/P4, but the code must compile today.
+  windows:
+    runs-on: windows-latest
+
+    env:
+      VCPKG_DEFAULT_TRIPLET: x64-windows
+      # Explicit because the env context does not expose runner image variables.
+      VCPKG_INSTALLATION_ROOT: C:\vcpkg
+      # Use the GitHub Actions cache as vcpkg binary cache to avoid rebuilding
+      # FFmpeg (~40 min) on every run.
+      VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust (stable)
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Cache vcpkg
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.VCPKG_INSTALLATION_ROOT }}/installed
+          key: ${{ runner.os }}-vcpkg-ffmpeg-x64-windows-v1
+          restore-keys: |
+            ${{ runner.os }}-vcpkg-ffmpeg-x64-windows-
+
+      # LV2 is Linux-only (docs/platform-targets.md, decision 4), so the Windows
+      # job no longer installs lilv.
+      - name: Install FFmpeg (vcpkg)
+        timeout-minutes: 120
+        run: vcpkg install ffmpeg:x64-windows
+
+      - name: Export FFmpeg paths
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows"
+          "FFMPEG_DIR=$prefix" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$(Join-Path $prefix 'lib\pkgconfig')" >> $env:GITHUB_ENV
+          # Test binaries link the FFmpeg import libraries from vcpkg, so the
+          # runtime DLLs (bin\) must be on PATH or they cannot start.
+          Join-Path $prefix "bin" >> $env:GITHUB_PATH
+          $pkgconf = Join-Path $prefix "tools\pkgconf"
+          if (Test-Path $pkgconf) { $pkgconf >> $env:GITHUB_PATH }
+          $ffmpegTools = Join-Path $prefix "tools\ffmpeg"
+          if (Test-Path $ffmpegTools) { $ffmpegTools >> $env:GITHUB_PATH }
+
+      # klyntone-media uses ffmpeg-next with its default features: ffmpeg-sys-next
+      # resolves the headers/import libs through FFMPEG_DIR (vcpkg), so no feature
+      # change in the workspace manifest is required. If a future ffmpeg-next bump
+      # needs an explicit feature (e.g. "build"), document it here and in
+      # docs/platform-targets.md before changing the workspace.
+      - name: Check portable crates
+        run: cargo check -p klyntone-core -p klyntone-dsp -p klyntone-ui -p klyntone-media
+
+      # Blocking since P1: the Windows stubs must keep the workspace compiling.
+      # This also checks examples and benches, which the test step does not run.
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+
+      # Blocking since P8: the portable suite must pass on Windows too. The
+      # check above already built the test binaries, so this step only runs them.
       - name: Tests
         run: cargo test --workspace

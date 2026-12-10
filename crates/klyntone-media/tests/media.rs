@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use klyntone_media::{
@@ -7,6 +8,30 @@ use klyntone_media::{
     decode_audio_with_control, decode_audio_with_progress, extract_frame, extract_frame_scaled,
     init, mux_video_with_audio, probe, write_wav_f32, write_wav_pcm16,
 };
+
+/// Whether the system `ffmpeg` CLI is installed and usable.
+fn ffmpeg_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    })
+}
+
+/// Returns `true` when the test must stop because it needs the `ffmpeg` CLI.
+///
+/// Building video fixtures with the CLI is not guaranteed on every CI target
+/// (Windows ships the libraries through vcpkg, not the `ffmpeg.exe` binary),
+/// so those tests skip instead of failing on a missing tool.
+fn skip_without_ffmpeg(test: &str) -> bool {
+    if ffmpeg_available() {
+        return false;
+    }
+    eprintln!("ffmpeg CLI not available; skipping {test}");
+    true
+}
 
 /// Runs the system `ffmpeg` CLI and panics on failure.
 fn ffmpeg(args: &[&str]) {
@@ -238,6 +263,9 @@ fn stereo_channels_stay_separated() {
 
 #[test]
 fn mp4_probe_frame_and_peaks() {
+    if skip_without_ffmpeg("mp4_probe_frame_and_peaks") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let mp4 = dir.path().join("av.mp4");
     make_av_mp4(&mp4);
@@ -342,6 +370,9 @@ fn wav_writers_round_trip() {
 
 #[test]
 fn decodes_common_audio_formats() {
+    if skip_without_ffmpeg("decodes_common_audio_formats") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let wav = dir.path().join("sine.wav");
     write_sine_wav(&wav, 44_100);
@@ -393,6 +424,9 @@ fn decodes_common_audio_formats() {
 
 #[test]
 fn extracts_1080p_h264_frame() {
+    if skip_without_ffmpeg("extracts_1080p_h264_frame") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let mp4 = dir.path().join("hd.mp4");
     ffmpeg(&[
@@ -424,6 +458,9 @@ fn extracts_1080p_h264_frame() {
 
 #[test]
 fn frame_reader_keeps_file_open_and_matches_extract_frame() {
+    if skip_without_ffmpeg("frame_reader_keeps_file_open_and_matches_extract_frame") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let mp4 = dir.path().join("reader.mp4");
     make_av_mp4(&mp4);
@@ -475,6 +512,9 @@ fn frame_reader_keeps_file_open_and_matches_extract_frame() {
 
 #[test]
 fn frame_reader_seeks_backwards_and_matches_extract_frame() {
+    if skip_without_ffmpeg("frame_reader_seeks_backwards_and_matches_extract_frame") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let mp4 = dir.path().join("reader_back.mp4");
     make_av_mp4(&mp4);
@@ -497,6 +537,9 @@ fn frame_reader_seeks_backwards_and_matches_extract_frame() {
 
 #[test]
 fn frame_reader_next_frame_advances_monotonically() {
+    if skip_without_ffmpeg("frame_reader_next_frame_advances_monotonically") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let mp4 = dir.path().join("reader_next.mp4");
     make_av_mp4(&mp4);
@@ -525,6 +568,9 @@ fn frame_reader_next_frame_advances_monotonically() {
 
 #[test]
 fn mux_video_with_audio_round_trip() {
+    if skip_without_ffmpeg("mux_video_with_audio_round_trip") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let video = dir.path().join("video.mp4");
     make_video_only_mp4(&video);
@@ -560,6 +606,9 @@ fn mux_video_with_audio_round_trip() {
 
 #[test]
 fn yuvj_fixture_decodes_with_full_range_colors() {
+    if skip_without_ffmpeg("yuvj_fixture_decodes_with_full_range_colors") {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let mp4 = dir.path().join("yuvj.mp4");
     make_yuvj_mp4(&mp4);
@@ -586,6 +635,10 @@ fn yuvj_fixture_does_not_emit_the_deprecated_pixel_format_warning() {
     if let Ok(path) = std::env::var("KLYNTONE_YUVJ_FIXTURE") {
         init().expect("init");
         extract_frame(Path::new(&path), 0.2).expect("extract yuvj frame");
+        return;
+    }
+
+    if skip_without_ffmpeg("yuvj_fixture_does_not_emit_the_deprecated_pixel_format_warning") {
         return;
     }
 

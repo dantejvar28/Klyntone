@@ -1,0 +1,132 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Klyntone - instalador MSI (WiX v4), P7 de docs/platform-targets.md §4.
+
+  Este archivo es la parte estable del paquete: app, icono, herramientas
+  empaquetadas (decisión 3) y acceso directo en el menú Inicio. Los payloads
+  variables (DLLs de FFmpeg que produce vcpkg y bundles VST3 de
+  packaging/windows/plugins.toml) se generan en installer/generated/payload.wxs
+  y se pasan junto a este archivo en la misma llamada a `wix build`.
+
+  Variables de preprocesador (las pasa build-installer.ps1 con -d):
+    ProductVersion  versión tomada de Cargo.toml (misma que el PKGBUILD)
+    StageDir        carpeta con klyntone.exe, *.dll, klyntone.ico y tools\
+    IconPath        packaging/icons/klyntone.ico
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <Package
+      Name="Klyntone"
+      Manufacturer="Klyntone"
+      Version="$(var.ProductVersion)"
+      UpgradeCode="b46a6fc9-852b-4d0e-9463-d47653797039"
+      Language="1033"
+      Codepage="1252"
+      Scope="perMachine"
+      Compressed="yes"
+      InstallerVersion="500">
+
+    <MajorUpgrade
+        DowngradeErrorMessage="Ya hay una versión más nueva de Klyntone instalada. Desinstalala antes de instalar esta." />
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="KlyntoneIcon" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="KlyntoneIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/dantejvar28/Klyntone" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/dantejvar28/Klyntone" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <!-- Windows 10 22H2 / Windows 11 x64 (decisión 1). VersionNT 1000 = Win10. -->
+    <Launch
+        Condition="Installed OR VersionNT &gt;= 1000"
+        Message="Klyntone requiere Windows 10 (22H2) o Windows 11 de 64 bits." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Klyntone">
+        <Directory Id="ToolsFolder" Name="tools" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- C:\Program Files\Common Files\VST3 (decisión 6). -->
+    <StandardDirectory Id="CommonFiles64Folder">
+      <Directory Id="VST3FOLDER" Name="VST3" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppShortcutFolder" Name="Klyntone" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Klyntone" Level="1" AllowAbsent="no">
+      <ComponentGroupRef Id="AppComponents" />
+      <ComponentGroupRef Id="FfmpegDllComponents" />
+      <ComponentGroupRef Id="Vst3Components" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="AppExe" Guid="c24b3eb3-3405-4dd0-817c-da6632d175a0">
+        <File Id="klyntone.exe" Source="$(var.StageDir)\klyntone.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="AppIcon" Guid="311768f5-abe5-40b4-913c-4eb87e5cbc92">
+        <File Id="klyntone.ico" Source="$(var.StageDir)\klyntone.ico" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="ToolsFolder">
+      <!-- Decisión 3: herramientas empaquetadas en <exe_dir>\tools\. -->
+      <Component Id="ToolFfmpeg" Guid="15838e26-25fc-4391-aed6-ba431ba4b17f">
+        <File Id="tools_ffmpeg.exe" Source="$(var.StageDir)\tools\ffmpeg.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="ToolRubberband" Guid="1dcfac99-b0ec-4b85-806f-ec39bb8b0018">
+        <File Id="tools_rubberband.exe" Source="$(var.StageDir)\tools\rubberband.exe" KeyPath="yes" />
+      </Component>
+      <!-- rubberband.exe (build oficial GPL) enlaza sndfile.dll. -->
+      <Component Id="ToolSndFile" Guid="141c637c-6502-4f6e-8d21-3fdf1ad9aadf">
+        <File Id="tools_sndfile.dll" Source="$(var.StageDir)\tools\sndfile.dll" KeyPath="yes" />
+      </Component>
+      <!-- Textos de licencia de los binarios empaquetados (GPL). -->
+      <Component Id="ToolFfmpegLicense" Guid="a49f942b-fd2b-48e0-a266-88a9343dba3a">
+        <File Id="tools_ffmpeg_LICENSE.txt" Source="$(var.StageDir)\tools\ffmpeg-LICENSE.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="ToolRubberbandLicense" Guid="e165613e-79dd-45e6-8568-6c634864a2ab">
+        <File Id="tools_rubberband_COPYING.txt" Source="$(var.StageDir)\tools\rubberband-COPYING.txt" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="AppShortcutFolder">
+      <Component Id="StartMenuShortcut" Guid="5729575a-fe25-4bc2-9648-f989eb98324c">
+        <Shortcut
+            Id="StartMenuKlyntone"
+            Name="Klyntone"
+            Description="Editor de audio y video multipista"
+            Target="[INSTALLFOLDER]klyntone.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="KlyntoneIcon" />
+        <RemoveFolder Id="RemoveAppShortcutFolder" On="uninstall" />
+        <RegistryValue
+            Root="HKLM"
+            Key="Software\Klyntone"
+            Name="StartMenuShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="AppComponents">
+      <ComponentRef Id="AppExe" />
+      <ComponentRef Id="AppIcon" />
+      <ComponentRef Id="ToolFfmpeg" />
+      <ComponentRef Id="ToolRubberband" />
+      <ComponentRef Id="ToolSndFile" />
+      <ComponentRef Id="ToolFfmpegLicense" />
+      <ComponentRef Id="ToolRubberbandLicense" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </ComponentGroup>
+  </Fragment>
+
+</Wix>

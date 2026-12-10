@@ -1380,7 +1380,7 @@ mod tests {
         let track = project.add_track(TrackKind::Audio, "Audio 1");
         let asset = Asset {
             id: AssetId::new(),
-            path: PathBuf::from("/tmp/test.wav"),
+            path: std::env::temp_dir().join("klyntone-test.wav"),
             kind: AssetKind::Audio,
             name: "test.wav".to_string(),
             sample_rate: 48_000,
@@ -1503,7 +1503,15 @@ mod tests {
         project.save(&project_path).unwrap();
 
         let raw = std::fs::read_to_string(&project_path).unwrap();
-        assert!(raw.contains("media/test.wav") || raw.contains("media\\test.wav"));
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let stored = json["assets"][0]["path"]
+            .as_str()
+            .expect("asset path is serialized as a string");
+        assert_eq!(
+            Path::new(stored),
+            Path::new("media").join("test.wav"),
+            "asset paths must be stored relative to the project file"
+        );
 
         let loaded = Project::load(&project_path).unwrap();
         assert_eq!(loaded.name, "Test");
@@ -1534,8 +1542,24 @@ mod tests {
         project.save(&project_path).unwrap();
 
         let raw = std::fs::read_to_string(&project_path).unwrap();
-        assert!(raw.contains("plugins/synth.vst3") || raw.contains("plugins\\synth.vst3"));
-        assert!(raw.contains("states/synth.bin") || raw.contains("states\\synth.bin"));
+        let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let stored = &json["tracks"][0]["instrument"];
+        assert_eq!(
+            Path::new(
+                stored["path"]
+                    .as_str()
+                    .expect("instrument path is serialized as a string")
+            ),
+            Path::new("plugins").join("synth.vst3")
+        );
+        assert_eq!(
+            Path::new(
+                stored["state_path"]
+                    .as_str()
+                    .expect("instrument state path is serialized as a string")
+            ),
+            Path::new("states").join("synth.bin")
+        );
 
         let loaded = Project::load(&project_path).unwrap();
         let instrument = loaded

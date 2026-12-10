@@ -35,7 +35,7 @@ pub fn rubberband_stretch(
         )));
     }
 
-    let mut command = Command::new("rubberband");
+    let mut command = Command::new(crate::tools::rubberband());
     command
         .arg("--fine")
         .arg("--time")
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn rubberband_stretch_doubles_duration() {
-        if Command::new("rubberband")
+        if Command::new(crate::tools::rubberband())
             .arg("--version")
             .output()
             .is_err()
@@ -107,12 +107,9 @@ mod tests {
 
     #[test]
     fn neutral_stretch_is_rejected() {
-        let error = rubberband_stretch(
-            Path::new("/tmp/nope.wav"),
-            Path::new("/tmp/out.wav"),
-            1.0,
-            0.0,
-        );
+        let missing = std::env::temp_dir().join("klyntone-missing-input.wav");
+        let output = std::env::temp_dir().join("klyntone-missing-output.wav");
+        let error = rubberband_stretch(&missing, &output, 1.0, 0.0);
         assert!(matches!(error, Err(MediaError::Process(_))));
     }
 }

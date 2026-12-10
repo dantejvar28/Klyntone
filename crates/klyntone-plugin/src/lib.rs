@@ -35,5 +35,8 @@ pub use offline::{
     MidiNoteSpec, OfflineRenderError, OfflineRenderOptions, render_plugin_offline,
     render_vst2_instrument_offline,
 };
-pub use paths::{PluginPaths, standard_paths};
+pub use paths::{
+    Platform, PluginPaths, current_platform, lv2_supported, standard_paths, standard_paths_for,
+    vst2_extension, vst3_arch_dir, vst3_library_extension,
+};
 pub use scanner::{PluginScanner, scan_one};

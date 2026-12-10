@@ -5,7 +5,18 @@
 //! are downloaded to the user data directory by `scripts/install_orchestra.sh`.
 
 use std::path::PathBuf;
-use std::process::Command;
+use std::sync::LazyLock;
+
+use crate::platform::setup;
+
+/// Target selected at compile time, used to shape the catalog.
+const PLATFORM: klyntone_plugin::Platform = klyntone_plugin::current_platform();
+
+/// LV2 entries are hidden on Windows (decision 4); the format still compiles.
+const LV2_ENABLED: bool = klyntone_plugin::lv2_supported(PLATFORM);
+
+/// Arch packages exist only where a package manager is supported.
+const PACKAGE_MANAGER: bool = setup::PACKAGE_MANAGER_SUPPORTED;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogCategory {
@@ -38,16 +49,6 @@ pub enum CatalogFilter {
 }
 
 impl CatalogFilter {
-    pub const ALL: [Self; 7] = [
-        Self::All,
-        Self::Instruments,
-        Self::Effects,
-        Self::Drums,
-        Self::Orchestra,
-        Self::Lv2,
-        Self::Installed,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Self::All => "Todos",
@@ -73,6 +74,26 @@ impl CatalogFilter {
     }
 }
 
+/// Filters offered on this target.  `LV2` disappears on Windows, where the
+/// format is hidden (decision 4).
+pub fn filters() -> &'static [CatalogFilter] {
+    static FILTERS: LazyLock<Vec<CatalogFilter>> = LazyLock::new(|| {
+        [
+            CatalogFilter::All,
+            CatalogFilter::Instruments,
+            CatalogFilter::Effects,
+            CatalogFilter::Drums,
+            CatalogFilter::Orchestra,
+            CatalogFilter::Lv2,
+            CatalogFilter::Installed,
+        ]
+        .into_iter()
+        .filter(|filter| LV2_ENABLED || *filter != CatalogFilter::Lv2)
+        .collect()
+    });
+    &FILTERS
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CatalogEntry {
     pub id: &'static str,
@@ -89,7 +110,7 @@ pub struct CatalogEntry {
     pub orchestra: bool,
 }
 
-pub const ENTRIES: &[CatalogEntry] = &[
+const ALL_ENTRIES: &[CatalogEntry] = &[
     CatalogEntry {
         id: "surge-xt",
         name: "Surge XT",
@@ -386,6 +407,23 @@ pub const ENTRIES: &[CatalogEntry] = &[
     },
 ];
 
+/// Entries offered on this target.
+///
+/// Linux shows the curated list unchanged.  Windows hides LV2-only entries
+/// (decision 4) and drops the Arch package names, so the UI offers the vendor
+/// download page instead of a `pacman` install that cannot work there.
+pub static ENTRIES: LazyLock<Vec<CatalogEntry>> = LazyLock::new(|| {
+    ALL_ENTRIES
+        .iter()
+        .copied()
+        .filter(|entry| LV2_ENABLED || entry.format != "LV2")
+        .map(|entry| CatalogEntry {
+            package: if PACKAGE_MANAGER { entry.package } else { None },
+            ..entry
+        })
+        .collect()
+});
+
 /// Orchestra libraries that need an SFZ sampler (sfizz) to be played.
 pub const ORCHESTRA_LIBRARY_IDS: [&str; 5] = ["vsco2", "sonatina", "vpo", "nbo", "vcsl"];
 
@@ -393,18 +431,24 @@ pub const ORCHESTRA_LIBRARY_IDS: [&str; 5] = ["vsco2", "sonatina", "vpo", "nbo",
 /// and Pd builds in one step.
 pub const SFIZZ_PACKAGES: [&str; 3] = ["sfizz-ui", "sfizz-vst3", "sfizz-lv2"];
 
-/// Usual install locations of the sfizz VST3/LV2 plugins.
+/// Usual install locations of the sfizz VST3/LV2 plugins for this target.
+///
+/// The plugin roots come from `klyntone-plugin`, so Linux looks in
+/// `/usr/lib/vst3` and `~/.vst3` while Windows looks in
+/// `%CommonProgramFiles%\VST3` and `%LOCALAPPDATA%\Programs\Common\VST3`.
 pub fn sfizz_plugin_paths() -> Vec<PathBuf> {
-    let mut paths = vec![
-        PathBuf::from("/usr/lib/vst3/sfizz.vst3"),
-        PathBuf::from("/usr/local/lib/vst3/sfizz.vst3"),
-        PathBuf::from("/usr/lib/lv2/sfizz.lv2"),
-    ];
-    if let Some(home) = std::env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        paths.push(home.join(".vst3/sfizz.vst3"));
-        paths.push(home.join(".lv2/sfizz.lv2"));
-    }
+    let standard = klyntone_plugin::standard_paths();
+    let mut paths: Vec<PathBuf> = standard
+        .vst3
+        .into_iter()
+        .map(|directory| directory.join("sfizz.vst3"))
+        .collect();
+    paths.extend(
+        standard
+            .lv2
+            .into_iter()
+            .map(|directory| directory.join("sfizz.lv2")),
+    );
     paths
 }
 
@@ -418,14 +462,12 @@ pub fn sfizz_detected_with(
     package_installed || candidates.iter().any(|path| exists(path))
 }
 
-/// Detects sfizz through pacman or its plugin files on disk.
+/// Detects sfizz through the package manager or its plugin files on disk.
 pub fn sfizz_detected() -> bool {
-    let package_installed = SFIZZ_PACKAGES.iter().any(|package| {
-        Command::new("pacman")
-            .args(["-Qq", package])
-            .output()
-            .is_ok_and(|output| output.status.success())
-    });
+    let package_installed = PACKAGE_MANAGER
+        && SFIZZ_PACKAGES
+            .iter()
+            .any(|package| setup::package_installed(package));
     sfizz_detected_with(package_installed, &sfizz_plugin_paths(), &|path| {
         path.exists()
     })
@@ -441,9 +483,8 @@ pub fn should_warn_missing_sampler(orchestra_ids: &[&str], sfizz_present: bool) 
 }
 
 pub fn orchestra_root() -> PathBuf {
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    let data = directories::BaseDirs::new()
+        .map(|dirs| dirs.data_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
     data.join("klyntone").join("orchestra")
 }
@@ -460,62 +501,47 @@ pub fn install_packages(packages: &[String]) -> Result<String, String> {
     if packages.is_empty() {
         return Err("no hay paquetes para instalar".to_string());
     }
-    let mut command = Command::new("pkexec");
-    command
-        .arg("pacman")
-        .arg("-S")
-        .arg("--needed")
-        .arg("--noconfirm")
-        .args(packages);
-    match command.output() {
-        Ok(output) if output.status.success() => Ok(format!("Instalados: {}", packages.join(", "))),
-        Ok(output) => {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            Err(format!(
-                "pacman falló. Podés ejecutar manualmente: sudo pacman -S --needed {}\n{}",
-                packages.join(" "),
-                stderr.trim()
-            ))
-        }
-        Err(error) => Err(format!(
-            "No se pudo ejecutar pkexec ({error}). Ejecutá manualmente: sudo pacman -S --needed {}",
-            packages.join(" ")
-        )),
+    if !PACKAGE_MANAGER {
+        return Err(manual_download_hint(packages));
     }
+    let packages_ref: Vec<&str> = packages.iter().map(String::as_str).collect();
+    setup::install_packages(&packages_ref).map(|_| format!("Instalados: {}", packages.join(", ")))
+}
+
+/// Message for targets without a package manager: one official page per entry.
+fn manual_download_hint(packages: &[String]) -> String {
+    let mut lines = vec![
+        "Windows no usa un gestor de paquetes. Descargá cada plugin desde su página oficial:"
+            .to_string(),
+    ];
+    for package in packages {
+        let entry = ALL_ENTRIES
+            .iter()
+            .find(|entry| entry.package == Some(package.as_str()));
+        match entry.and_then(|entry| entry.url) {
+            Some(url) => lines.push(format!("· {package}: {url}")),
+            None => lines.push(format!(
+                "· {package}: consultá la página oficial del fabricante"
+            )),
+        }
+    }
+    lines.join("\n")
 }
 
 pub fn install_orchestra(script: &str, id: &str) -> Result<String, String> {
-    let path = std::env::temp_dir().join(format!("klyntone-install-orchestra-{id}.sh"));
-    std::fs::write(&path, script)
-        .map_err(|error| format!("no se pudo preparar el instalador: {error}"))?;
-    let output = Command::new("sh")
-        .arg(&path)
-        .arg(id)
-        .output()
-        .map_err(|error| format!("no se pudo ejecutar el instalador: {error}"))?;
-    let _ = std::fs::remove_file(&path);
-    if output.status.success() {
-        Ok(format!(
-            "Librería orquestal instalada en {}",
-            orchestra_dir(id).display()
-        ))
-    } else {
-        Err(format!(
-            "La descarga falló:\n{}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
+    let url = ALL_ENTRIES
+        .iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| entry.url);
+    setup::install_orchestra(script, id, &orchestra_dir(id), url)
 }
 
 pub fn pacman_command(packages: &[String]) -> String {
-    format!(
-        "sudo pacman -S --needed {}",
-        packages
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ")
-    )
+    if !PACKAGE_MANAGER {
+        return manual_download_hint(packages);
+    }
+    let packages_ref: Vec<&str> = packages.iter().map(String::as_str).collect();
+    setup::manual_package_command(&packages_ref)
 }
 
 #[cfg(test)]
@@ -523,40 +549,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pacman_command_lists_packages() {
-        let command = pacman_command(&["surge-xt-vst3".to_string(), "calf".to_string()]);
-        assert!(command.contains("pacman -S --needed"));
+    fn install_command_lists_packages_for_the_target() {
+        let packages = ["surge-xt-vst3".to_string(), "calf".to_string()];
+        let command = pacman_command(&packages);
         assert!(command.contains("surge-xt-vst3"));
         assert!(command.contains("calf"));
+        if PACKAGE_MANAGER {
+            assert!(command.contains("pacman -S --needed"));
+        } else {
+            assert!(
+                command.contains("Windows no usa un gestor de paquetes"),
+                "unexpected command: {command}"
+            );
+        }
     }
 
     #[test]
     fn catalog_filters_match_categories_and_formats() {
+        // An effect that ships VST3 stays in the catalog on both targets.
         let entry = ENTRIES
             .iter()
-            .find(|entry| entry.id == "calf")
-            .expect("calf entry");
+            .find(|entry| entry.id == "lsp-plugins")
+            .expect("lsp-plugins entry");
         assert!(CatalogFilter::Effects.matches(entry, false));
-        assert!(CatalogFilter::Lv2.matches(entry, false));
         assert!(!CatalogFilter::Instruments.matches(entry, false));
         assert!(CatalogFilter::Installed.matches(entry, true));
         assert!(!CatalogFilter::Installed.matches(entry, false));
+
+        if LV2_ENABLED {
+            let calf = ENTRIES
+                .iter()
+                .find(|entry| entry.id == "calf")
+                .expect("calf entry");
+            assert!(CatalogFilter::Lv2.matches(calf, false));
+        } else {
+            assert!(
+                ENTRIES.iter().all(|entry| entry.format != "LV2"),
+                "LV2 entries must stay hidden on this target"
+            );
+        }
     }
 
     #[test]
     fn orchestra_paths_are_under_klyntone_directory() {
         let root = orchestra_root();
-        assert!(root.ends_with("klyntone/orchestra"));
-        assert!(orchestra_dir("vsco2").ends_with("klyntone/orchestra/vsco2"));
+        let base = PathBuf::from("klyntone").join("orchestra");
+        assert!(root.ends_with(&base));
+        assert!(orchestra_dir("vsco2").ends_with(base.join("vsco2")));
     }
 
     #[test]
-    fn sfizz_entry_installs_the_arch_ui_package() {
+    fn sfizz_entry_uses_the_package_manager_when_supported() {
         let entry = ENTRIES
             .iter()
             .find(|entry| entry.id == "sfizz")
             .expect("sfizz entry");
-        assert_eq!(entry.package, Some("sfizz-ui"));
+        if PACKAGE_MANAGER {
+            assert_eq!(entry.package, Some("sfizz-ui"));
+        } else {
+            assert_eq!(
+                entry.package, None,
+                "Windows installs from the vendor download page"
+            );
+        }
     }
 
     #[test]

@@ -268,6 +268,14 @@ struct CommandSpec {
     icon: CommandIcon,
 }
 
+impl CommandSpec {
+    /// Commands that only exist on some targets are filtered here, so the
+    /// palette and the menus stay in sync without `cfg` in this file.
+    fn is_available(&self) -> bool {
+        !matches!(self.action, MenuAction::WindowsBridge) || crate::platform::bridge_supported()
+    }
+}
+
 const COMMANDS: &[CommandSpec] = &[
     // Proyecto.
     CommandSpec {
@@ -3407,7 +3415,7 @@ impl KlyntoneApp {
                 .color(theme::TEXT_DIM),
         );
         ui.horizontal_wrapped(|ui| {
-            for filter in CatalogFilter::ALL {
+            for filter in catalog::filters().iter().copied() {
                 if ui
                     .selectable_label(self.catalog_filter == filter, filter.label())
                     .clicked()
@@ -3488,7 +3496,7 @@ impl KlyntoneApp {
         egui::ScrollArea::vertical()
             .max_height(430.0)
             .show(ui, |ui| {
-                for entry in catalog::ENTRIES {
+                for entry in catalog::ENTRIES.iter() {
                     let installed = self.catalog_entry_installed(entry);
                     if !self.catalog_filter.matches(entry, installed) {
                         continue;
@@ -4348,16 +4356,17 @@ impl KlyntoneApp {
                             action = Some(MenuAction::Catalog);
                             ui.close();
                         }
-                        if menu_entry(
-                            ui,
-                            width,
-                            "Puente Windows VST…",
-                            Some(&self.icons.plug_bridge),
-                            None,
-                            true,
-                            None,
-                        )
-                        .clicked()
+                        if crate::platform::bridge_supported()
+                            && menu_entry(
+                                ui,
+                                width,
+                                "Puente Windows VST…",
+                                Some(&self.icons.plug_bridge),
+                                None,
+                                true,
+                                None,
+                            )
+                            .clicked()
                         {
                             action = Some(MenuAction::WindowsBridge);
                             ui.close();
@@ -8824,7 +8833,7 @@ impl KlyntoneApp {
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            match std::os::unix::fs::symlink(&source, &target) {
+            match crate::platform::symlink_dir(&source, &target) {
                 Ok(()) => {
                     self.missing_uhe_data = None;
                     self.open_native_editor(slot_id);
@@ -8835,7 +8844,9 @@ impl KlyntoneApp {
     }
 
     fn show_windows_bridge_window(&mut self, ctx: &egui::Context) {
-        if !self.show_windows_bridge {
+        // Windows loads the plugins natively: no bridge panel and no yabridge
+        // input warning.
+        if !crate::platform::bridge_supported() || !self.show_windows_bridge {
             return;
         }
         self.poll_windows_bridge();
@@ -9367,8 +9378,9 @@ impl KlyntoneApp {
             {
                 self.show_catalog_window = true;
             }
-            if panel_icon_text_button(ui, &self.icons.plug_bridge, "Puente Windows VST…", true)
-                .clicked()
+            if crate::platform::bridge_supported()
+                && panel_icon_text_button(ui, &self.icons.plug_bridge, "Puente Windows VST…", true)
+                    .clicked()
             {
                 self.show_windows_bridge = true;
                 self.refresh_windows_bridge();
@@ -10731,15 +10743,18 @@ impl KlyntoneApp {
             for recent in &self.command_recents {
                 if let Some(index) = COMMANDS
                     .iter()
-                    .position(|command| command.action == *recent)
+                    .position(|command| command.action == *recent && command.is_available())
                     && !results.contains(&index)
                 {
                     results.push(index);
                 }
             }
-            for index in 0..COMMANDS.len() {
+            for (index, command) in COMMANDS.iter().enumerate() {
                 if results.len() >= 8 {
                     break;
+                }
+                if !command.is_available() {
+                    continue;
                 }
                 if !results.contains(&index) {
                     results.push(index);
@@ -10748,7 +10763,7 @@ impl KlyntoneApp {
         } else {
             let needle = search_fold(query.trim());
             for (index, command) in COMMANDS.iter().enumerate() {
-                if search_fold(command.name).contains(&needle) {
+                if command.is_available() && search_fold(command.name).contains(&needle) {
                     results.push(index);
                 }
             }
@@ -14760,7 +14775,7 @@ mod tests {
             id: PluginSlotId::new(),
             name: name.to_string(),
             format,
-            path: PathBuf::from(format!("/tmp/{name}.so")),
+            path: std::env::temp_dir().join(name),
             bypassed: false,
             state_path,
             builtin: None,
@@ -14905,17 +14920,18 @@ mod tests {
 
     #[test]
     fn export_paths_get_the_selected_extension() {
+        let base = std::env::temp_dir().join("song");
         assert_eq!(
-            ensure_extension(PathBuf::from("/tmp/song"), "flac"),
-            PathBuf::from("/tmp/song.flac")
+            ensure_extension(base.clone(), "flac"),
+            base.with_extension("flac")
         );
         assert_eq!(
-            ensure_extension(PathBuf::from("/tmp/song.WAV"), "wav"),
-            PathBuf::from("/tmp/song.WAV")
+            ensure_extension(base.with_extension("WAV"), "wav"),
+            base.with_extension("WAV")
         );
         assert_eq!(
-            ensure_extension(PathBuf::from("/tmp/song.mp3"), "wav"),
-            PathBuf::from("/tmp/song.wav")
+            ensure_extension(base.with_extension("mp3"), "wav"),
+            base.with_extension("wav")
         );
     }
 

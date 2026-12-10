@@ -7,8 +7,17 @@ mod export_job;
 mod export_settings;
 mod import;
 mod master_fx;
+#[cfg(target_os = "linux")]
 mod midi_input;
+#[cfg(not(target_os = "linux"))]
+#[path = "platform/midi_windows.rs"]
+mod midi_input;
+#[cfg(target_os = "linux")]
 mod native_editor;
+#[cfg(not(target_os = "linux"))]
+#[path = "platform/editor_windows.rs"]
+mod native_editor;
+mod platform;
 mod plugin_instances;
 mod plugin_state;
 mod project_load;
@@ -16,6 +25,10 @@ mod project_processor;
 mod screen_keyboard;
 mod settings;
 mod setup_check;
+#[cfg(target_os = "linux")]
+mod windows_bridge;
+#[cfg(not(target_os = "linux"))]
+#[path = "platform/bridge_windows.rs"]
 mod windows_bridge;
 
 use std::path::PathBuf;

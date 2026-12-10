@@ -6,7 +6,17 @@ use klyntone_core::PluginFormat;
 use walkdir::WalkDir;
 
 use crate::info::PluginInfo;
-use crate::paths::{PluginPaths, standard_paths};
+use crate::paths::{
+    Platform, PluginPaths, current_platform, lv2_supported, standard_paths, vst2_extension,
+    vst3_arch_dir, vst3_library_extension,
+};
+
+/// Platform-specific discovery constants, resolved once at compile time.
+const PLATFORM: Platform = current_platform();
+const VST3_ARCH_DIR: &str = vst3_arch_dir(PLATFORM);
+const VST2_EXT: &str = vst2_extension(PLATFORM);
+const VST3_LIB_EXT: &str = vst3_library_extension(PLATFORM);
+const LV2_SUPPORTED: bool = lv2_supported(PLATFORM);
 
 /// Hint words that strongly suggest an instrument.
 ///
@@ -64,8 +74,10 @@ impl PluginScanner {
         for directory in &self.paths.clap {
             collect_clap(directory, &mut plugins);
         }
-        for directory in &self.paths.lv2 {
-            collect_lv2(directory, &mut plugins);
+        if LV2_SUPPORTED {
+            for directory in &self.paths.lv2 {
+                collect_lv2(directory, &mut plugins);
+            }
         }
 
         // The same bundle can be reachable through overlapping roots (for
@@ -90,22 +102,24 @@ impl Default for PluginScanner {
 /// Inspect a single plugin bundle or shared library.
 ///
 /// Returns `None` when the path does not look like a supported plugin.  VST3
-/// bundles must contain `Contents/x86_64-linux/*.so` to be considered usable.
+/// bundles must contain a binary under `Contents/<arch>/` for the current
+/// platform (`Contents/x86_64-linux/*.so` on Linux,
+/// `Contents/x86_64-win/*.vst3` on Windows).
 pub fn scan_one(path: &Path) -> Option<PluginInfo> {
     let extension = path.extension()?.to_str()?.to_ascii_lowercase();
 
     match extension.as_str() {
         "vst3" if is_dir(path) => vst3_info(path),
         "clap" if is_file(path) => Some(clap_info(path)),
-        "so" if is_file(path) => Some(vst2_info(path)),
-        "lv2" if is_dir(path) && is_lv2_bundle(path) => Some(lv2_info(path)),
+        "lv2" if LV2_SUPPORTED && is_dir(path) && is_lv2_bundle(path) => Some(lv2_info(path)),
+        _ if extension == VST2_EXT && is_file(path) => Some(vst2_info(path)),
         _ => None,
     }
 }
 
 fn collect_vst2(directory: &Path, out: &mut Vec<PluginInfo>) {
     visit_plugin_dir(directory, |path| {
-        if has_extension(path, "so") && is_file(path) {
+        if has_extension(path, VST2_EXT) && is_file(path) {
             out.push(vst2_info(path));
         }
     });
@@ -141,13 +155,15 @@ fn collect_lv2(directory: &Path, out: &mut Vec<PluginInfo>) {
 /// LV2 specification bundles (atom, midi, options, ...) are directories with a
 /// manifest but no plugin binary. Only bundles that contain a shared object are
 /// actual plugins.
+///
+/// LV2 is only scanned on Linux, where [`VST2_EXT`] is `so`.
 fn is_lv2_bundle(path: &Path) -> bool {
     WalkDir::new(path)
         .max_depth(2)
         .follow_links(false)
         .into_iter()
         .filter_map(Result::ok)
-        .any(|entry| entry.file_type().is_file() && has_extension(entry.path(), "so"))
+        .any(|entry| entry.file_type().is_file() && has_extension(entry.path(), VST2_EXT))
 }
 
 fn vst2_info(path: &Path) -> PluginInfo {
@@ -170,7 +186,8 @@ fn vst3_info(bundle: &Path) -> Option<PluginInfo> {
     if !vst3_has_library(bundle) {
         tracing::debug!(
             path = %bundle.display(),
-            "ignoring VST3 bundle without a Linux shared library"
+            arch = VST3_ARCH_DIR,
+            "ignoring VST3 bundle without a library for this platform"
         );
         return None;
     }
@@ -266,14 +283,14 @@ fn visit_plugin_dir(directory: &Path, mut visit: impl FnMut(&Path)) {
 }
 
 fn vst3_has_library(bundle: &Path) -> bool {
-    let library_dir = bundle.join("Contents").join("x86_64-linux");
+    let library_dir = bundle.join("Contents").join(VST3_ARCH_DIR);
     let Ok(entries) = fs::read_dir(library_dir) else {
         return false;
     };
 
     entries.filter_map(Result::ok).any(|entry| {
         let path = entry.path();
-        has_extension(&path, "so") && is_file(&path)
+        has_extension(&path, VST3_LIB_EXT) && is_file(&path)
     })
 }
 
