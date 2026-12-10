@@ -200,6 +200,7 @@ mod tests {
         assert_eq!(standard_paths(), standard_paths_for(Platform::Linux));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn standard_paths_always_include_system_directories() {
         let paths = standard_paths();
@@ -226,6 +227,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn standard_paths_include_yabridge_directories_when_home_is_known() {
         if BaseDirs::new().is_none() {

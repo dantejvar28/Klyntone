@@ -339,6 +339,7 @@ mod tests {
             .status
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn detection_uses_the_injected_finder() {
         let fonts = temp_dir("fonts-empty");
@@ -361,6 +362,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&fonts);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn installed_yabridge_runtime_is_detected_without_yabridgectl() {
         // Current Arch ships the bridge libraries in `yabridge` and the
@@ -379,6 +381,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&fonts);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn libraries_count_as_installed_runtimes() {
         let fonts = temp_dir("fonts-libs");
@@ -517,10 +520,12 @@ mod tests {
             ),
         ];
 
-        let commands = manual_commands(&dependencies, Path::new("/home/daniel/.wine-vst"));
+        let prefix = Path::new("/home/daniel/.wine-vst");
+        let commands = manual_commands(&dependencies, prefix);
 
         assert!(commands.contains("sudo pacman -S --needed --noconfirm wine"));
-        assert!(commands.contains("WINEPREFIX=/home/daniel/.wine-vst winetricks -q corefonts"));
+        let winetricks = format!("WINEPREFIX={} winetricks -q corefonts", prefix.display());
+        assert!(commands.contains(&winetricks), "unexpected: {commands}");
     }
 
     #[test]

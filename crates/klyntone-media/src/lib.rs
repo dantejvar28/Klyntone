@@ -30,6 +30,7 @@ mod mux;
 mod peaks;
 mod probe;
 mod stretch;
+pub mod tools;
 
 use std::sync::OnceLock;
 

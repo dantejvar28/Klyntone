@@ -24,7 +24,7 @@ pub fn ffmpeg_loudnorm(
             input.display()
         )));
     }
-    let mut command = Command::new("ffmpeg");
+    let mut command = Command::new(crate::tools::ffmpeg());
     command
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(input)
@@ -58,7 +58,11 @@ mod tests {
 
     #[test]
     fn loudnorm_raises_quiet_audio() {
-        if Command::new("ffmpeg").arg("-version").output().is_err() {
+        if Command::new(crate::tools::ffmpeg())
+            .arg("-version")
+            .output()
+            .is_err()
+        {
             eprintln!("ffmpeg not installed; skipping");
             return;
         }

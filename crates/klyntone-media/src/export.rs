@@ -99,7 +99,7 @@ pub fn ffmpeg_cli_encoders() -> EncoderSupport {
 }
 
 fn probe_cli_encoders() -> EncoderSupport {
-    let output = match Command::new("ffmpeg")
+    let output = match Command::new(crate::tools::ffmpeg())
         .args(["-hide_banner", "-loglevel", "error", "-encoders"])
         .output()
     {
@@ -341,7 +341,7 @@ pub fn encode_audio_file_with_control(
     compression_level: u32,
     cancel: Option<&AtomicBool>,
 ) -> Result<(), MediaError> {
-    let mut command = Command::new("ffmpeg");
+    let mut command = Command::new(crate::tools::ffmpeg());
     command
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(input)

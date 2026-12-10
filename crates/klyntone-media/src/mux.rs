@@ -20,7 +20,7 @@ pub fn mux_video_with_audio(
         ));
     }
 
-    let result = Command::new("ffmpeg")
+    let result = Command::new(crate::tools::ffmpeg())
         .args(["-hide_banner", "-loglevel", "error", "-y"])
         .arg("-i")
         .arg(video)

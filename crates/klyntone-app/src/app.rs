@@ -14775,7 +14775,7 @@ mod tests {
             id: PluginSlotId::new(),
             name: name.to_string(),
             format,
-            path: PathBuf::from(format!("/tmp/{name}.so")),
+            path: std::env::temp_dir().join(name),
             bypassed: false,
             state_path,
             builtin: None,
@@ -14920,17 +14920,18 @@ mod tests {
 
     #[test]
     fn export_paths_get_the_selected_extension() {
+        let base = std::env::temp_dir().join("song");
         assert_eq!(
-            ensure_extension(PathBuf::from("/tmp/song"), "flac"),
-            PathBuf::from("/tmp/song.flac")
+            ensure_extension(base.clone(), "flac"),
+            base.with_extension("flac")
         );
         assert_eq!(
-            ensure_extension(PathBuf::from("/tmp/song.WAV"), "wav"),
-            PathBuf::from("/tmp/song.WAV")
+            ensure_extension(base.with_extension("WAV"), "wav"),
+            base.with_extension("WAV")
         );
         assert_eq!(
-            ensure_extension(PathBuf::from("/tmp/song.mp3"), "wav"),
-            PathBuf::from("/tmp/song.wav")
+            ensure_extension(base.with_extension("mp3"), "wav"),
+            base.with_extension("wav")
         );
     }
 

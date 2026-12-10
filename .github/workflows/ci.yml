@@ -89,8 +89,13 @@ jobs:
           $prefix = Join-Path $env:VCPKG_INSTALLATION_ROOT "installed\x64-windows"
           "FFMPEG_DIR=$prefix" >> $env:GITHUB_ENV
           "PKG_CONFIG_PATH=$(Join-Path $prefix 'lib\pkgconfig')" >> $env:GITHUB_ENV
+          # Test binaries link the FFmpeg import libraries from vcpkg, so the
+          # runtime DLLs (bin\) must be on PATH or they cannot start.
+          Join-Path $prefix "bin" >> $env:GITHUB_PATH
           $pkgconf = Join-Path $prefix "tools\pkgconf"
           if (Test-Path $pkgconf) { $pkgconf >> $env:GITHUB_PATH }
+          $ffmpegTools = Join-Path $prefix "tools\ffmpeg"
+          if (Test-Path $ffmpegTools) { $ffmpegTools >> $env:GITHUB_PATH }
 
       # klyntone-media uses ffmpeg-next with its default features: ffmpeg-sys-next
       # resolves the headers/import libs through FFMPEG_DIR (vcpkg), so no feature
@@ -101,5 +106,11 @@ jobs:
         run: cargo check -p klyntone-core -p klyntone-dsp -p klyntone-ui -p klyntone-media
 
       # Blocking since P1: the Windows stubs must keep the workspace compiling.
+      # This also checks examples and benches, which the test step does not run.
       - name: Check workspace
         run: cargo check --workspace --all-targets
+
+      # Blocking since P8: the portable suite must pass on Windows too. The
+      # check above already built the test binaries, so this step only runs them.
+      - name: Tests
+        run: cargo test --workspace

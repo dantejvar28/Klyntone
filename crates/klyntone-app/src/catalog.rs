@@ -549,40 +549,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pacman_command_lists_packages() {
-        let command = pacman_command(&["surge-xt-vst3".to_string(), "calf".to_string()]);
-        assert!(command.contains("pacman -S --needed"));
+    fn install_command_lists_packages_for_the_target() {
+        let packages = ["surge-xt-vst3".to_string(), "calf".to_string()];
+        let command = pacman_command(&packages);
         assert!(command.contains("surge-xt-vst3"));
         assert!(command.contains("calf"));
+        if PACKAGE_MANAGER {
+            assert!(command.contains("pacman -S --needed"));
+        } else {
+            assert!(
+                command.contains("Windows no usa un gestor de paquetes"),
+                "unexpected command: {command}"
+            );
+        }
     }
 
     #[test]
     fn catalog_filters_match_categories_and_formats() {
+        // An effect that ships VST3 stays in the catalog on both targets.
         let entry = ENTRIES
             .iter()
-            .find(|entry| entry.id == "calf")
-            .expect("calf entry");
+            .find(|entry| entry.id == "lsp-plugins")
+            .expect("lsp-plugins entry");
         assert!(CatalogFilter::Effects.matches(entry, false));
-        assert!(CatalogFilter::Lv2.matches(entry, false));
         assert!(!CatalogFilter::Instruments.matches(entry, false));
         assert!(CatalogFilter::Installed.matches(entry, true));
         assert!(!CatalogFilter::Installed.matches(entry, false));
+
+        if LV2_ENABLED {
+            let calf = ENTRIES
+                .iter()
+                .find(|entry| entry.id == "calf")
+                .expect("calf entry");
+            assert!(CatalogFilter::Lv2.matches(calf, false));
+        } else {
+            assert!(
+                ENTRIES.iter().all(|entry| entry.format != "LV2"),
+                "LV2 entries must stay hidden on this target"
+            );
+        }
     }
 
     #[test]
     fn orchestra_paths_are_under_klyntone_directory() {
         let root = orchestra_root();
-        assert!(root.ends_with("klyntone/orchestra"));
-        assert!(orchestra_dir("vsco2").ends_with("klyntone/orchestra/vsco2"));
+        let base = PathBuf::from("klyntone").join("orchestra");
+        assert!(root.ends_with(&base));
+        assert!(orchestra_dir("vsco2").ends_with(base.join("vsco2")));
     }
 
     #[test]
-    fn sfizz_entry_installs_the_arch_ui_package() {
+    fn sfizz_entry_uses_the_package_manager_when_supported() {
         let entry = ENTRIES
             .iter()
             .find(|entry| entry.id == "sfizz")
             .expect("sfizz entry");
-        assert_eq!(entry.package, Some("sfizz-ui"));
+        if PACKAGE_MANAGER {
+            assert_eq!(entry.package, Some("sfizz-ui"));
+        } else {
+            assert_eq!(
+                entry.package, None,
+                "Windows installs from the vendor download page"
+            );
+        }
     }
 
     #[test]

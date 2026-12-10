@@ -2,8 +2,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use klyntone_core::PluginFormat;
-use klyntone_plugin::{PluginPaths, PluginScanner, scan_one};
+use klyntone_plugin::{
+    PluginPaths, PluginScanner, current_platform, lv2_supported, scan_one, vst2_extension,
+    vst3_arch_dir, vst3_library_extension,
+};
 use tempfile::TempDir;
+
+const PLATFORM: klyntone_plugin::Platform = current_platform();
+const VST2_EXT: &str = vst2_extension(PLATFORM);
+const LV2_SUPPORTED: bool = lv2_supported(PLATFORM);
 
 fn write_file(path: &Path) {
     if let Some(parent) = path.parent() {
@@ -12,13 +19,19 @@ fn write_file(path: &Path) {
     fs::write(path, b"not a real plugin").unwrap();
 }
 
+fn vst2_file(root: &Path, name: &str) -> PathBuf {
+    let path = root.join(format!("{name}.{VST2_EXT}"));
+    write_file(&path);
+    path
+}
+
 fn make_vst3(root: &Path, name: &str) -> PathBuf {
     let bundle = root.join(format!("{name}.vst3"));
     write_file(
         &bundle
             .join("Contents")
-            .join("x86_64-linux")
-            .join(format!("{name}.so")),
+            .join(vst3_arch_dir(PLATFORM))
+            .join(format!("{name}.{}", vst3_library_extension(PLATFORM))),
     );
     bundle
 }
@@ -53,14 +66,14 @@ fn discovers_supported_formats_with_metadata() {
     let root = temp.path();
 
     let vst2 = root.join("vst2");
-    write_file(&vst2.join("LegacyComp.so"));
+    let legacy_path = vst2_file(&vst2, "LegacyComp");
     write_file(&vst2.join("README.txt"));
     fs::create_dir_all(vst2.join("NotAPlugin")).unwrap();
 
     let vst3 = root.join("vst3");
     make_vst3(&vst3, "SuperSynth");
     make_vst3(&vst3, "Reverb");
-    // A bundle without Contents/x86_64-linux/*.so is not usable.
+    // A bundle without a library for this platform is not usable.
     fs::create_dir_all(vst3.join("Broken.vst3")).unwrap();
 
     let clap = root.join("clap");
@@ -69,7 +82,7 @@ fn discovers_supported_formats_with_metadata() {
 
     let lv2 = root.join("lv2");
     fs::create_dir_all(lv2.join("Room.lv2")).unwrap();
-    write_file(&lv2.join("Room.lv2").join("room.so"));
+    write_file(&lv2.join("Room.lv2").join(format!("room.{VST2_EXT}")));
 
     let scanner = scanner_for(
         vec![vst2.clone()],
@@ -79,7 +92,8 @@ fn discovers_supported_formats_with_metadata() {
     );
     let plugins = scanner.scan();
 
-    assert_eq!(plugins.len(), 5);
+    let expected = if LV2_SUPPORTED { 5 } else { 4 };
+    assert_eq!(plugins.len(), expected);
     assert!(!plugins.iter().any(|plugin| plugin.name == "Broken"));
     assert!(!plugins.iter().any(|plugin| plugin.name == "README"));
 
@@ -88,10 +102,7 @@ fn discovers_supported_formats_with_metadata() {
     assert_eq!(legacy.vendor, None);
     assert!(legacy.has_editor);
     assert!(!legacy.is_instrument);
-    assert_eq!(
-        legacy.path,
-        fs::canonicalize(vst2.join("LegacyComp.so")).unwrap()
-    );
+    assert_eq!(legacy.path, fs::canonicalize(&legacy_path).unwrap());
     assert_eq!(legacy.id, legacy.path.to_string_lossy());
 
     let synth = find(&plugins, "SuperSynth");
@@ -120,12 +131,21 @@ fn discovers_supported_formats_with_metadata() {
         fs::canonicalize(clap.join("Fancy.clap")).unwrap()
     );
 
-    let room = find(&plugins, "Room");
-    assert_eq!(room.format, PluginFormat::Lv2);
-    assert_eq!(room.vendor, None);
-    assert!(!room.has_editor);
-    assert!(!room.is_instrument);
-    assert_eq!(room.path, fs::canonicalize(lv2.join("Room.lv2")).unwrap());
+    if LV2_SUPPORTED {
+        let room = find(&plugins, "Room");
+        assert_eq!(room.format, PluginFormat::Lv2);
+        assert_eq!(room.vendor, None);
+        assert!(!room.has_editor);
+        assert!(!room.is_instrument);
+        assert_eq!(room.path, fs::canonicalize(lv2.join("Room.lv2")).unwrap());
+    } else {
+        assert!(
+            !plugins
+                .iter()
+                .any(|plugin| plugin.format == PluginFormat::Lv2),
+            "LV2 must stay hidden on this target"
+        );
+    }
 }
 
 #[test]
@@ -134,8 +154,8 @@ fn sorts_plugin_names_case_insensitively() {
     let root = temp.path();
 
     let vst2 = root.join("vst2");
-    write_file(&vst2.join("zeta.so"));
-    write_file(&vst2.join("Alpha.so"));
+    vst2_file(&vst2, "zeta");
+    vst2_file(&vst2, "Alpha");
 
     let vst3 = root.join("vst3");
     make_vst3(&vst3, "Delta");
@@ -145,13 +165,17 @@ fn sorts_plugin_names_case_insensitively() {
 
     let lv2 = root.join("lv2");
     fs::create_dir_all(lv2.join("Gamma.lv2")).unwrap();
-    write_file(&lv2.join("Gamma.lv2").join("gamma.so"));
+    write_file(&lv2.join("Gamma.lv2").join(format!("gamma.{VST2_EXT}")));
 
     let scanner = scanner_for(vec![vst2], vec![vst3], vec![clap], vec![lv2]);
     let plugins = scanner.scan();
 
     let names: Vec<&str> = plugins.iter().map(|plugin| plugin.name.as_str()).collect();
-    assert_eq!(names, ["Alpha", "beta", "Delta", "Gamma", "zeta"]);
+    let mut expected = vec!["Alpha", "beta", "Delta", "zeta"];
+    if LV2_SUPPORTED {
+        expected.insert(3, "Gamma");
+    }
+    assert_eq!(names, expected);
 }
 
 #[test]
@@ -239,8 +263,7 @@ fn scan_one_recognizes_each_supported_path() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
 
-    let vst2 = root.join("Legacy.so");
-    write_file(&vst2);
+    let vst2 = vst2_file(root, "Legacy");
     let vst2_info = scan_one(&vst2).expect("VST2 library should be recognized");
     assert_eq!(vst2_info.format, PluginFormat::Vst2);
     assert_eq!(vst2_info.name, "Legacy");
@@ -257,12 +280,14 @@ fn scan_one_recognizes_each_supported_path() {
     assert_eq!(clap_info.format, PluginFormat::Clap);
     assert_eq!(clap_info.name, "Tool");
 
-    let lv2 = root.join("Space.lv2");
-    fs::create_dir_all(&lv2).unwrap();
-    write_file(&lv2.join("space.so"));
-    let lv2_info = scan_one(&lv2).expect("LV2 bundle should be recognized");
-    assert_eq!(lv2_info.format, PluginFormat::Lv2);
-    assert_eq!(lv2_info.name, "Space");
+    if LV2_SUPPORTED {
+        let lv2 = root.join("Space.lv2");
+        fs::create_dir_all(&lv2).unwrap();
+        write_file(&lv2.join(format!("space.{VST2_EXT}")));
+        let lv2_info = scan_one(&lv2).expect("LV2 bundle should be recognized");
+        assert_eq!(lv2_info.format, PluginFormat::Lv2);
+        assert_eq!(lv2_info.name, "Space");
+    }
 
     let text = root.join("readme.txt");
     write_file(&text);
