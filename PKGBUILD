@@ -19,12 +19,16 @@ depends=(
   'sfizz-lib'
   'pugixml'
 )
-makedepends=('rust' 'cargo' 'pkgconf' 'clang' 'base-devel')
+# yabridge se compila desde un commit fijado (ver _yabridge_commit) para
+# incluir el arreglo de input de Wine 9.22+.
+makedepends=(
+  'rust' 'cargo' 'pkgconf' 'clang' 'base-devel'
+  'git' 'meson' 'ninja' 'cmake' 'wine' 'libxcb'
+  'asio' 'bitsery' 'function2' 'tomlplusplus' 'ghc-filesystem' 'clap'
+)
 optdepends=(
   'polkit: instalar plugins desde el catálogo'
-  'yabridge: puente para VST/VST3 de Windows'
-  'yabridgectl: utilidad para configurar y sincronizar los puentes de yabridge'
-  'wine: ejecutar plugins de Windows a través de yabridge'
+  'wine: ejecutar plugins de Windows a través del yabridge incluido'
   'curl: descargar librerías de orquesta'
   'unzip: extraer librerías de orquesta'
   'surge-xt-vst3: sintetizador Surge XT'
@@ -45,8 +49,9 @@ optdepends=(
   'distrho-ports-vst3: efectos DISTRHO'
 )
 options=(!lto)
-source=()
-sha256sums=()
+_yabridge_commit=7529c2d67330f7507649e903ce90782b58153a95
+source=("git+https://github.com/robbert-vdh/yabridge#commit=$_yabridge_commit")
+sha256sums=('SKIP')
 
 build() {
   cd "$startdir"
@@ -56,6 +61,15 @@ build() {
   ( cd plugins/klyntone-orchestra && cargo build --release --locked )
   ( cd plugins/klyntone-noctyra && cargo build --release --locked )
   ( cd plugins/klyntone-fracture && cargo build --release --locked )
+
+  # yabridge fijado: incluye el nuevo embebido de ventanas que arregla los
+  # clicks en los editores con Wine 9.22+ (upstream master, sin release).
+  meson setup "$srcdir/yabridge/build" "$srcdir/yabridge" \
+    --cross-file "$srcdir/yabridge/cross-wine.conf" \
+    --buildtype=release \
+    -Dbitbridge=false
+  ninja -C "$srcdir/yabridge/build"
+  ( cd "$srcdir/yabridge/tools/yabridgectl" && cargo build --release )
 }
 
 package() {
@@ -97,4 +111,20 @@ package() {
 
   install -Dm755 scripts/install_orchestra.sh \
     "$pkgdir/usr/share/klyntone/scripts/install_orchestra.sh"
+
+  # Puente de plugins de Windows incluido y fijado. Klyntone lo antepone al
+  # PATH, así que el paquete `yabridge` de la distro no lo pisa.
+  local bridge="$pkgdir/usr/lib/klyntone/yabridge"
+  install -dm755 "$bridge"
+  install -m755 "$srcdir/yabridge/build/yabridge-host.exe" \
+    "$srcdir/yabridge/build/yabridge-host.exe.so" "$bridge/"
+  install -m755 "$srcdir/yabridge/build/libyabridge-chainloader-vst2.so" \
+    "$srcdir/yabridge/build/libyabridge-chainloader-vst3.so" \
+    "$srcdir/yabridge/build/libyabridge-chainloader-clap.so" "$bridge/"
+  install -m755 "$srcdir/yabridge/build/libyabridge-vst2.so" \
+    "$srcdir/yabridge/build/libyabridge-vst3.so" \
+    "$srcdir/yabridge/build/libyabridge-clap.so" "$bridge/"
+  install -m755 "$srcdir/yabridge/tools/yabridgectl/target/release/yabridgectl" "$bridge/"
+  install -Dm644 "$srcdir/yabridge/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/yabridge-LICENSE"
 }

@@ -4,7 +4,7 @@
 //! tools installed by the distro, runs `yabridgectl` for the user and reports
 //! clear errors when a dependency is missing.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -105,6 +105,8 @@ pub struct BridgeStatus {
     pub runtime: Option<PathBuf>,
     pub version: Option<String>,
     pub wine: Option<String>,
+    /// Directory configured with `yabridgectl set --path`, when set.
+    pub yabridge_home: Option<PathBuf>,
     pub wine_prefix: PathBuf,
     pub plugin_dirs: Vec<PathBuf>,
     pub vst2_dir: Option<PathBuf>,
@@ -124,7 +126,12 @@ pub fn detect(wine_prefix: &Path) -> BridgeStatus {
     let version = yabridgectl
         .as_ref()
         .and_then(|path| command_output(path, &["--version"]))
-        .map(|text| text.trim().to_string());
+        .map(|text| {
+            // `yabridgectl --version` prints `yabridgectl 5.1.1`; the UI already
+            // says "yabridge", so keep only the number when possible.
+            numeric_version(&text)
+                .map_or_else(|| text.trim().to_string(), |version| dotted(&version))
+        });
     let wine = find_in_path("wine")
         .and_then(|path| command_output(&path, &["--version"]))
         .map(|text| text.trim().to_string());
@@ -147,11 +154,162 @@ pub fn detect(wine_prefix: &Path) -> BridgeStatus {
         runtime,
         version,
         wine,
+        yabridge_home: active_bridge_home(),
         wine_prefix: wine_prefix.to_path_buf(),
         plugin_dirs,
         vst2_dir: Some(home.join(".vst/yabridge")),
         vst3_dir: Some(home.join(".vst3/yabridge")),
     }
+}
+
+/// `yabridgectl`'s config file, which records the `yabridge_home` selected with
+/// `yabridgectl set --path`.
+fn yabridgectl_config_path() -> Option<PathBuf> {
+    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
+        return Some(PathBuf::from(config).join("yabridgectl/config.toml"));
+    }
+    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config/yabridgectl/config.toml"))
+}
+
+/// Reads the `yabridge_home` key from `yabridgectl`'s config without pulling in
+/// a TOML parser: the file is a flat list of `key = 'value'` pairs.
+fn configured_yabridge_home() -> Option<PathBuf> {
+    parse_yabridge_home(&std::fs::read_to_string(yabridgectl_config_path()?).ok()?)
+}
+
+fn parse_yabridge_home(text: &str) -> Option<PathBuf> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("yabridge_home"))
+        .and_then(|rest| rest.trim_start().strip_prefix('='))
+        .map(|value| value.trim().trim_matches(['\'', '"']))
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Library directories that distro packages install into.
+fn is_system_library_dir(path: &Path) -> bool {
+    ["/usr/lib", "/usr/lib64", "/lib", "/lib64"]
+        .iter()
+        .any(|directory| path.starts_with(directory))
+}
+
+/// Whether the bridge in use is a system-wide (distro or equivalent) install.
+///
+/// A build compiled from upstream's master is normally installed under
+/// `~/.local/share/yabridge` and selected with `yabridgectl set --path`; those
+/// already contain the fix, so they should not warn even though the version
+/// string is still `5.1.1`.
+fn bridge_is_system_wide(status: &BridgeStatus) -> bool {
+    match &status.yabridge_home {
+        Some(home) => is_system_library_dir(home),
+        None => distro_bridge_library_present(),
+    }
+}
+
+/// Fallback for when `yabridgectl set --path` was never used: `yabridgectl`
+/// auto-detects the distro libraries before `~/.local/share/yabridge`.
+fn distro_bridge_library_present() -> bool {
+    [
+        "/usr/lib/libyabridge-vst3.so",
+        "/usr/lib64/libyabridge-vst3.so",
+        "/usr/lib/x86_64-linux-gnu/libyabridge-vst3.so",
+        "/lib/libyabridge-vst3.so",
+    ]
+    .iter()
+    .any(|path| Path::new(path).exists())
+}
+
+/// Last upstream `yabridge` release (November 2024).
+///
+/// Every release up to this version still uses the original X11 embedding,
+/// which drops all mouse events on **Wine 9.22 and newer**: the plugin editor
+/// paints and follows host-side parameter changes, but buttons, knobs and
+/// checkboxes never react.  The fix lives in upstream's `new-wine10-embedding`
+/// branch (merged into master in April 2026) and has not been released yet.
+pub const YABRIDGE_LAST_RELEASE_WITHOUT_WINE10_FIX: [u64; 3] = [5, 1, 1];
+
+/// First Wine release with the X11 embedding change that broke those builds.
+pub const WINE_FIRST_RELEASE_WITH_WINE10_EMBEDDING: [u64; 2] = [9, 22];
+
+/// Detection of the known-broken yabridge/Wine pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeInputWarning {
+    /// Identifies the exact pair (`"5.1.1/11.23"`) so dismissing the warning
+    /// only hides it for that pair; updating either one shows it again.
+    pub signature: String,
+    pub message: String,
+}
+
+/// Extracts the first dotted version number from a command output such as
+/// `"wine-11.23"`, `"wine-9.21 (Staging)"` or `"yabridgectl 5.1.1"`.
+fn numeric_version(text: &str) -> Option<Vec<u64>> {
+    text.split(|character: char| !character.is_ascii_digit() && character != '.')
+        .find(|token| token.starts_with(|character: char| character.is_ascii_digit()))
+        .map(|token| {
+            token
+                .split('.')
+                .map_while(|part| part.parse().ok())
+                .collect::<Vec<u64>>()
+        })
+        .filter(|parts| !parts.is_empty())
+}
+
+/// Compares dotted versions, padding the shorter one with zeroes.
+fn compare_versions(left: &[u64], right: &[u64]) -> std::cmp::Ordering {
+    for index in 0..left.len().max(right.len()) {
+        let left = left.get(index).copied().unwrap_or(0);
+        let right = right.get(index).copied().unwrap_or(0);
+        match left.cmp(&right) {
+            std::cmp::Ordering::Equal => continue,
+            ordering => return ordering,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn dotted(version: &[u64]) -> String {
+    version
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Returns the known-broken input warning for `status`, if it applies.
+///
+/// The check is intentionally conservative: it only fires for released
+/// yabridge builds on Wine 9.22+, and the message tells users who compiled
+/// upstream's master (same version string, but with the fix) to ignore it.
+pub fn bridge_input_warning(status: &BridgeStatus) -> Option<BridgeInputWarning> {
+    if status.runtime.is_none() && status.yabridgectl.is_none() {
+        return None;
+    }
+    let yabridge = numeric_version(status.version.as_deref()?)?;
+    let wine = numeric_version(status.wine.as_deref()?)?;
+    if compare_versions(&wine, &WINE_FIRST_RELEASE_WITH_WINE10_EMBEDDING).is_lt() {
+        return None;
+    }
+    if compare_versions(&yabridge, &YABRIDGE_LAST_RELEASE_WITHOUT_WINE10_FIX).is_gt() {
+        return None;
+    }
+    // A build from upstream's master is installed outside the distro library
+    // directories and already contains the fix, even though it reports 5.1.1.
+    if !bridge_is_system_wide(status) {
+        return None;
+    }
+    let yabridge = dotted(&yabridge);
+    let wine = dotted(&wine);
+    Some(BridgeInputWarning {
+        signature: format!("{yabridge}/{wine}"),
+        message: format!(
+            "yabridge {yabridge} + Wine {wine}: los editores de plugins de Windows se abren pero \
+             no reciben clicks (checkbox, botones y perillas no responden). Wine cambió el \
+             embebido de ventanas en la 9.22 y las releases de yabridge hasta la 5.1.1 no lo \
+             manejan. Arreglo: compilá yabridge desde git (ya trae el fix) o usá Wine 9.21 o \
+             anterior. Mientras tanto, arrastrá la ventana del editor cerca de la esquina \
+             superior izquierda. Si ya compilaste yabridge desde git, ignorá este aviso."
+        ),
+    })
 }
 
 pub fn common_windows_plugin_dirs() -> Vec<PathBuf> {
@@ -952,10 +1110,21 @@ pub fn add_plugin_dir(wine_prefix: &Path, directory: &Path) -> Result<String, St
 pub fn sync(wine_prefix: &Path) -> Result<String, String> {
     let yabridgectl =
         find_in_path("yabridgectl").ok_or_else(|| "yabridgectl no está instalado".to_string())?;
+    // A bundled build lives outside the paths `yabridgectl` auto-detects, so
+    // point it there first.  The chainloaders themselves find the host through
+    // `PATH`, but `yabridgectl` also hashes the host it *thinks* it is using.
+    if let Some(home) = bundled_bridge_homes()
+        .into_iter()
+        .find(|directory| has_bridge_host(directory))
+    {
+        let home = home.to_string_lossy().into_owned();
+        run_command(&yabridgectl, &["set", "--path", &home], wine_prefix)?;
+    }
     run_command(&yabridgectl, &["sync"], wine_prefix)
 }
 
 pub fn install_bridge() -> Result<String, String> {
+    let bundled_bridge = active_bridge_home().is_some() && find_in_path("yabridgectl").is_some();
     if find_in_path("yabridgectl").is_some() && find_in_path("wine").is_some() {
         return Ok("yabridge y Wine ya están instalados".to_string());
     }
@@ -971,9 +1140,14 @@ pub fn install_bridge() -> Result<String, String> {
                 .to_string(),
         );
     };
+    let packages: &[&str] = if bundled_bridge {
+        &["-S", "--needed", "wine"]
+    } else {
+        &["-S", "--needed", "yabridge", "yabridgectl", "wine"]
+    };
     let output = Command::new(pkexec)
         .arg(pacman)
-        .args(["-S", "--needed", "yabridge", "yabridgectl", "wine"])
+        .args(packages)
         .output()
         .map_err(|error| format!("No se pudo ejecutar pkexec: {error}"))?;
     let text = command_text(&output);
@@ -1337,6 +1511,70 @@ pub fn ensure_wine_prefix(wine_prefix: &Path) {
     }
 }
 
+/// Prepends the yabridge install selected with `yabridgectl set --path` (or the
+/// upstream default `~/.local/share/yabridge`) to `PATH`.
+///
+/// yabridge's chainloaders look for `yabridge-host.exe` in `$PATH` and then
+/// load the library sitting next to it.  Without this, a distro `yabridge`
+/// package in `/usr/bin` silently shadows a build compiled from git, which is
+/// how the Wine 9.22+ "editor opens but ignores the mouse" bug comes back
+/// after installing the distro package again.
+pub fn ensure_bridge_path() {
+    let Some(home) = active_bridge_home() else {
+        return;
+    };
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let Some(path) = push_front_search_path(&home, &current) else {
+        return;
+    };
+    if path != current {
+        // Called before the audio and scanner threads start.
+        unsafe {
+            std::env::set_var("PATH", path);
+        }
+    }
+}
+
+/// Directories where a yabridge build shipped together with Klyntone may live.
+fn bundled_bridge_homes() -> Vec<PathBuf> {
+    let mut homes = Vec::new();
+    if let Some(explicit) = std::env::var_os("KLYNTONE_YABRIDGE_HOME") {
+        homes.push(PathBuf::from(explicit));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        homes.push(PathBuf::from(home).join(".local/share/klyntone/yabridge"));
+    }
+    homes.push(PathBuf::from("/usr/lib/klyntone/yabridge"));
+    homes
+}
+
+fn has_bridge_host(directory: &Path) -> bool {
+    directory.join("yabridge-host.exe.so").is_file()
+}
+
+/// The yabridge build Klyntone should load.
+///
+/// A build shipped with Klyntone wins over anything the user configured or
+/// installed system-wide: that way updating (or reinstalling) the distro
+/// `yabridge` package, or a `yabridgectl sync` run from another host, cannot
+/// silently switch Klyntone back to a build with the Wine 9.22+ input bug.
+pub fn active_bridge_home() -> Option<PathBuf> {
+    let mut candidates = bundled_bridge_homes();
+    candidates.extend(configured_yabridge_home());
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(PathBuf::from(home).join(".local/share/yabridge"));
+    }
+    candidates
+        .into_iter()
+        .find(|directory| has_bridge_host(directory))
+}
+
+fn push_front_search_path(first: &Path, current: &OsStr) -> Option<OsString> {
+    let mut paths = vec![first.to_path_buf()];
+    paths.extend(std::env::split_paths(current).filter(|path| path != first));
+    std::env::join_paths(paths).ok()
+}
+
 fn find_in_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -1390,6 +1628,136 @@ mod tests {
                 .iter()
                 .all(|path| path.is_dir())
         );
+    }
+
+    #[test]
+    fn numeric_version_parses_wine_and_yabridge_output() {
+        assert_eq!(numeric_version("wine-11.23"), Some(vec![11, 23]));
+        assert_eq!(numeric_version("wine-9.21 (Staging)"), Some(vec![9, 21]));
+        assert_eq!(numeric_version("yabridgectl 5.1.1"), Some(vec![5, 1, 1]));
+        assert_eq!(numeric_version("sin versión"), None);
+    }
+
+    #[test]
+    fn compare_versions_pads_missing_components() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_versions(&[5, 1, 1], &[5, 1, 1]), Ordering::Equal);
+        assert_eq!(compare_versions(&[10, 0], &[9, 22]), Ordering::Greater);
+        assert_eq!(compare_versions(&[9, 22], &[9, 22, 0]), Ordering::Equal);
+        assert_eq!(compare_versions(&[9], &[9, 1]), Ordering::Less);
+    }
+
+    fn bridge_status(yabridgectl: &str, wine: &str) -> BridgeStatus {
+        BridgeStatus {
+            yabridgectl: Some(PathBuf::from("/usr/bin/yabridgectl")),
+            runtime: Some(PathBuf::from("/usr/bin/yabridge-host.exe.so")),
+            version: Some(yabridgectl.to_string()),
+            wine: Some(wine.to_string()),
+            yabridge_home: Some(PathBuf::from("/usr/lib")),
+            ..BridgeStatus::default()
+        }
+    }
+
+    #[test]
+    fn released_yabridge_on_modern_wine_warns() {
+        let status = bridge_status("yabridgectl 5.1.1", "wine-11.23");
+        let warning = bridge_input_warning(&status).expect("the broken pair must warn");
+        assert_eq!(warning.signature, "5.1.1/11.23");
+        assert!(warning.message.contains("5.1.1"));
+        assert!(warning.message.contains("11.23"));
+    }
+
+    #[test]
+    fn wine_before_the_embedding_change_does_not_warn() {
+        assert!(bridge_input_warning(&bridge_status("yabridgectl 5.1.1", "wine-9.21")).is_none());
+    }
+
+    #[test]
+    fn newer_yabridge_does_not_warn() {
+        assert!(bridge_input_warning(&bridge_status("yabridgectl 5.1.1", "wine-11.23")).is_some());
+        assert!(bridge_input_warning(&bridge_status("yabridgectl 5.2.0", "wine-11.23")).is_none());
+    }
+
+    #[test]
+    fn system_library_directories_are_recognized() {
+        for system in [
+            "/usr/lib",
+            "/usr/lib64",
+            "/lib",
+            "/usr/lib/x86_64-linux-gnu",
+        ] {
+            assert!(is_system_library_dir(Path::new(system)), "{system}");
+        }
+        for local in ["/usr/local/lib", "/home/daniel/.local/share/yabridge"] {
+            assert!(!is_system_library_dir(Path::new(local)), "{local}");
+        }
+    }
+
+    #[test]
+    fn user_installed_yabridge_build_does_not_warn() {
+        let mut status = bridge_status("yabridgectl 5.1.1", "wine-11.23");
+        status.yabridge_home = Some(PathBuf::from("/home/daniel/.local/share/yabridge"));
+        assert!(bridge_input_warning(&status).is_none());
+    }
+
+    #[test]
+    fn bridge_home_requires_a_host_binary() {
+        let dir = temp_dir("bridge-home");
+        assert!(!has_bridge_host(&dir));
+        std::fs::write(dir.join("yabridge-host.exe.so"), b"").unwrap();
+        assert!(has_bridge_host(&dir));
+    }
+
+    #[test]
+    fn search_path_puts_the_bridge_home_first() {
+        let home = Path::new("/home/daniel/.local/share/yabridge");
+        let path = push_front_search_path(home, OsStr::new("/usr/bin:/bin")).unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(
+            dirs,
+            [
+                PathBuf::from(home),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin")
+            ]
+        );
+
+        // A directory that was already first is not duplicated.
+        let path =
+            push_front_search_path(Path::new("/usr/bin"), OsStr::new("/usr/bin:/bin")).unwrap();
+        let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        assert_eq!(dirs, [PathBuf::from("/usr/bin"), PathBuf::from("/bin")]);
+    }
+
+    #[test]
+    fn yabridge_home_is_read_from_the_yabridgectl_config() {
+        let config = "yabridge_home = '/home/daniel/.local/share/yabridge'\n\
+                      plugin_dirs = ['/home/daniel/.wine-vst/drive_c/Program Files/Common Files/VST3']\n\
+                      vst2_location = 'centralized'\n";
+        assert_eq!(
+            parse_yabridge_home(config),
+            Some(PathBuf::from("/home/daniel/.local/share/yabridge"))
+        );
+        assert_eq!(parse_yabridge_home("plugin_dirs = []\n"), None);
+    }
+
+    #[test]
+    fn missing_tools_or_versions_do_not_warn() {
+        assert!(bridge_input_warning(&BridgeStatus::default()).is_none());
+        let mut status = bridge_status("yabridgectl 5.1.1", "wine-11.23");
+        status.version = None;
+        assert!(bridge_input_warning(&status).is_none());
+        status.version = Some("yabridgectl 5.1.1".to_string());
+        status.runtime = None;
+        status.yabridgectl = None;
+        assert!(bridge_input_warning(&status).is_none());
+    }
+
+    #[test]
+    fn warning_signature_tracks_the_wine_version() {
+        let old = bridge_input_warning(&bridge_status("yabridgectl 5.1.1", "wine-11.23")).unwrap();
+        let new = bridge_input_warning(&bridge_status("yabridgectl 5.1.1", "wine-11.24")).unwrap();
+        assert_ne!(old.signature, new.signature);
     }
 
     fn temp_dir(name: &str) -> PathBuf {

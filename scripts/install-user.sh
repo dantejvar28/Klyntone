@@ -65,6 +65,13 @@ else
     echo "  $root/scripts/install_orchestra.sh sonatina"
 fi
 
+if [ "${KLYNTONE_BUILD_YABRIDGE:-0}" = "1" ]; then
+    "$root/scripts/build-yabridge-bridge.sh"
+else
+    echo "Puente de Windows: si usás plugins VST de Windows, ejecutá una vez"
+    echo "  $root/scripts/build-yabridge-bridge.sh"
+fi
+
 command -v update-desktop-database >/dev/null && update-desktop-database "$apps_dir" || true
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$icon_root" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true

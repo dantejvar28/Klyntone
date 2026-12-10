@@ -8902,6 +8902,23 @@ impl KlyntoneApp {
                         ui.label(RichText::new(wine).small().color(theme::TEXT_DIM));
                     }
                 });
+                let input_warning = windows_bridge::bridge_input_warning(&self.windows_bridge_status)
+                    .filter(|warning| {
+                        self.settings.bridge_input_warning_dismissed.as_deref()
+                            != Some(warning.signature.as_str())
+                    });
+                if let Some(warning) = input_warning {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(&warning.message)
+                            .small()
+                            .color(theme::palette::WARNING),
+                    );
+                    if ui.small_button("Ocultar aviso").clicked() {
+                        self.settings.bridge_input_warning_dismissed = Some(warning.signature);
+                        self.settings.save();
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!(

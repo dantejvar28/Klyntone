@@ -47,6 +47,9 @@ pub struct Settings {
     pub midi_quantize: f64,
     /// Wine prefix used by yabridge for Windows VSTs.
     pub windows_wine_prefix: Option<PathBuf>,
+    /// yabridge/Wine pair (`"5.1.1/11.23"`) for which the user dismissed the
+    /// "plugin editors ignore the mouse" warning.
+    pub bridge_input_warning_dismissed: Option<String>,
     /// User chose "No volver a mostrar" in the initial dependency wizard.
     pub setup_dismissed: bool,
     /// Last Windows installer (.exe/.msi/.bat) selected for Wine.
@@ -80,6 +83,7 @@ impl Default for Settings {
             midi_input_port: None,
             midi_quantize: 0.25,
             windows_wine_prefix: None,
+            bridge_input_warning_dismissed: None,
             setup_dismissed: false,
             last_windows_installer: None,
             timeline_zoom: 80.0,

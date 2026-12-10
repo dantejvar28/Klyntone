@@ -112,11 +112,25 @@ y las carpetas de yabridge (`~/.vst3/yabridge`, `~/.vst/yabridge`,
 por nombre, sin cargar el plugin; `crates/klyntone-plugin/tests/discovery.rs`
 cubre ese caso.
 
-Para plugins de Windows:
+Para plugins de Windows, Klyntone trae su propio **yabridge fijado** (commit
+`7529c2d`, el que incluye el embebido de ventanas nuevo y arregla los clicks
+en los editores con Wine 9.22+). No hace falta instalar `yabridge` ni
+`yabridgectl` del sistema:
+
+- El paquete instala el puente en `/usr/lib/klyntone/yabridge`.
+- La instalación de usuario lo compila con
+  [`scripts/build-yabridge-bridge.sh`](scripts/build-yabridge-bridge.sh) en
+  `~/.local/share/klyntone/yabridge`.
+
+Klyntone antepone ese directorio al `PATH` al arrancar, así que el paquete
+`yabridge` de la distribución (5.1.1, roto con Wine 9.22+) no lo pisa aunque
+esté instalado. Después alcanza con agregar la carpeta de plugins de Windows
+desde el panel **Puente Windows VST** y pulsar *Sincronizar puentes*; el
+`yabridgectl` incluido se encarga de los symlinks.
 
 ```bash
-yabridgectl add "$HOME/.wine/drive_c/Program Files/Common Files/VST3"
-yabridgectl sync
+# Solo la instalación de usuario necesita compilar el puente una vez:
+./scripts/build-yabridge-bridge.sh
 ```
 
 En la pestaña **Mezclador** podés:

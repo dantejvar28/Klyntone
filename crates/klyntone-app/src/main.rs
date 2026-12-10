@@ -121,6 +121,7 @@ fn main() -> eframe::Result<()> {
         .clone()
         .unwrap_or_else(windows_bridge::default_wine_prefix);
     windows_bridge::ensure_wine_prefix(&wine_prefix);
+    windows_bridge::ensure_bridge_path();
 
     if let Err(error) = klyntone_media::init() {
         tracing::error!(%error, "no se pudo inicializar FFmpeg");
