@@ -101,22 +101,22 @@ foreach ($tool in @('ffmpeg.exe', 'rubberband.exe', 'sndfile.dll')) {
     }
 }
 
-function Read-PluginNames {
+function Read-WindowsPlugins {
     param([string]$ManifestPath)
 
     if (-not (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
         throw "No existe el manifiesto de plugins: $ManifestPath"
     }
 
-    $names = New-Object System.Collections.Generic.List[string]
+    $plugins = New-Object System.Collections.Generic.List[object]
     $current = $null
 
     foreach ($raw in (Get-Content -LiteralPath $ManifestPath -Encoding UTF8)) {
         $line = $raw.Trim()
         if ($line -eq '' -or $line.StartsWith('#')) { continue }
         if ($line -eq '[[plugin]]') {
-            if ($null -ne $current -and $current.windows) { $names.Add($current.name) }
-            $current = @{ windows = $false; name = '' }
+            if ($null -ne $current -and $current.Windows) { $plugins.Add([pscustomobject]$current) }
+            $current = @{ Windows = $false; Name = ''; RuntimeDll = ''; LicenseFile = '' }
             continue
         }
         if ($null -eq $current -or $line.StartsWith('[')) { continue }
@@ -124,27 +124,58 @@ function Read-PluginNames {
         $match = [regex]::Match($line, '^(?<key>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?<value>.+)$')
         if (-not $match.Success) { continue }
         $key = $match.Groups['key'].Value
-        $value = $match.Groups['value'].Value.Trim()
-        if ($key -eq 'windows') { $current.windows = ($value -eq 'true') }
-        elseif ($key -eq 'name') { $current.name = $value.Trim('"') }
-    }
-    if ($null -ne $current -and $current.windows) { $names.Add($current.name) }
+        $valueText = $match.Groups['value'].Value.Trim()
 
-    if ($names.Count -eq 0) {
+        $stringMatch = [regex]::Match($valueText, '^"(?<text>(?:[^"\\]|\\.)*)"$')
+        $parsedText = if ($stringMatch.Success) {
+            $stringMatch.Groups['text'].Value.Replace('\"', '"').Replace('\\', '\')
+        }
+        else {
+            $valueText.Trim('"')
+        }
+
+        if ($key -eq 'windows') { $current.Windows = ($valueText -eq 'true') }
+        elseif ($key -eq 'name') { $current.Name = $parsedText }
+        elseif ($key -eq 'runtime_dll') { $current.RuntimeDll = $parsedText }
+        elseif ($key -eq 'license_file') { $current.LicenseFile = $parsedText }
+    }
+    if ($null -ne $current -and $current.Windows) { $plugins.Add([pscustomobject]$current) }
+
+    if ($plugins.Count -eq 0) {
         throw "El manifiesto $ManifestPath no declara ningún plugin con windows = true."
     }
-    return $names.ToArray()
+    return $plugins.ToArray()
 }
 
 if (-not $Manifest) { $Manifest = Join-Path $WindowsPackagingDir 'plugins.toml' }
-$pluginNames = Read-PluginNames -ManifestPath $Manifest
-foreach ($name in $pluginNames) {
-    $bundleFiles = @(Get-ChildItem -LiteralPath $TargetDir -Recurse -File -Filter ($name + '.vst3') -ErrorAction SilentlyContinue)
+$windowsPlugins = Read-WindowsPlugins -ManifestPath $Manifest
+foreach ($plugin in $windowsPlugins) {
+    $bundleFiles = @(Get-ChildItem -LiteralPath $TargetDir -Recurse -File -Filter ($plugin.Name + '.vst3') -ErrorAction SilentlyContinue)
     $vst3Files = @($bundleFiles | Where-Object { $_.FullName.Contains('VST3') })
     if ($vst3Files.Count -eq 0) {
-        throw "El MSI no instaló el bundle VST3 '$name' bajo una ruta VST3."
+        throw "El MSI no instaló el bundle VST3 '$($plugin.Name)' bajo una ruta VST3."
     }
-    Write-Host "OK    VST3 $name"
+
+    foreach ($vst3File in $vst3Files) {
+        if ($plugin.RuntimeDll) {
+            $expectedDll = Join-Path $vst3File.DirectoryName $plugin.RuntimeDll
+            if (-not (Test-Path -LiteralPath $expectedDll -PathType Leaf)) {
+                throw "El MSI no instaló '$($plugin.RuntimeDll)' junto a '$($plugin.Name).vst3' en '$($vst3File.DirectoryName)'."
+            }
+        }
+
+        if ($plugin.LicenseFile) {
+            $contentsDir = Split-Path -Parent $vst3File.DirectoryName
+            $bundleDir = Split-Path -Parent $contentsDir
+            $licenseLeaf = Split-Path -Leaf $plugin.LicenseFile
+            $expectedLicense = Join-Path (Join-Path $bundleDir 'Contents') (Join-Path 'Resources' $licenseLeaf)
+            if (-not (Test-Path -LiteralPath $expectedLicense -PathType Leaf)) {
+                throw "El MSI no instaló '$licenseLeaf' bajo '$bundleDir' (esperado en Contents/Resources/$licenseLeaf)."
+            }
+        }
+    }
+
+    Write-Host "OK    VST3 $($plugin.Name)"
 }
 
-Write-Host "OK    MSI válido: app, DLLs, herramientas y $($pluginNames.Count) bundle(s) VST3"
+Write-Host "OK    MSI válido: app, DLLs, herramientas y $($windowsPlugins.Count) bundle(s) VST3"

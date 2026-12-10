@@ -1,5 +1,6 @@
 <control>
 default_path=samples/
+hint_ram_based=1
 
 <global>
 ampeg_attack=0.003

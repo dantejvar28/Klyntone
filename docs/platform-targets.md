@@ -10,15 +10,13 @@ seleccionando el target en tiempo de compilación. No es un fork ni dos copias.
 - **Proyectos**: el formato `.klyntone` sigue siendo JSON portable. Un proyecto
   creado en cualquiera de los dos targets debe abrir idéntico en el otro.
 
-Estado: **decisiones cerradas el 2026-12-09**. Ejecución en curso en la rama
-`feat/windows-dual-target` (ver §0).
+Estado: **decisiones cerradas el 2026-12-09**. PR #1 mergeado en `main` (`08ef652`); soporte Windows de Orchestra en curso en la rama `feat/orchestra-windows` (ver §0).
 
 ---
 
 ## 0. Estado de ejecución (2026-12-10)
 
-Rama `feat/windows-dual-target`, PR #1. Todos los checks verdes en `39a7b8b`
-(Linux, tests y build Windows, plugins Windows e instalador MSI).
+Rama `feat/windows-dual-target` mergeada en `main` (PR #1, commit `08ef652`). Todos los checks verdes en `39a7b8b` (Linux, tests y build Windows, plugins Windows e instalador MSI). En `feat/orchestra-windows` se habilita P9 para `Klyntone Orchestra` con `libsfizz` 1.2.3 prebuilt.
 
 | Fase | Estado | Evidencia |
 |---|---|---|
@@ -31,7 +29,7 @@ Rama `feat/windows-dual-target`, PR #1. Todos los checks verdes en `39a7b8b`
 | P6 Setup/catálogo | ✅ | Fachada por OS; puente yabridge oculto en Windows |
 | P7 Empaquetado | ✅ | MSI (WiX v4) + zip, verificado con `msiexec /a` en CI |
 | P8 Tests en Windows | ✅ | `cargo test --workspace` bloqueante en el job Windows |
-| P9 Plugins propios | ✅ parcial | NOCTYRA y Fracture en el MSI; Orchestra bloqueada por `libsfizz` (§10.3) |
+| P9 Plugins propios | ✅ | NOCTYRA, Fracture y Orchestra habilitados en `plugins.toml` / MSI (`prepare-sfizz.ps1` + `sfizz.dll` en `Contents/x86_64-win/`) |
 
 Correcciones surgidas durante la ejecución:
 
@@ -42,7 +40,7 @@ Correcciones surgidas durante la ejecución:
 Pendiente para cerrar H1 (§4.1):
 
 1. Smoke test manual en Windows: abrir editor VST3 y VST2, grabar MIDI, exportar.
-2. Orchestra en Windows: build de `libsfizz` + extender `sfizz-sys/build.rs`.
+2. ~~Orchestra en Windows~~: ✅ habilitado en `feat/orchestra-windows` (`prepare-sfizz.ps1` descarga `sfizz-1.2.3-win64.zip` verificado por SHA256 y empaqueta `sfizz.dll` junto al VST3).
 3. Firma Authenticode (diferida, §9.1).
 
 ---

@@ -10,12 +10,15 @@
 //!
 //! 1. `$KLYNTONE_ORCHESTRA_ROOT` (may point at the SSO checkout *or* directly at
 //!    the `Sonatina Symphonic Orchestra` directory),
-//! 2. `$XDG_DATA_HOME/klyntone/orchestra/sonatina`,
-//! 3. `~/.local/share/klyntone/orchestra/sonatina`.
+//! 2. On Windows: `%APPDATA%\klyntone\orchestra\sonatina`, then
+//!    `%LOCALAPPDATA%\klyntone\orchestra\sonatina`,
+//! 3. On Unix: `$XDG_DATA_HOME/klyntone/orchestra/sonatina`, then
+//!    `~/.local/share/klyntone/orchestra/sonatina`.
 //!
 //! When none of those exists the plugin starts in silence and the editor shows
 //! "Sonatina no instalada".
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -261,46 +264,84 @@ impl Manifest {
     }
 }
 
+fn append_subpath(base: &Path) -> PathBuf {
+    DEFAULT_SUBPATH
+        .split('/')
+        .fold(base.to_path_buf(), |path, segment| path.join(segment))
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn candidate_roots_windows(
+    env_root: Option<&OsStr>,
+    appdata: Option<&OsStr>,
+    local_appdata: Option<&OsStr>,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = env_root.filter(|v| !v.is_empty()) {
+        roots.push(PathBuf::from(root));
+    }
+    if let Some(appdata) = appdata.filter(|v| !v.is_empty()) {
+        roots.push(append_subpath(Path::new(appdata)));
+    }
+    if let Some(local_appdata) = local_appdata.filter(|v| !v.is_empty()) {
+        let candidate = append_subpath(Path::new(local_appdata));
+        if !roots.contains(&candidate) {
+            roots.push(candidate);
+        }
+    }
+    roots
+}
+
+#[cfg(any(test, not(target_os = "windows")))]
+fn candidate_roots_unix(
+    env_root: Option<&OsStr>,
+    xdg_data_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(root) = env_root.filter(|v| !v.is_empty()) {
+        roots.push(PathBuf::from(root));
+    }
+    if let Some(data_home) = xdg_data_home.filter(|v| !v.is_empty()) {
+        roots.push(append_subpath(Path::new(data_home)));
+    }
+    if let Some(home) = home.filter(|v| !v.is_empty()) {
+        roots.push(append_subpath(&Path::new(home).join(".local/share")));
+    }
+    roots
+}
+
 /// Resolves the base directory from the environment, without checking that the
 /// manifest's `library_root` subdirectory exists.
 pub fn locate_library_root() -> Option<PathBuf> {
-    if let Some(env_root) = std::env::var_os(ROOT_ENV) {
-        let path = PathBuf::from(env_root);
-        if path.is_dir() {
-            return Some(path);
-        }
-    }
-
-    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME") {
-        let path = Path::new(&data_home).join(DEFAULT_SUBPATH);
-        if path.is_dir() {
-            return Some(path);
-        }
-    }
-
-    if let Some(home) = std::env::var_os("HOME") {
-        let path = Path::new(&home).join(".local/share").join(DEFAULT_SUBPATH);
-        if path.is_dir() {
-            return Some(path);
-        }
-    }
-
-    None
+    candidate_roots().into_iter().find(|path| path.is_dir())
 }
 
 /// All candidate roots, for the editor's "not installed" hint.
 pub fn candidate_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    if let Some(env_root) = std::env::var_os(ROOT_ENV) {
-        roots.push(PathBuf::from(env_root));
+    let env_root = std::env::var_os(ROOT_ENV);
+
+    #[cfg(target_os = "windows")]
+    {
+        let appdata = std::env::var_os("APPDATA");
+        let local_appdata = std::env::var_os("LOCALAPPDATA");
+        candidate_roots_windows(
+            env_root.as_deref(),
+            appdata.as_deref(),
+            local_appdata.as_deref(),
+        )
     }
-    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME") {
-        roots.push(Path::new(&data_home).join(DEFAULT_SUBPATH));
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let xdg_data_home = std::env::var_os("XDG_DATA_HOME");
+        let home = std::env::var_os("HOME");
+        candidate_roots_unix(
+            env_root.as_deref(),
+            xdg_data_home.as_deref(),
+            home.as_deref(),
+        )
     }
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(Path::new(&home).join(".local/share").join(DEFAULT_SUBPATH));
-    }
-    roots
 }
 
 /// Formats a MIDI note with the SFZ `C4 = 60` convention.
@@ -388,5 +429,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn candidate_roots_unix_preserves_resolution_order() {
+        let roots = candidate_roots_unix(
+            Some(OsStr::new("/custom/sso")),
+            Some(OsStr::new("/xdg/data")),
+            Some(OsStr::new("/home/alice")),
+        );
+        assert_eq!(
+            roots,
+            vec![
+                PathBuf::from("/custom/sso"),
+                PathBuf::from("/xdg/data/klyntone/orchestra/sonatina"),
+                PathBuf::from("/home/alice/.local/share/klyntone/orchestra/sonatina"),
+            ]
+        );
+    }
+
+    #[test]
+    fn candidate_roots_windows_uses_appdata_then_localappdata() {
+        let roots = candidate_roots_windows(
+            Some(OsStr::new(r"D:\SSO")),
+            Some(OsStr::new(r"C:\Users\Alice\AppData\Roaming")),
+            Some(OsStr::new(r"C:\Users\Alice\AppData\Local")),
+        );
+        assert_eq!(
+            roots,
+            vec![
+                PathBuf::from(r"D:\SSO"),
+                append_subpath(Path::new(r"C:\Users\Alice\AppData\Roaming")),
+                append_subpath(Path::new(r"C:\Users\Alice\AppData\Local")),
+            ]
+        );
+
+        let empty_filtered = candidate_roots_windows(Some(OsStr::new("")), None, None);
+        assert!(empty_filtered.is_empty());
     }
 }

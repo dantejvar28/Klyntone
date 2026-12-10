@@ -753,10 +753,10 @@ impl OrchestraEngine {
         let path = path.as_ref();
         let mut synth = Synth::new(self.sample_rate as u32, self.block_size)
             .map_err(|error| error.to_string())?;
-        synth.load_sfz(path).map_err(|error| error.to_string())?;
         if self.freewheeling {
             synth.enable_freewheeling();
         }
+        synth.load_sfz(path).map_err(|error| error.to_string())?;
         self.last_requested_path = Some(path.to_path_buf());
         self.install_now(synth);
         Ok(())

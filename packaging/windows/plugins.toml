@@ -18,6 +18,11 @@
 #   windows             true si se compila y empaqueta en Windows.
 #   reason              Motivo de la decisión (obligatorio también si es true).
 #
+# Campos opcionales por plugin:
+#   runtime_dll         Nombre de la DLL de runtime a copiar en Contents/<arch>/.
+#   license_file        Archivo de licencias de terceros (relativo al repo) a
+#                       copiar en Contents/Resources/.
+#
 # Las rutas son relativas a la raíz del repositorio para que el manifiesto no
 # dependa de la máquina. La versión no se duplica aquí: sale del Cargo.toml del
 # crate, que es el mismo valor que usa el PKGBUILD en Linux.
@@ -49,6 +54,8 @@ name = "Klyntone Orchestra"
 crate = "klyntone-orchestra"
 manifest = "plugins/klyntone-orchestra/Cargo.toml"
 bundle = "packaging/windows/bundles/Klyntone Orchestra.vst3"
-external_dependency = "libsfizz (sfizz-sys)"
-windows = false
-reason = "sfizz-sys/build.rs solo resuelve libsfizz.so por pkg-config/SFIZZ_PREFIX; no hay puerto vcpkg (404) ni import lib/.dll Windows en el repo. Excepción §10.3 hasta agregar un camino real y validarlo."
+external_dependency = "libsfizz 1.2.3 (sfizz.dll)"
+runtime_dll = "sfizz.dll"
+license_file = "plugins/klyntone-orchestra/THIRD_PARTY_LICENSES.md"
+windows = true
+reason = "nice-plug 0.4.2 + sfizz-sys; el build oficial sfizz.dll 1.2.3 x64 es autocontenido (solo KERNEL32.dll) y se carga dinámicamente en runtime desde Contents/x86_64-win/."
