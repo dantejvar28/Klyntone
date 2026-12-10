@@ -1,2 +1,10 @@
 # Bundles VST3 generados por build-plugins.ps1; no se versionan.
 bundles/
+
+# Salidas de build-installer.ps1 (P7): staging, MSI/zip y cache de descargas.
+stage/
+out/
+.cache/
+
+# Fragmento WiX generado desde plugins.toml + DLLs de vcpkg.
+installer/generated/

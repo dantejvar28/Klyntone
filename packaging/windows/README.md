@@ -151,3 +151,132 @@ P7 debe iterar `packaging/windows/plugins.toml` y, por cada plugin con
 
 Linux no cambia: los plugins se siguen instalando en `/usr/lib/vst3/` desde el
 PKGBUILD con los scripts `bundle-linux.sh` de cada plugin.
+
+Implementado en [Instalador MSI y zip portable](#instalador-msi-y-zip-portable-p7).
+
+## Instalador MSI y zip portable (P7)
+
+`packaging/windows/installer/` contiene el paquete WiX v4 y
+`packaging/windows/build-installer.ps1` orquesta el empaquetado completo.
+
+### Contenido del MSI
+
+| Destino | Origen |
+|---|---|
+| `%ProgramFiles%\Klyntone\klyntone.exe` | `cargo build --release --locked --target x86_64-pc-windows-msvc --bin klyntone` |
+| `%ProgramFiles%\Klyntone\*.dll` | `installed\x64-windows\bin\*.dll` de vcpkg (FFmpeg) |
+| `%ProgramFiles%\Klyntone\klyntone.ico` | `packaging/icons/klyntone.ico` |
+| `%ProgramFiles%\Klyntone\tools\ffmpeg.exe` | descarga fijada (ver abajo) |
+| `%ProgramFiles%\Klyntone\tools\rubberband.exe` + `sndfile.dll` | descarga fijada (el CLI oficial enlaza `sndfile.dll`) |
+| `%ProgramFiles%\Klyntone\tools\*=LICENSE/COPYING` | textos de licencia de los binarios GPL |
+| `%CommonProgramFiles%\VST3\<plugin>.vst3\Contents\x86_64-win\<plugin>.vst3` | bundles de `build-plugins.ps1` |
+| Menú Inicio > Klyntone | acceso directo con el icono del MSI |
+
+Es un paquete `perMachine` (`Scope="perMachine"`), de modo que la carpeta común
+de VST3 y `Program Files` funcionan para todos los usuarios. Windows 10 22H2 /
+Windows 11 x64 (decisión 1). La versión sale de `[workspace.package]` en
+`Cargo.toml`, igual que en el PKGBUILD.
+
+La parte estable (app, icono, herramientas, acceso directo) vive en
+`installer/klyntone.wxs`. `build-installer.ps1` genera
+`installer/generated/payload.wxs` con las DLLs y los bundles del manifiesto;
+los GUID de esos componentes son deterministas (MD5 de la ruta relativa), así
+que reinstalar/actualizar no duplica componentes. El manifiesto `plugins.toml`
+**no se modifica**: se sigue leyendo tal cual.
+
+### Uso
+
+Desde la raíz del repo, en Windows con vcpkg, WiX v4 y el target MSVC:
+
+```powershell
+# Instala WiX v4 una sola vez
+dotnet tool install --global wix --version 4.*
+
+# Build completo: app + DLLs + herramientas + plugins + MSI + zip
+pwsh -NoProfile -File packaging/windows/build-installer.ps1
+
+# Validación del MSI con instalación administrativa
+pwsh -NoProfile -File packaging/windows/installer/verify-msi.ps1
+```
+
+Salida:
+
+```
+packaging/windows/out/klyntone-<version>-win64.msi
+packaging/windows/out/klyntone-<version>-win64-portable.zip
+```
+
+Opciones:
+
+| Parámetro | Descripción |
+|---|---|
+| `-VcpkgRoot` | Raíz de vcpkg; default `VCPKG_INSTALLATION_ROOT` o `C:\vcpkg` |
+| `-Triplet` | Default `x64-windows` |
+| `-StageDir` / `-OutDir` | Staging y salida; default `stage/` y `out/` |
+| `-ToolCache` | Cache de descargas; default `.cache/tools` |
+| `-SkipApp` | No recompila la app; exige el exe ya en staging |
+| `-SkipPlugins` | Solo desarrollo: MSI sin plugins (viola §10.3) |
+| `-NoZip` | Solo el MSI |
+| `-Sign` | Invoca `sign.ps1` (firma diferida, ver abajo) |
+
+El script exporta `FFMPEG_DIR`, `PKG_CONFIG_PATH` y `tools\pkgconf` desde vcpkg
+antes de invocar `cargo`, igual que el job Windows de `ci.yml`.
+
+### Descargas fijadas (URL + SHA256)
+
+Los binarios de línea de comandos no vienen de vcpkg: vcpkg compila las DLLs
+que enlaza la app, mientras que las herramientas que Klyntone invoca como
+proceso (`<exe_dir>\tools\`, decisión 3) se toman de builds inmutable
+publicados. `ffmpeg.exe` es un build **estático** a propósito: así no comparte
+DLLs con las de vcpkg (que pueden ser de otra versión) y no hay riesgo de
+mezclar runtimes.
+
+| Herramienta | URL fija | SHA256 |
+|---|---|---|
+| FFmpeg 9.0.2 essentials (estático) | `https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip` | `60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba` |
+| Rubber Band 4.0.0 CLI (GPL, Windows) | `https://breakfastquay.com/files/releases/rubberband-4.0.0-gpl-executable-windows.zip` | `f2d47fc64dbb42f6cc62edf7933ac4fa89d8f0ef8b9cf97b6afc263a7fe05644` |
+
+Del ZIP de FFmpeg se copia solo `bin/ffmpeg.exe` y `LICENSE`. Del de Rubber
+Band, `rubberband.exe`, `sndfile.dll` (dependencia dinámica del CLI oficial) y
+`COPYING.txt`. Ambos SHA256 se verificaron contra el archivo descargado y, en
+FFmpeg, contra el `.sha256` publicado por gyan.dev; si el hash no coincide el
+script descarta el archivo y falla sin generar nada. La cache
+`packaging/windows/.cache/tools/` evita repetir la descarga (~50 MB).
+
+Para actualizar una herramienta: descargar la nueva URL inmutable, recalcular
+`Get-FileHash -Algorithm SHA256`, actualizar la tabla `$ToolDownloads` de
+`build-installer.ps1` y esta tabla del README. No se usan URLs "latest".
+
+### Firma (diferida)
+
+Según §9.1, el MSI y el portable se publican **sin firmar** durante el
+desarrollo; UAC los instala con el prompt normal. El hook ya existe:
+`packaging/windows/sign.ps1` firma con `signtool` usando
+`KLYNTONE_SIGN_CERT` (thumbprint o `.pfx`) y `KLYNTONE_SIGN_PASSWORD`. Sin esas
+variables falla con un mensaje explícito, y `build-installer.ps1 -Sign` solo se
+invoca cuando la firma esté configurada. No hay certificado ni secretos en el
+repo; activar la firma es exponer los secretos en CI y pasar `-Sign`.
+
+### Verificación
+
+`installer/verify-msi.ps1` ejecuta `msiexec /a <msi> TARGETDIR=<dir> /qn` y
+comprueba sobre la imagen administrativa que existen `klyntone.exe`,
+`klyntone.ico`, las DLLs `avcodec/avformat/avutil/swresample/swscale`, las tres
+herramientas de `tools\` y cada `.vst3` declarado con `windows = true` bajo una
+ruta `VST3`. No deja la app instalada y no requiere UAC en el runner (corre como
+administrador).
+
+`.github/workflows/windows-installer.yml` corre en `windows-latest`: instala
+WiX v4 y vcpkg FFmpeg, ejecuta `build-installer.ps1`, valida con
+`verify-msi.ps1` y publica `klyntone-windows-msi` y
+`klyntone-windows-portable`. Los pasos PowerShell se invocan con
+`pwsh -NoProfile -File ...`. `ci.yml` y `plugins.yml` no cambian.
+
+### Orchestra y §10.3
+
+`klyntone-orchestra` sigue con `windows = false` (ver [Orchestra](#orchestra)).
+El MSI no lo incluye y el script lo reporta como `SKIP`; si en el futuro se
+habilita, aparece automáticamente en el MSI y en el zip porque ambos leen
+`plugins.toml`. Que ningún plugin `windows = true` falte es un fallo duro del
+script, no un warning.
+
