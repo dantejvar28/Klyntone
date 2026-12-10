@@ -73,13 +73,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.VCPKG_INSTALLATION_ROOT }}/installed
-          key: ${{ runner.os }}-vcpkg-ffmpeg-lilv-x64-windows-v1
+          key: ${{ runner.os }}-vcpkg-ffmpeg-x64-windows-v1
           restore-keys: |
-            ${{ runner.os }}-vcpkg-ffmpeg-lilv-x64-windows-
+            ${{ runner.os }}-vcpkg-ffmpeg-x64-windows-
 
-      - name: Install FFmpeg and LV2 dev (vcpkg)
+      # LV2 is Linux-only (docs/platform-targets.md, decision 4), so the Windows
+      # job no longer installs lilv.
+      - name: Install FFmpeg (vcpkg)
         timeout-minutes: 120
-        run: vcpkg install ffmpeg:x64-windows lilv:x64-windows
+        run: vcpkg install ffmpeg:x64-windows
 
       - name: Export FFmpeg paths
         shell: pwsh
