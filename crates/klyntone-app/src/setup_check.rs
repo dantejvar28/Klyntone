@@ -10,36 +10,15 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 use std::sync::mpsc::Sender;
 
-/// winetricks verb that installs Arial, Times New Roman, Courier New, etc.
-pub const WINETRICKS_FONTS_VERB: &str = "corefonts";
+use crate::platform::setup;
+
+pub use crate::platform::setup::DepKind;
 
 /// Wine ships a few helper fonts in a fresh prefix, so one or two `.ttf`
 /// files do not mean the Microsoft core fonts are installed.
 pub const MIN_WINDOWS_FONTS: usize = 8;
-
-/// Cap for the installer output kept for the UI.
-const MAX_OUTPUT_CHARS: usize = 2_048;
-
-const LIBRARY_DIRS: [&str; 5] = [
-    "/usr/lib",
-    "/usr/lib64",
-    "/usr/local/lib",
-    "/usr/lib/x86_64-linux-gnu",
-    "/lib",
-];
-
-/// How a dependency is installed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DepKind {
-    Pacman(&'static str),
-    Winetricks(&'static str),
-    /// Dependencies handled inside the app itself.  Reserved for future checks.
-    #[allow(dead_code)]
-    Internal,
-}
 
 /// Result of probing one dependency.  `Unknown` means the check itself failed
 /// (for example, a font directory that exists but cannot be read).
@@ -74,77 +53,18 @@ pub struct Dependency {
     pub status: DepStatus,
 }
 
-struct DepSpec {
-    id: &'static str,
-    name: &'static str,
-    description: &'static str,
-    kind: DepKind,
-}
-
-const SPECS: &[DepSpec] = &[
-    DepSpec {
-        id: "wine",
-        name: "Wine",
-        description: "Ejecuta los plugins VST de Windows; yabridge los conecta con Klyntone.",
-        kind: DepKind::Pacman("wine"),
-    },
-    DepSpec {
-        id: "winetricks",
-        name: "winetricks",
-        description: "Instala componentes de Windows, como las fuentes, dentro del prefijo Wine.",
-        kind: DepKind::Pacman("winetricks"),
-    },
-    DepSpec {
-        id: "yabridge",
-        name: "yabridge",
-        description: "Puente para cargar plugins VST de Windows en Linux.",
-        kind: DepKind::Pacman("yabridge"),
-    },
-    // `yabridgectl` is a separate package in current Arch (an optional
-    // dependency of `yabridge`) and is only the management CLI, not the
-    // bridge itself.  Checking it as a proxy for yabridge reports a false
-    // "Falta" when the bridge libraries are installed.
-    DepSpec {
-        id: "yabridgectl",
-        name: "yabridgectl",
-        description: "Utilidad para configurar y sincronizar los puentes de yabridge.",
-        kind: DepKind::Pacman("yabridgectl"),
-    },
-    DepSpec {
-        id: "ffmpeg",
-        name: "FFmpeg",
-        description: "Importa y exporta audio y video en la mayoría de los formatos.",
-        kind: DepKind::Pacman("ffmpeg"),
-    },
-    DepSpec {
-        id: "rubberband",
-        name: "Rubber Band",
-        description: "Time-stretch: cambia el tiempo sin alterar el tono.",
-        kind: DepKind::Pacman("rubberband"),
-    },
-    DepSpec {
-        id: "lilv",
-        name: "lilv (LV2)",
-        description: "Carga plugins en formato LV2.",
-        kind: DepKind::Pacman("lilv"),
-    },
-    DepSpec {
-        id: "corefonts",
-        name: "Fuentes de Windows",
-        description: "Texto correcto en apps y plugins de Windows (winetricks corefonts).",
-        kind: DepKind::Winetricks(WINETRICKS_FONTS_VERB),
-    },
-];
-
 /// Detects every dependency using the real process environment.
 pub fn detect(wine_prefix: &Path) -> Vec<Dependency> {
-    detect_with(&find_token, &fonts_dir(wine_prefix))
+    detect_with(&setup::find_token, &fonts_dir(wine_prefix))
 }
 
 /// Pure detection entry point: `find` resolves a command or library token and
 /// `fonts_dir` is the prefix font folder.  Tests supply both explicitly.
+///
+/// The spec list comes from [`setup::specs`], so Windows checks nothing that
+/// only exists on Linux/Wine.
 pub fn detect_with(find: &dyn Fn(&str) -> Option<PathBuf>, fonts_dir: &Path) -> Vec<Dependency> {
-    SPECS
+    setup::specs()
         .iter()
         .map(|spec| Dependency {
             id: spec.id,
@@ -240,7 +160,7 @@ pub fn should_show_automatically(dismissed: bool, dependencies: &[Dependency]) -
 
 /// True when `pacman` is available, meaning automated installation is possible.
 pub fn pacman_available() -> bool {
-    find_token("pacman").is_some()
+    setup::pacman_available()
 }
 
 /// Injectable counterpart of [`pacman_available`], used by the tests.
@@ -268,10 +188,10 @@ impl InstallStep {
     pub fn command_line(&self, wine_prefix: &Path) -> String {
         match &self.kind {
             InstallStepKind::Pacman { packages } => {
-                format!("sudo pacman -S --needed --noconfirm {}", packages.join(" "))
+                setup::manual_package_command(packages.as_slice())
             }
             InstallStepKind::Winetricks { verb } => {
-                format!("WINEPREFIX={} winetricks -q {verb}", wine_prefix.display())
+                setup::manual_winetricks_command(verb, wine_prefix)
             }
         }
     }
@@ -378,93 +298,15 @@ pub fn run_install_plan(plan: &[InstallStep], wine_prefix: &Path, sender: &Sende
 
 fn run_step(step: &InstallStep, wine_prefix: &Path) -> Result<String, String> {
     match &step.kind {
-        InstallStepKind::Pacman { packages } => {
-            let mut command = Command::new("pkexec");
-            command
-                .args(["pacman", "-S", "--needed", "--noconfirm"])
-                .args(packages);
-            run_captured(command, step.command_line(wine_prefix))
-        }
-        InstallStepKind::Winetricks { verb } => {
-            let mut command = Command::new("winetricks");
-            command.args(["-q", verb]).env("WINEPREFIX", wine_prefix);
-            run_captured(command, step.command_line(wine_prefix))
-        }
+        InstallStepKind::Pacman { packages } => setup::install_packages(packages),
+        InstallStepKind::Winetricks { verb } => setup::run_winetricks(verb, wine_prefix),
     }
-}
-
-fn run_captured(mut command: Command, manual: String) -> Result<String, String> {
-    match command.output() {
-        Ok(output) if output.status.success() => Ok(success_text(&output)),
-        Ok(output) => Err(format!(
-            "Falló (código {}). Ejecutá a mano:\n{manual}\n{}",
-            output.status.code().unwrap_or(-1),
-            captured_text(&output)
-        )),
-        Err(error) => Err(format!(
-            "No se pudo ejecutar: {error}. Ejecutá a mano:\n{manual}"
-        )),
-    }
-}
-
-fn success_text(output: &Output) -> String {
-    let text = captured_text(output);
-    if text.is_empty() {
-        "Listo.".to_string()
-    } else {
-        format!("Listo.\n{text}")
-    }
-}
-
-fn captured_text(output: &Output) -> String {
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    let text = text.trim();
-    let skip = text.chars().count().saturating_sub(MAX_OUTPUT_CHARS);
-    text.chars().skip(skip).collect()
-}
-
-/// Finds a command in `PATH` or, for library tokens (`lib*.so`), a runtime
-/// file in the usual library directories.
-fn find_token(name: &str) -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("PATH")
-        && let Some(found) = std::env::split_paths(&path)
-            .map(|directory| directory.join(name))
-            .find(|candidate| candidate.is_file())
-    {
-        return Some(found);
-    }
-    if name.starts_with("lib") || name.contains(".so") {
-        return find_library(name);
-    }
-    None
-}
-
-fn find_library(name: &str) -> Option<PathBuf> {
-    for directory in LIBRARY_DIRS {
-        let Ok(entries) = std::fs::read_dir(directory) else {
-            continue;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else {
-                continue;
-            };
-            if file_name == name
-                || file_name
-                    .strip_prefix(name)
-                    .is_some_and(|rest| rest.starts_with('.'))
-            {
-                return Some(entry.path());
-            }
-        }
-    }
-    None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::setup::WINETRICKS_FONTS_VERB;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     fn temp_dir(name: &str) -> PathBuf {
