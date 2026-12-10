@@ -15,7 +15,7 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             base-devel git rust ffmpeg pkgconf clang \
-            alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader rubberband
+            alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader rubberband lilv
 
       - uses: actions/checkout@v4
 
@@ -73,13 +73,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.VCPKG_INSTALLATION_ROOT }}/installed
-          key: ${{ runner.os }}-vcpkg-ffmpeg-x64-windows-v1
+          key: ${{ runner.os }}-vcpkg-ffmpeg-lilv-x64-windows-v1
           restore-keys: |
-            ${{ runner.os }}-vcpkg-ffmpeg-x64-windows-
+            ${{ runner.os }}-vcpkg-ffmpeg-lilv-x64-windows-
 
-      - name: Install FFmpeg dev (vcpkg)
+      - name: Install FFmpeg and LV2 dev (vcpkg)
         timeout-minutes: 120
-        run: vcpkg install ffmpeg:x64-windows
+        run: vcpkg install ffmpeg:x64-windows lilv:x64-windows
 
       - name: Export FFmpeg paths
         shell: pwsh
