@@ -10,8 +10,40 @@ seleccionando el target en tiempo de compilación. No es un fork ni dos copias.
 - **Proyectos**: el formato `.klyntone` sigue siendo JSON portable. Un proyecto
   creado en cualquiera de los dos targets debe abrir idéntico en el otro.
 
-Estado: **decisiones cerradas el 2026-12-09** (ver §9). No hay cambios de código
-aplicados. Pendiente: arranque de P0 en un worktree.
+Estado: **decisiones cerradas el 2026-12-09**. Ejecución en curso en la rama
+`feat/windows-dual-target` (ver §0).
+
+---
+
+## 0. Estado de ejecución (2026-12-10)
+
+Rama `feat/windows-dual-target`, PR #1. Todos los checks verdes en `39a7b8b`
+(Linux, tests y build Windows, plugins Windows e instalador MSI).
+
+| Fase | Estado | Evidencia |
+|---|---|---|
+| P0 Toolchain y CI | ✅ | Job `windows` con vcpkg FFmpeg y cache |
+| P1 Fachadas | ✅ | `cargo check --workspace --all-targets` en MSVC |
+| P2 Descubrimiento | ✅ | Paths/scanner por OS; tests nuevos |
+| P3 Editor Win32 | ✅ compila | Host Win32; falta abrir un editor real |
+| P4 MIDI WinMM | ✅ compila | Backend WinMM; falta probar hardware |
+| P5 Audio WASAPI | ⏳ | Sin cambios de código: `cpal` ya cubre WASAPI; falta medir latencia/buffer en hardware |
+| P6 Setup/catálogo | ✅ | Fachada por OS; puente yabridge oculto en Windows |
+| P7 Empaquetado | ✅ | MSI (WiX v4) + zip, verificado con `msiexec /a` en CI |
+| P8 Tests en Windows | ✅ | `cargo test --workspace` bloqueante en el job Windows |
+| P9 Plugins propios | ✅ parcial | NOCTYRA y Fracture en el MSI; Orchestra bloqueada por `libsfizz` (§10.3) |
+
+Correcciones surgidas durante la ejecución:
+
+- El host LV2 se aisló en Linux con un stub Windows (`lilv` no compila con MSVC).
+- `klyntone-media` resuelve `ffmpeg`/`rubberband` en `<exe_dir>/tools` en Windows
+  (`crates/klyntone-media/src/tools.rs`); el MSI los instala ahí.
+
+Pendiente para cerrar H1 (§4.1):
+
+1. Smoke test manual en Windows: abrir editor VST3 y VST2, grabar MIDI, exportar.
+2. Orchestra en Windows: build de `libsfizz` + extender `sfizz-sys/build.rs`.
+3. Firma Authenticode (diferida, §9.1).
 
 ---
 
