@@ -74,7 +74,7 @@ Es la fuente única. Campos globales:
 |---|---|
 | `schema` | Versión del formato (1) |
 | `target` | `x86_64-pc-windows-msvc` |
-| `vst3_arch_dir` | `Contents/x86_64-win` |
+| `vst3_arch_dir` | `x86_64-win` (se usa dentro de `Contents/`) |
 
 Campos por `[[plugin]]`:
 

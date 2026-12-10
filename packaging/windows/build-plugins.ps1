@@ -109,24 +109,24 @@ function Read-PluginsManifest {
     if ($null -ne $current) { $plugins.Add([pscustomobject]$current) }
 
     if ($plugins.Count -eq 0) {
-        throw "Manifiesto $Path: no contiene ningún bloque [[plugin]]."
+        throw "Manifiesto ${Path}: no contiene ningún bloque [[plugin]]."
     }
 
     foreach ($plugin in $plugins) {
         foreach ($field in $RequiredPluginFields) {
             if (-not $plugin.PSObject.Properties[$field]) {
                 $name = if ($plugin.PSObject.Properties['name']) { $plugin.name } else { '(sin nombre)' }
-                throw "Manifiesto $Path: al plugin '$name' le falta el campo obligatorio '$field'."
+                throw "Manifiesto ${Path}: al plugin '$name' le falta el campo obligatorio '$field'."
             }
         }
         if ($plugin.windows -isnot [bool]) {
-            throw "Manifiesto $Path: '$($plugin.name)'.windows debe ser true o false."
+            throw "Manifiesto ${Path}: '$($plugin.name)'.windows debe ser true o false."
         }
         if ([IO.Path]::IsPathRooted($plugin.manifest)) {
-            throw "Manifiesto $Path: '$($plugin.name)'.manifest debe ser relativo al repo."
+            throw "Manifiesto ${Path}: '$($plugin.name)'.manifest debe ser relativo al repo."
         }
         if ([IO.Path]::IsPathRooted($plugin.bundle)) {
-            throw "Manifiesto $Path: '$($plugin.name)'.bundle debe ser relativo al repo."
+            throw "Manifiesto ${Path}: '$($plugin.name)'.bundle debe ser relativo al repo."
         }
     }
 
@@ -231,14 +231,14 @@ $manifestData = Read-PluginsManifest -Path $Manifest
 
 $archDirProperty = $manifestData.Meta.PSObject.Properties['vst3_arch_dir']
 if (-not $archDirProperty -or -not $archDirProperty.Value) {
-    throw "Manifiesto $Manifest: falta la clave global 'vst3_arch_dir'."
+    throw "Manifiesto ${Manifest}: falta la clave global 'vst3_arch_dir'."
 }
 $archDir = $archDirProperty.Value
 
 if (-not $Target) {
     $targetProperty = $manifestData.Meta.PSObject.Properties['target']
     if (-not $targetProperty -or -not $targetProperty.Value) {
-        throw "Manifiesto $Manifest: falta la clave global 'target' y no se pasó -Target."
+        throw "Manifiesto ${Manifest}: falta la clave global 'target' y no se pasó -Target."
     }
     $Target = $targetProperty.Value
 }
