@@ -5,9 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# Populated per target: the LV2 host and its bindings only exist on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
 lv2_raw = { version = "0.3", features = ["sys"] }
 tracing = { workspace = true }
-
-# LV2 hosting (`lilv`) is only available on Linux; see docs/platform-targets.md.
-[target.'cfg(target_os = "linux")'.dependencies]
 lilv = "0.3"

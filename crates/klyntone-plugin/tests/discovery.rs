@@ -155,6 +155,7 @@ fn sorts_plugin_names_case_insensitively() {
 }
 
 #[test]
+#[cfg(unix)]
 fn deduplicates_plugins_reachable_from_multiple_roots() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
@@ -218,6 +219,7 @@ fn fracture_bundle_is_classified_as_an_instrument() {
 }
 
 #[test]
+#[cfg(unix)]
 fn does_not_follow_symlink_loops() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
