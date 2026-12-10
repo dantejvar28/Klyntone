@@ -1,0 +1,54 @@
+# Manifiesto único de plugins propios para Windows (P9).
+#
+# Fuente de verdad para build-plugins.ps1 y, en P7, para el MSI (WiX) y el zip
+# portable. Política: docs/platform-targets.md §10. Todo plugin con
+# `windows = true` debe producir un bundle y entrar al release; si no compila,
+# el job `windows` de .github/workflows/plugins.yml falla y no se publica.
+#
+# Formato deliberadamente plano: build-plugins.ps1 usa un lector TOML mínimo
+# (bloques [[plugin]] + claves escalares). No agregar tablas anidadas, arrays ni
+# comentarios al final de una línea de valor.
+#
+# Campos obligatorios por plugin:
+#   name                Nombre visible y nombre del .vst3 dentro del bundle.
+#   crate               Nombre de paquete Cargo.
+#   manifest            Cargo.toml del workspace independiente (relativo al repo).
+#   bundle              Ruta del bundle VST3 (relativa al repo).
+#   external_dependency Dependencia nativa externa; "none" si es Rust puro.
+#   windows             true si se compila y empaqueta en Windows.
+#   reason              Motivo de la decisión (obligatorio también si es true).
+#
+# Las rutas son relativas a la raíz del repositorio para que el manifiesto no
+# dependa de la máquina. La versión no se duplica aquí: sale del Cargo.toml del
+# crate, que es el mismo valor que usa el PKGBUILD en Linux.
+
+schema = 1
+target = "x86_64-pc-windows-msvc"
+vst3_arch_dir = "Contents/x86_64-win"
+
+[[plugin]]
+name = "Klyntone Noctyra"
+crate = "klyntone-noctyra"
+manifest = "plugins/klyntone-noctyra/Cargo.toml"
+bundle = "packaging/windows/bundles/Klyntone Noctyra.vst3"
+external_dependency = "none"
+windows = true
+reason = "nice-plug 0.4.2 exporta VST3 en Windows; DSP y UI son Rust puro."
+
+[[plugin]]
+name = "Klyntone Fracture"
+crate = "klyntone-fracture"
+manifest = "plugins/klyntone-fracture/Cargo.toml"
+bundle = "packaging/windows/bundles/Klyntone Fracture.vst3"
+external_dependency = "none"
+windows = true
+reason = "nice-plug 0.4.2 + klyntone-synth-core sin dependencias nativas."
+
+[[plugin]]
+name = "Klyntone Orchestra"
+crate = "klyntone-orchestra"
+manifest = "plugins/klyntone-orchestra/Cargo.toml"
+bundle = "packaging/windows/bundles/Klyntone Orchestra.vst3"
+external_dependency = "libsfizz (sfizz-sys)"
+windows = false
+reason = "sfizz-sys/build.rs solo resuelve libsfizz.so por pkg-config/SFIZZ_PREFIX; no hay puerto vcpkg (404) ni import lib/.dll Windows en el repo. Excepción §10.3 hasta agregar un camino real y validarlo."

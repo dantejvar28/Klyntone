@@ -90,3 +90,47 @@ jobs:
       - name: Build
         working-directory: plugins/klyntone-fracture
         run: cargo build --release --locked
+
+  # P9: builds every plugin declared with windows = true in
+  # packaging/windows/plugins.toml, assembles the VST3 bundle and verifies the
+  # Contents/x86_64-win/<name>.vst3 layout. A plugin that fails here blocks the
+  # Windows release (§10.3); Orchestra is explicitly windows = false.
+  windows:
+    name: windows-plugins
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust (stable + MSVC target)
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            plugins/klyntone-noctyra/target
+            plugins/klyntone-fracture/target
+          key: ${{ runner.os }}-cargo-plugins-${{ hashFiles('plugins/klyntone-noctyra/Cargo.lock', 'plugins/klyntone-fracture/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-plugins-
+
+      - name: Build Windows VST3 bundles
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./packaging/windows/build-plugins.ps1
+
+      - name: Verify bundles declared for Windows
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./packaging/windows/build-plugins.ps1 -VerifyOnly
+
+      - name: Upload VST3 bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: klyntone-windows-vst3
+          path: packaging/windows/bundles/**/*.vst3
+          if-no-files-found: error
