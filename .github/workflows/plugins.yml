@@ -93,8 +93,9 @@ jobs:
 
   # P9: builds every plugin declared with windows = true in
   # packaging/windows/plugins.toml, assembles the VST3 bundle and verifies the
-  # Contents/x86_64-win/<name>.vst3 layout. A plugin that fails here blocks the
-  # Windows release (§10.3); Orchestra is explicitly windows = false.
+  # Contents/x86_64-win/<name>.vst3 layout (plus runtime DLLs / third-party
+  # notices when declared). A plugin that fails here blocks the Windows release
+  # (§10.3).
   windows:
     name: windows-plugins
     runs-on: windows-latest
@@ -116,9 +117,35 @@ jobs:
             ~/.cargo/git
             plugins/klyntone-noctyra/target
             plugins/klyntone-fracture/target
-          key: ${{ runner.os }}-cargo-plugins-${{ hashFiles('plugins/klyntone-noctyra/Cargo.lock', 'plugins/klyntone-fracture/Cargo.lock') }}
+            plugins/klyntone-orchestra/target
+            plugins/sfizz-sys/target
+          key: ${{ runner.os }}-cargo-plugins-${{ hashFiles('plugins/klyntone-noctyra/Cargo.lock', 'plugins/klyntone-fracture/Cargo.lock', 'plugins/klyntone-orchestra/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-plugins-
+
+      - name: Cache libsfizz
+        uses: actions/cache@v4
+        with:
+          path: packaging/windows/.cache/sfizz
+          key: ${{ runner.os }}-klyntone-sfizz-${{ hashFiles('packaging/windows/prepare-sfizz.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-klyntone-sfizz-
+
+      - name: Prepare libsfizz (Windows x64)
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File ./packaging/windows/prepare-sfizz.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $prefix = (Resolve-Path -LiteralPath './packaging/windows/.cache/sfizz/prefix').Path
+          "SFIZZ_PREFIX=$prefix" >> $env:GITHUB_ENV
+          "SFIZZ_VERSION=1.2.3" >> $env:GITHUB_ENV
+
+      - name: Test Klyntone Orchestra (Windows + sfizz.dll)
+        shell: pwsh
+        run: |
+          $env:PATH = "$(Join-Path $env:SFIZZ_PREFIX 'bin');$env:PATH"
+          cargo test --release --locked --manifest-path plugins/klyntone-orchestra/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows VST3 bundles
         shell: pwsh
@@ -128,9 +155,54 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File ./packaging/windows/build-plugins.ps1 -VerifyOnly
 
+      - name: Smoke test VST3 LoadLibraryW
+        shell: pwsh
+        run: |
+          Remove-Item Env:SFIZZ_PREFIX -ErrorAction SilentlyContinue
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+
+          public static class Vst3NativeProbe {
+              [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+              public static extern IntPtr LoadLibraryW(string lpLibFileName);
+
+              [DllImport("kernel32.dll", CharSet = CharSet.Ansi, ExactSpelling = true, SetLastError = true)]
+              public static extern IntPtr GetProcAddress(IntPtr hModule, string lpProcName);
+
+              [DllImport("kernel32.dll", SetLastError = true)]
+              [return: MarshalAs(UnmanagedType.Bool)]
+              public static extern bool FreeLibrary(IntPtr hModule);
+          }
+          '@
+
+          $vst3Files = @(Get-ChildItem -LiteralPath 'packaging/windows/bundles' -Recurse -File -Filter '*.vst3')
+          if ($vst3Files.Count -eq 0) {
+              throw 'No se encontró ningún binario .vst3 bajo packaging/windows/bundles/.'
+          }
+
+          foreach ($file in $vst3Files) {
+              $handle = [Vst3NativeProbe]::LoadLibraryW($file.FullName)
+              if ($handle -eq [IntPtr]::Zero) {
+                  $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                  throw "LoadLibraryW falló para $($file.FullName) (Win32 error $err)"
+              }
+              try {
+                  $factory = [Vst3NativeProbe]::GetProcAddress($handle, 'GetPluginFactory')
+                  if ($factory -eq [IntPtr]::Zero) {
+                      $err = [System.Runtime.InteropServices.Marshal]::GetLastWin32Error()
+                      throw "GetProcAddress('GetPluginFactory') falló para $($file.FullName) (Win32 error $err)"
+                  }
+                  Write-Host "OK  LoadLibraryW + GetPluginFactory -> $($file.FullName)"
+              }
+              finally {
+                  [void][Vst3NativeProbe]::FreeLibrary($handle)
+              }
+          }
+
       - name: Upload VST3 bundles
         uses: actions/upload-artifact@v4
         with:
           name: klyntone-windows-vst3
-          path: packaging/windows/bundles/**/*.vst3
+          path: packaging/windows/bundles/
           if-no-files-found: error

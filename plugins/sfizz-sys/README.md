@@ -43,6 +43,8 @@ real-time thread, never two renderers.
 
 ## Library resolution (build.rs)
 
+### Linux / Unix
+
 1. `SFIZZ_PREFIX` (`$prefix/lib/libsfizz.so`, `$prefix/include`) — explicit local build
 2. `pkg-config sfizz` — normal path (`--modversion`, `--variable=libdir`,
    `--variable=includedir`)
@@ -51,8 +53,29 @@ real-time thread, never two renderers.
 and records `SFIZZ_VERSION`, `SFIZZ_LIB_DIR` and `SFIZZ_LINK_SOURCE` as compile
 time env vars (readable as `sfizz_sys::VERSION`, etc.).
 
-The sfizz C API has no version symbol, so the version comes from
-`pkg-config --modversion sfizz` / `sfizz.pc`.
+The sfizz C API has no version symbol, so the version comes from `SFIZZ_VERSION`
+(if set) or `pkg-config --modversion sfizz` / `sfizz.pc`.
+
+### Windows (`target_os = "windows"`)
+
+1. `SFIZZ_PREFIX` is **required** (prepared via `packaging/windows/prepare-sfizz.ps1`;
+   see `packaging/windows/README.md > Orchestra`).
+2. `build.rs` searches `<SFIZZ_PREFIX>/{bin,bin/Release,lib,lib/Release,.}` for
+   `sfizz.dll` and emits `SFIZZ_LIB_DIR`, `SFIZZ_DLL_PATH`, `SFIZZ_LINK_SOURCE`,
+   `SFIZZ_VERSION` (from `SFIZZ_VERSION`, `<prefix>/VERSION`, or `sfizz.pc`), and
+   `SFIZZ_INCLUDE_DIR` (if `<prefix>/include` exists).
+3. `build.rs` intentionally emits **no** `cargo:rustc-link-lib` directive: on Windows,
+   `sfizz-sys` loads `sfizz.dll` dynamically at runtime via `kernel32`
+   (`LoadLibraryExW` + `GetProcAddress`) so `.vst3` bundles carry no static
+   `sfizz.dll` import table entry that could cause host `LoadLibraryW` failures.
+
+At runtime on Windows, `sfizz-sys` searches for `sfizz.dll` in order:
+1. `<current_module_dir>\sfizz.dll` (sibling inside `Contents/x86_64-win/`)
+2. `%SFIZZ_PREFIX%\{bin,bin\Release,lib}\sfizz.dll`
+3. Compile-time `SFIZZ_DLL_PATH` (for local `cargo test` runs)
+4. Standard `LoadLibraryExW("sfizz.dll", NULL, 0)` search order
+
+If `sfizz.dll` cannot be loaded, `Synth::new` returns `Err(Error::LibraryNotFound(_))`.
 
 ### RPATH
 

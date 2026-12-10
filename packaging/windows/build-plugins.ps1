@@ -24,6 +24,10 @@
 .PARAMETER Target
     Target de Rust. Por defecto el `target` del manifiesto.
 
+.PARAMETER SfizzPrefix
+    Prefijo alternativo con lib/sfizz.lib y bin/sfizz.dll para plugins con
+    `runtime_dll`. Si se omite, usa $env:SFIZZ_PREFIX o invoca prepare-sfizz.ps1.
+
 .PARAMETER VerifyOnly
     No compila: solo verifica los bundles declarados con windows = true.
 
@@ -37,6 +41,7 @@
 param(
     [string]$Manifest,
     [string]$Target,
+    [string]$SfizzPrefix,
     [switch]$VerifyOnly
 )
 
@@ -128,9 +133,99 @@ function Read-PluginsManifest {
         if ([IO.Path]::IsPathRooted($plugin.bundle)) {
             throw "Manifiesto ${Path}: '$($plugin.name)'.bundle debe ser relativo al repo."
         }
+        $runtimeDllProp = $plugin.PSObject.Properties['runtime_dll']
+        if ($runtimeDllProp) {
+            if ($runtimeDllProp.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($runtimeDllProp.Value)) {
+                throw "Manifiesto ${Path}: '$($plugin.name)'.runtime_dll debe ser un nombre de archivo no vacío."
+            }
+            if ([IO.Path]::GetFileName($runtimeDllProp.Value) -ne $runtimeDllProp.Value) {
+                throw "Manifiesto ${Path}: '$($plugin.name)'.runtime_dll debe ser solo el nombre de archivo."
+            }
+        }
+        $licenseFileProp = $plugin.PSObject.Properties['license_file']
+        if ($licenseFileProp) {
+            if ($licenseFileProp.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($licenseFileProp.Value)) {
+                throw "Manifiesto ${Path}: '$($plugin.name)'.license_file debe ser una ruta relativa no vacía."
+            }
+            if ([IO.Path]::IsPathRooted($licenseFileProp.Value)) {
+                throw "Manifiesto ${Path}: '$($plugin.name)'.license_file debe ser relativo al repo."
+            }
+        }
     }
 
     return [pscustomobject]@{ Meta = [pscustomobject]$meta; Plugins = $plugins.ToArray() }
+}
+
+function Get-OptionalProperty {
+    param(
+        [pscustomobject]$Object,
+        [string]$Name
+    )
+
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $null }
+    return $prop.Value
+}
+
+function Resolve-SfizzPrefix {
+    param(
+        [string]$RuntimeDll,
+        [string]$ExplicitPrefix
+    )
+
+    $defaultPrefix = Join-Path (Join-Path $PSScriptRoot '.cache/sfizz') 'prefix'
+
+    if ($ExplicitPrefix) {
+        $resolved = if ([IO.Path]::IsPathRooted($ExplicitPrefix)) { $ExplicitPrefix } else { Join-Path $RepoRoot $ExplicitPrefix }
+        $dllPath = Join-Path (Join-Path $resolved 'bin') $RuntimeDll
+        if (-not (Test-Path -LiteralPath $dllPath -PathType Leaf)) {
+            throw "El prefijo -SfizzPrefix '$resolved' no contiene bin/$RuntimeDll."
+        }
+        $resolved = (Resolve-Path -LiteralPath $resolved).Path
+        $env:SFIZZ_PREFIX = $resolved
+        if (-not $env:SFIZZ_VERSION) {
+            $verPath = Join-Path $resolved 'VERSION'
+            if (Test-Path -LiteralPath $verPath -PathType Leaf) {
+                $env:SFIZZ_VERSION = (Get-Content -LiteralPath $verPath -Raw -Encoding UTF8).Trim()
+            }
+            else {
+                $env:SFIZZ_VERSION = '1.2.3'
+            }
+        }
+        return $resolved
+    }
+
+    if ($env:SFIZZ_PREFIX) {
+        $envPrefix = $env:SFIZZ_PREFIX
+        $dllPath = Join-Path (Join-Path $envPrefix 'bin') $RuntimeDll
+        if (Test-Path -LiteralPath $dllPath -PathType Leaf) {
+            $resolved = (Resolve-Path -LiteralPath $envPrefix).Path
+            $env:SFIZZ_PREFIX = $resolved
+            if (-not $env:SFIZZ_VERSION) {
+                $verPath = Join-Path $resolved 'VERSION'
+                if (Test-Path -LiteralPath $verPath -PathType Leaf) {
+                    $env:SFIZZ_VERSION = (Get-Content -LiteralPath $verPath -Raw -Encoding UTF8).Trim()
+                }
+                else {
+                    $env:SFIZZ_VERSION = '1.2.3'
+                }
+            }
+            return $resolved
+        }
+    }
+
+    $prepareScript = Join-Path $PSScriptRoot 'prepare-sfizz.ps1'
+    if (-not (Test-Path -LiteralPath $prepareScript -PathType Leaf)) {
+        throw "No existe $prepareScript para preparar $RuntimeDll."
+    }
+    & $prepareScript -Prefix $defaultPrefix
+    $resolvedDefault = (Resolve-Path -LiteralPath $defaultPrefix).Path
+    if (-not (Test-Path -LiteralPath (Join-Path (Join-Path $resolvedDefault 'bin') $RuntimeDll) -PathType Leaf)) {
+        throw "prepare-sfizz.ps1 no generó bin/$RuntimeDll en $resolvedDefault."
+    }
+    $env:SFIZZ_PREFIX = $resolvedDefault
+    $env:SFIZZ_VERSION = '1.2.3'
+    return $resolvedDefault
 }
 
 function Assert-Toolchain {
@@ -224,6 +319,25 @@ function Test-PluginBundle {
     }
 
     Assert-PeX64 -Path $expected
+
+    $runtimeDll = Get-OptionalProperty -Object $Plugin -Name 'runtime_dll'
+    if ($runtimeDll) {
+        $runtimeDllPath = Join-Path $archPath $runtimeDll
+        if (-not (Test-Path -LiteralPath $runtimeDllPath -PathType Leaf)) {
+            throw "El bundle de '$($Plugin.name)' no contiene $ArchDir/$runtimeDll."
+        }
+        Assert-PeX64 -Path $runtimeDllPath
+    }
+
+    $licenseFile = Get-OptionalProperty -Object $Plugin -Name 'license_file'
+    if ($licenseFile) {
+        $licenseLeaf = Split-Path -Leaf $licenseFile
+        $licensePath = Join-Path (Join-Path (Join-Path $bundlePath 'Contents') 'Resources') $licenseLeaf
+        if (-not (Test-Path -LiteralPath $licensePath -PathType Leaf)) {
+            throw "El bundle de '$($Plugin.name)' no contiene Contents/Resources/$licenseLeaf."
+        }
+    }
+
     Write-Host "OK  $($Plugin.name) -> $expected"
 }
 
@@ -268,6 +382,22 @@ foreach ($plugin in $manifestData.Plugins) {
             throw "No existe el Cargo.toml de '$($plugin.name)': $crateManifest"
         }
 
+        $runtimeDll = Get-OptionalProperty -Object $plugin -Name 'runtime_dll'
+        $licenseFile = Get-OptionalProperty -Object $plugin -Name 'license_file'
+
+        $resolvedSfizzPrefix = $null
+        if ($runtimeDll) {
+            $resolvedSfizzPrefix = Resolve-SfizzPrefix -RuntimeDll $runtimeDll -ExplicitPrefix $SfizzPrefix
+        }
+
+        $licenseSource = $null
+        if ($licenseFile) {
+            $licenseSource = Join-Path $RepoRoot $licenseFile
+            if (-not (Test-Path -LiteralPath $licenseSource -PathType Leaf)) {
+                throw "Falta el archivo de licencias de '$($plugin.name)': $licenseSource"
+            }
+        }
+
         $crateDir = Split-Path -Parent $crateManifest
         $targetDir = Join-Path $crateDir 'target'
 
@@ -295,6 +425,23 @@ foreach ($plugin in $manifestData.Plugins) {
 
         Assert-PeX64 -Path $destination
         Write-Host "  copiado $dllName -> $destination"
+
+        if ($runtimeDll) {
+            $runtimeDllSource = Join-Path (Join-Path $resolvedSfizzPrefix 'bin') $runtimeDll
+            $runtimeDllDest = Join-Path $archPath $runtimeDll
+            Copy-Item -LiteralPath $runtimeDllSource -Destination $runtimeDllDest -Force
+            Assert-PeX64 -Path $runtimeDllDest
+            Write-Host "  copiado $runtimeDll -> $runtimeDllDest"
+        }
+
+        if ($licenseSource) {
+            $resourcesDir = Join-Path (Join-Path $bundlePath 'Contents') 'Resources'
+            New-Item -ItemType Directory -Force -Path $resourcesDir | Out-Null
+            $licenseLeaf = Split-Path -Leaf $licenseSource
+            $licenseDest = Join-Path $resourcesDir $licenseLeaf
+            Copy-Item -LiteralPath $licenseSource -Destination $licenseDest -Force
+            Write-Host "  copiado $licenseLeaf -> $licenseDest"
+        }
     }
 
     Test-PluginBundle -Plugin $plugin -ArchDir $archDir

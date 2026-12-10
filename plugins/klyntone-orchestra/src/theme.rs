@@ -101,6 +101,21 @@ fn family_chain(primary: &[&str], fallback: &[String]) -> Vec<String> {
 
 /// Try to load a display serif from the system. The final design will embed
 /// Cinzel; until then this keeps the wordmark from falling back to Inter.
+#[cfg(target_os = "windows")]
+fn system_serif() -> Option<Vec<u8>> {
+    let windir = std::env::var_os("WINDIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let fonts_dir = windir.join("Fonts");
+    ["georgia.ttf", "times.ttf", "pala.ttf"]
+        .iter()
+        .find_map(|file| std::fs::read(fonts_dir.join(file)).ok())
+}
+
+/// Try to load a display serif from the system. The final design will embed
+/// Cinzel; until then this keeps the wordmark from falling back to Inter.
+#[cfg(not(target_os = "windows"))]
 fn system_serif() -> Option<Vec<u8>> {
     const CANDIDATES: &[&str] = &[
         "/usr/share/fonts/TTF/DejaVuSerif.ttf",

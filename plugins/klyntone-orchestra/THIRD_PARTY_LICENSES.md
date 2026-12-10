@@ -8,13 +8,46 @@ repositorio salvo los binarios indicados.
 
 ## Motor de samples
 
-- **sfizz / libsfizz 1.2.x** — **BSD-2-Clause**.
-  Se enlaza dinámicamente (`libsfizz.so.1`) a través de `sfizz-sys`
-  (`pkg-config sfizz`, paquete Arch `sfizz-lib`). El plugin no incluye el código
-  fuente de sfizz.
+- **sfizz / libsfizz 1.2.3** — **BSD-2-Clause**.
+  - En Linux se enlaza dinámicamente (`libsfizz.so.1`) a través de `sfizz-sys`
+    (`pkg-config sfizz`, paquete Arch `sfizz-lib`). El plugin no incluye el
+    código fuente de sfizz.
+  - En Windows se empaqueta `sfizz.dll` (1.2.3) junto al plugin en
+    `Contents/x86_64-win/sfizz.dll` dentro del bundle `.vst3` y se carga
+    dinámicamente en tiempo de ejecución desde `sfizz-sys`.
   <https://github.com/sfztools/sfizz>
-- **pugixml** — **MIT**. Dependencia de libsfizz (se resuelve con el paquete del
-  sistema `pugixml`); no se enlaza desde el código Rust del plugin.
+
+```text
+BSD 2-Clause License
+
+Copyright (c) 2021-2023, sfizz contributors (detailed in AUTHORS.md)
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+- **pugixml** — **MIT**. Dependencia de libsfizz (en Linux se resuelve con el
+  paquete del sistema `pugixml`; en Windows se compila dentro de `sfizz.dll`);
+  no se enlaza desde el código Rust del plugin.
 
 ## Framework de plugins
 
@@ -47,7 +80,11 @@ repositorio salvo los binarios indicados.
   los instala por separado en:
 
   ```text
+  # Linux
   ${XDG_DATA_HOME:-$HOME/.local/share}/klyntone/orchestra/sonatina
+
+  # Windows
+  %APPDATA%\klyntone\orchestra\sonatina
   ```
 
   o apunta `KLYNTONE_ORCHESTRA_ROOT` a un checkout de SSO. El manifiesto
