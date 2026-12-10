@@ -8824,7 +8824,7 @@ impl KlyntoneApp {
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            match std::os::unix::fs::symlink(&source, &target) {
+            match crate::platform::symlink_dir(&source, &target) {
                 Ok(()) => {
                     self.missing_uhe_data = None;
                     self.open_native_editor(slot_id);
