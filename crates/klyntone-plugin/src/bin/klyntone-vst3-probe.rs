@@ -204,31 +204,39 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     // opens the editor when an existing X11 window id is supplied:
     //   KLYNTONE_EDITOR_PARENT=0x... klyntone-vst3-probe --open-editor
     if open_editor {
-        match std::env::var("KLYNTONE_EDITOR_PARENT")
-            .ok()
-            .and_then(|raw| {
-                let raw = raw.trim_start_matches("0x");
-                u32::from_str_radix(raw, 16).ok()
-            }) {
-            Some(window_id) if plugin.has_editor() => {
-                println!("editor      : opening inside X11 window 0x{window_id:x}");
-                let parent = vst3_host::plugin::WindowHandle::from_x11(window_id);
-                match plugin.open_editor(parent) {
-                    Ok(()) => {
-                        for _ in 0..200 {
-                            std::thread::sleep(Duration::from_millis(10));
-                            plugin.service_run_loop();
+        #[cfg(target_os = "linux")]
+        {
+            match std::env::var("KLYNTONE_EDITOR_PARENT")
+                .ok()
+                .and_then(|raw| {
+                    let raw = raw.trim_start_matches("0x");
+                    u32::from_str_radix(raw, 16).ok()
+                }) {
+                Some(window_id) if plugin.has_editor() => {
+                    println!("editor      : opening inside X11 window 0x{window_id:x}");
+                    let parent = vst3_host::plugin::WindowHandle::from_x11(window_id);
+                    match plugin.open_editor(parent) {
+                        Ok(()) => {
+                            for _ in 0..200 {
+                                std::thread::sleep(Duration::from_millis(10));
+                                plugin.service_run_loop();
+                            }
+                            let _ = plugin.close_editor();
+                            println!("editor      : closed");
                         }
-                        let _ = plugin.close_editor();
-                        println!("editor      : closed");
+                        Err(err) => println!("editor      : open failed ({err})"),
                     }
-                    Err(err) => println!("editor      : open failed ({err})"),
                 }
+                Some(_) => println!("editor      : plugin reports no editor"),
+                None => println!(
+                    "editor      : skipped; set KLYNTONE_EDITOR_PARENT to an X11 window id to attach"
+                ),
             }
-            Some(_) => println!("editor      : plugin reports no editor"),
-            None => println!(
-                "editor      : skipped; set KLYNTONE_EDITOR_PARENT to an X11 window id to attach"
-            ),
+        }
+        // The probe has no window system of its own; the real host is P3.
+        #[cfg(not(target_os = "linux"))]
+        {
+            println!("editor      : native editor host is not available on this target");
         }
     } else if plugin.has_editor() {
         println!("editor      : not opened (pass --open-editor to try)");
