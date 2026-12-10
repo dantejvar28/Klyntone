@@ -109,8 +109,16 @@ fn load_or_scan_prefers_valid_cached_data() {
 #[test]
 fn default_cache_path_uses_klyntone_cache_directory() {
     if let Some(path) = PluginCache::cache_path() {
+        assert_eq!(
+            path.file_name(),
+            Some(std::ffi::OsStr::new("plugins-v3.json"))
+        );
+        // `directories` usa sufijos distintos por OS (`~/.cache/klyntone` en
+        // Linux, `AppData\Local\klyntone\cache` en Windows), así que solo se
+        // exige que el directorio de la aplicación esté en la ruta.
         assert!(
-            path.ends_with(PathBuf::from("klyntone").join("plugins-v3.json")),
+            path.components()
+                .any(|component| component.as_os_str() == "klyntone"),
             "unexpected cache path: {}",
             path.display()
         );
