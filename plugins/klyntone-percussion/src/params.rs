@@ -1,8 +1,9 @@
 //! Stable VST3 parameter contract and pad metadata for Klyntone Percussion.
 //!
 //! All IDs are stable across host state save/restore:
-//! - Global: `output_gain`, `preset_sel`, `space_size`, `space_predelay`,
-//!   `space_mix`, `space_lowcut`.
+//! - Global: `output_gain`, `preset_sel`, `kit_tune`, `kit_tone`,
+//!   `kit_ensemble`, `space_size`, `space_predelay`, `space_mix`,
+//!   `space_lowcut`.
 //! - Per-pad (`p0_*` .. `p7_*`): `body`, `sub`, `smash`, `punch`, `drive`,
 //!   `decay`, `width`.
 
@@ -224,6 +225,12 @@ impl PadParamValues {
 pub struct EngineParams {
     /// Linear output gain converted from `output_gain` dB.
     pub output_gain_linear: f32,
+    /// Global kit tuning in semitones (`-12.0..=12.0`).
+    pub kit_tune: f32,
+    /// Global kit brightness / low-pass tone (`0.0..=1.0`).
+    pub kit_tone: f32,
+    /// Global ensemble stack / apotheosis layer blend (`0.0..=1.0`).
+    pub kit_ensemble: f32,
     /// Master Trailer Space reverb size (`0.0..=1.0`).
     pub space_size: f32,
     /// Master Trailer Space pre-delay in milliseconds (`0.0..=120.0`).
@@ -240,6 +247,9 @@ impl Default for EngineParams {
     fn default() -> Self {
         Self {
             output_gain_linear: db_to_linear(-3.0),
+            kit_tune: 0.0,
+            kit_tone: 0.85,
+            kit_ensemble: 0.0,
             space_size: 0.65,
             space_predelay_ms: 28.0,
             space_mix: 0.30,
@@ -360,6 +370,18 @@ pub struct PercussionParams {
     #[id = "preset_sel"]
     pub preset_sel: IntParam,
 
+    /// Global kit tuning in semitones (`-12.0..=+12.0 st`).
+    #[id = "kit_tune"]
+    pub kit_tune: FloatParam,
+
+    /// Global kit brightness / low-pass tone (`0.0..=1.0`).
+    #[id = "kit_tone"]
+    pub kit_tone: FloatParam,
+
+    /// Global ensemble stack / apotheosis layer blend (`0.0..=1.0`).
+    #[id = "kit_ensemble"]
+    pub kit_ensemble: FloatParam,
+
     /// Trailer Space reverb size (`0..1`).
     #[id = "space_size"]
     pub space_size: FloatParam,
@@ -408,6 +430,18 @@ impl Default for PercussionParams {
             .with_smoother(SmoothingStyle::Linear(20.0))
             .with_unit(" dB"),
             preset_sel: IntParam::new("Preset", 0, IntRange::Linear { min: 0, max: 31 }),
+            kit_tune: FloatParam::new(
+                "Kit Tune",
+                0.0,
+                FloatRange::Linear {
+                    min: -12.0,
+                    max: 12.0,
+                },
+            )
+            .with_smoother(SmoothingStyle::Linear(15.0))
+            .with_unit(" st"),
+            kit_tone: normalized_param("Kit Tone", 0.85),
+            kit_ensemble: normalized_param("Ensemble Stack", 0.0),
             space_size: normalized_param("Space Size", 0.65),
             space_predelay: FloatParam::new(
                 "Space Pre-Delay",
@@ -470,6 +504,9 @@ impl PercussionParams {
         let pads = self.pads();
         EngineParams {
             output_gain_linear: db_to_linear(self.output_gain.value()),
+            kit_tune: self.kit_tune.value(),
+            kit_tone: self.kit_tone.value(),
+            kit_ensemble: self.kit_ensemble.value(),
             space_size: self.space_size.value(),
             space_predelay_ms: self.space_predelay.value(),
             space_mix: self.space_mix.value(),
@@ -483,6 +520,9 @@ impl PercussionParams {
         let pads = self.pads();
         EngineParams {
             output_gain_linear: db_to_linear(self.output_gain.smoothed.next()),
+            kit_tune: self.kit_tune.smoothed.next(),
+            kit_tone: self.kit_tone.smoothed.next(),
+            kit_ensemble: self.kit_ensemble.smoothed.next(),
             space_size: self.space_size.smoothed.next(),
             space_predelay_ms: self.space_predelay.smoothed.next(),
             space_mix: self.space_mix.smoothed.next(),
@@ -508,6 +548,9 @@ mod tests {
         for expected in [
             "output_gain",
             "preset_sel",
+            "kit_tune",
+            "kit_tone",
+            "kit_ensemble",
             "space_size",
             "space_predelay",
             "space_mix",
@@ -529,7 +572,7 @@ mod tests {
             }
         }
 
-        assert_eq!(ids.len(), 6 + NUM_PADS * 7);
+        assert_eq!(ids.len(), 9 + NUM_PADS * 7);
     }
 
     #[test]

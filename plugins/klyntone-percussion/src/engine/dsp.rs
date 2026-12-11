@@ -15,6 +15,9 @@ use crate::params::{NUM_PADS, PadParamValues};
 /// Maximum polyphonic DSP voices in Layer B.
 pub const MAX_DSP_VOICES: usize = 64;
 
+/// Maximum polyphonic Apotheosis Layer B voices (`kit_ensemble > 0.05`).
+pub const MAX_APOTHEOSIS_VOICES: usize = 16;
+
 #[derive(Clone, Copy, Debug)]
 struct VoiceRecipe {
     start_hz: f32,
@@ -299,7 +302,7 @@ impl DspVoice {
     }
 
     #[inline]
-    fn process_sample(&mut self, decay_scale: f32) -> (f32, f32) {
+    fn process_sample(&mut self, decay_scale: f32, pitch_ratio: f32) -> (f32, f32) {
         if !self.active {
             return (0.0, 0.0);
         }
@@ -314,11 +317,12 @@ impl DspVoice {
         let p_env = self.pitch_env.process();
         let n_env = self.noise_env.process();
         let recipe = RECIPES[self.pad];
+        let pr = pitch_ratio.clamp(0.45, 2.25);
 
         let (osc_l, osc_r) = match self.pad {
             // 0: SUB BOOM
             0 => {
-                let hz = recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env);
+                let hz = (recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env)) * pr;
                 let s1 = self.osc1.next(hz, Waveform::Sine, 0.5);
                 let s2 = self.osc2.next(hz, Waveform::Triangle, 0.5) * 0.26;
                 let mono = s1 + s2;
@@ -326,7 +330,7 @@ impl DspVoice {
             }
             // 1: TAIKO ENS
             1 => {
-                let hz = recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env);
+                let hz = (recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env)) * pr;
                 let s1 = self.osc1.next(hz, Waveform::Sine, 0.5);
                 let s2 = self.osc2.next(hz * 1.014, Waveform::Triangle, 0.5) * 0.35;
                 let s3 = self.osc3.next(hz * 1.498, Waveform::Sine, 0.5) * 0.22 * p_env;
@@ -334,7 +338,7 @@ impl DspVoice {
             }
             // 2: GRAN CASSA
             2 => {
-                let hz = recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env);
+                let hz = (recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env)) * pr;
                 let s1 = self.osc1.next(hz, Waveform::Sine, 0.5);
                 let s2 = self.osc2.next(hz * 2.02, Waveform::Sine, 0.5) * 0.28 * p_env;
                 let mono = s1 + s2;
@@ -342,7 +346,7 @@ impl DspVoice {
             }
             // 3: WAR TOMS
             3 => {
-                let hz = recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env);
+                let hz = (recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env)) * pr;
                 let s1 = self.osc1.next(hz, Waveform::Sine, 0.5);
                 let s2 = self.osc2.next(hz * 1.008, Waveform::Triangle, 0.5) * 0.34;
                 let s3 = self.osc3.next(hz * 2.15, Waveform::Sine, 0.5) * 0.20 * p_env;
@@ -350,10 +354,11 @@ impl DspVoice {
             }
             // 4: ANVIL HIT (inharmonic metallic modal bank + low impact weight)
             4 => {
-                let low_hz = recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env);
-                let m1 = self.osc1.next(310.0, Waveform::Sine, 0.5) * 0.46;
-                let m2 = self.osc2.next(854.0, Waveform::Sine, 0.5) * 0.32;
-                let m3 = self.osc3.next(1274.0, Waveform::Triangle, 0.5) * 0.22;
+                let low_hz =
+                    (recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env)) * pr;
+                let m1 = self.osc1.next(310.0 * pr, Waveform::Sine, 0.5) * 0.46;
+                let m2 = self.osc2.next(854.0 * pr, Waveform::Sine, 0.5) * 0.32;
+                let m3 = self.osc3.next(1274.0 * pr, Waveform::Triangle, 0.5) * 0.22;
                 let sub = self.osc4.next(low_hz, Waveform::Sine, 0.5) * 0.48;
                 let l = sub + m1 + m2 * 0.8 + m3;
                 let r = sub + m1 * 0.9 + m2 + m3 * 0.7;
@@ -361,25 +366,27 @@ impl DspVoice {
             }
             // 5: STEEL SLAM (low slam + industrial plate modes)
             5 => {
-                let low_hz = recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env);
+                let low_hz =
+                    (recipe.end_hz + (recipe.start_hz - recipe.end_hz) * (p_env * p_env)) * pr;
                 let sub = self.osc1.next(low_hz, Waveform::Triangle, 0.5) * 0.62;
-                let p1 = self.osc2.next(218.0, Waveform::Sine, 0.5) * 0.34;
-                let p2 = self.osc3.next(347.0, Waveform::Triangle, 0.5) * 0.24;
-                let p3 = self.osc4.next(589.0, Waveform::Sine, 0.5) * 0.18;
+                let p1 = self.osc2.next(218.0 * pr, Waveform::Sine, 0.5) * 0.34;
+                let p2 = self.osc3.next(347.0 * pr, Waveform::Triangle, 0.5) * 0.24;
+                let p3 = self.osc4.next(589.0 * pr, Waveform::Sine, 0.5) * 0.18;
                 (sub + p1 + p2, sub + p1 * 0.85 + p3)
             }
             // 6: CYM SWELL (bell shimmer oscillators)
             6 => {
-                let m1 = self.osc1.next(780.0, Waveform::Sine, 0.5) * 0.42;
-                let m2 = self.osc2.next(1190.0, Waveform::Sine, 0.5) * 0.34;
-                let m3 = self.osc3.next(1840.0, Waveform::Triangle, 0.5) * 0.24;
+                let m1 = self.osc1.next(780.0 * pr, Waveform::Sine, 0.5) * 0.42;
+                let m2 = self.osc2.next(1190.0 * pr, Waveform::Sine, 0.5) * 0.34;
+                let m3 = self.osc3.next(1840.0 * pr, Waveform::Triangle, 0.5) * 0.24;
                 (m1 + m2, m1 * 0.85 + m3)
             }
             // 7: RISER HIT (initial impact + upward sweep)
             _ => {
                 let sweep = 1.0 - p_env;
-                let rise_hz = recipe.start_hz + (recipe.end_hz - recipe.start_hz) * (sweep * sweep);
-                let impact_hz = 40.0 + 48.0 * (p_env * p_env);
+                let rise_hz =
+                    (recipe.start_hz + (recipe.end_hz - recipe.start_hz) * (sweep * sweep)) * pr;
+                let impact_hz = (40.0 + 48.0 * (p_env * p_env)) * pr;
                 let riser =
                     self.osc1.next(rise_hz, Waveform::Saw, 0.5) * 0.40 * (0.35 + 0.65 * sweep);
                 let impact = self.osc2.next(impact_hz, Waveform::Sine, 0.5) * 0.72 * p_env.sqrt();
@@ -394,7 +401,7 @@ impl DspVoice {
             6 => recipe.noise_cutoff_hz + 3800.0 * (1.0 - n_env),
             7 => recipe.noise_cutoff_hz + 4000.0 * (1.0 - p_env),
             _ => recipe.noise_cutoff_hz,
-        };
+        } * pr;
         let mode = match self.pad {
             0 | 2 => SvfMode::LowPass,
             6 => SvfMode::HighPass,
@@ -434,9 +441,255 @@ impl DspVoice {
     }
 }
 
-/// Fixed 64-voice polyphonic DSP synthesizer pool for Layer B.
+/// Colossal Layer B augmentation voice triggered when `kit_ensemble > 0.05`:
+/// 2-stage cinema sub-earthquake (135->52 Hz punch + 52->28 Hz seismic tail
+/// with warm 2nd/3rd harmonics), stereo stage-air explosion burst
+/// (7.5 kHz -> 260 Hz), and wide detuned brass/anvil shimmer on hard hits.
+#[derive(Clone, Copy, Debug)]
+struct ApotheosisVoice {
+    active: bool,
+    pad: usize,
+    age: u64,
+    sample_rate: f32,
+    velocity: f32,
+    hard_shimmer: f32,
+    decay_scale: f32,
+    elapsed_sec: f32,
+    osc_sub1: PolyBlepOsc,
+    osc_sub2: PolyBlepOsc,
+    osc_shim_l1: PolyBlepOsc,
+    osc_shim_l2: PolyBlepOsc,
+    osc_shim_r1: PolyBlepOsc,
+    osc_shim_r2: PolyBlepOsc,
+    noise_l: Noise,
+    noise_r: Noise,
+    air_filter_l: TptSvf,
+    air_filter_r: TptSvf,
+    sub_env: Adsr,
+    air_env: Adsr,
+    shim_env: Adsr,
+}
+
+impl ApotheosisVoice {
+    fn new(sample_rate: f32, seed_offset: u32) -> Self {
+        Self {
+            active: false,
+            pad: 0,
+            age: 0,
+            sample_rate,
+            velocity: 0.0,
+            hard_shimmer: 0.0,
+            decay_scale: 1.0,
+            elapsed_sec: 0.0,
+            osc_sub1: PolyBlepOsc::new(sample_rate),
+            osc_sub2: PolyBlepOsc::new(sample_rate),
+            osc_shim_l1: PolyBlepOsc::new(sample_rate),
+            osc_shim_l2: PolyBlepOsc::new(sample_rate),
+            osc_shim_r1: PolyBlepOsc::new(sample_rate),
+            osc_shim_r2: PolyBlepOsc::new(sample_rate),
+            noise_l: Noise::new(0x9E37_79B9u32.wrapping_add(seed_offset * 193)),
+            noise_r: Noise::new(0x85EB_CA6Bu32.wrapping_add(seed_offset * 257)),
+            air_filter_l: TptSvf::default(),
+            air_filter_r: TptSvf::default(),
+            sub_env: Adsr::new(EnvSettings::default(), sample_rate),
+            air_env: Adsr::new(EnvSettings::default(), sample_rate),
+            shim_env: Adsr::new(EnvSettings::default(), sample_rate),
+        }
+    }
+
+    fn prepare(&mut self, sample_rate: f32) {
+        self.sample_rate = sample_rate;
+        self.osc_sub1.prepare(sample_rate);
+        self.osc_sub2.prepare(sample_rate);
+        self.osc_shim_l1.prepare(sample_rate);
+        self.osc_shim_l2.prepare(sample_rate);
+        self.osc_shim_r1.prepare(sample_rate);
+        self.osc_shim_r2.prepare(sample_rate);
+        self.sub_env.set_sample_rate(sample_rate);
+        self.air_env.set_sample_rate(sample_rate);
+        self.shim_env.set_sample_rate(sample_rate);
+    }
+
+    fn reset(&mut self) {
+        self.active = false;
+        self.elapsed_sec = 0.0;
+        self.sub_env.reset();
+        self.air_env.reset();
+        self.shim_env.reset();
+        self.air_filter_l.reset();
+        self.air_filter_r.reset();
+    }
+
+    fn trigger(
+        &mut self,
+        pad: usize,
+        velocity_norm: f32,
+        raw_velocity: u8,
+        decay_scale: f32,
+        age: u64,
+    ) {
+        let pad = pad.min(NUM_PADS - 1);
+        let decay_scale = decay_scale.clamp(0.15, 2.0);
+        let tail_ms = (1650.0 * decay_scale.clamp(0.85, 1.45)).clamp(1400.0, 2400.0);
+        let air_ms = (1050.0 * decay_scale.clamp(0.76, 1.43)).clamp(800.0, 1500.0);
+
+        self.active = true;
+        self.pad = pad;
+        self.age = age;
+        self.velocity = velocity_norm.clamp(0.0, 1.0);
+        self.hard_shimmer = if raw_velocity > 85 {
+            0.55 + 0.45 * ((raw_velocity as f32 - 85.0) / 42.0).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.decay_scale = decay_scale;
+        self.elapsed_sec = 0.0;
+
+        self.osc_sub1.reset(0.0);
+        self.osc_sub2.reset(0.0);
+        self.osc_shim_l1.reset(0.07);
+        self.osc_shim_l2.reset(0.23);
+        self.osc_shim_r1.reset(0.13);
+        self.osc_shim_r2.reset(0.31);
+        self.noise_l
+            .reset((age as u32).wrapping_mul(10_472).wrapping_add(31));
+        self.noise_r
+            .reset((age as u32).wrapping_mul(8_191).wrapping_add(73));
+        self.air_filter_l.reset();
+        self.air_filter_r.reset();
+
+        self.sub_env.reset();
+        self.sub_env.set_settings(EnvSettings {
+            attack_ms: 2.0,
+            decay_ms: tail_ms,
+            sustain: 0.0,
+            release_ms: 280.0,
+        });
+        self.sub_env.note_on();
+
+        self.air_env.reset();
+        self.air_env.set_settings(EnvSettings {
+            attack_ms: 1.5,
+            decay_ms: air_ms,
+            sustain: 0.0,
+            release_ms: 180.0,
+        });
+        self.air_env.note_on();
+
+        self.shim_env.reset();
+        if self.hard_shimmer > 0.0 {
+            self.shim_env.set_settings(EnvSettings {
+                attack_ms: 6.0,
+                decay_ms: (680.0 * decay_scale.clamp(0.5, 1.6)).clamp(340.0, 1100.0),
+                sustain: 0.0,
+                release_ms: 160.0,
+            });
+            self.shim_env.note_on();
+        }
+    }
+
+    #[inline]
+    fn process_sample(&mut self, pitch_ratio: f32, kit_ensemble: f32) -> (f32, f32) {
+        if !self.active {
+            return (0.0, 0.0);
+        }
+        if kit_ensemble <= 0.001 {
+            self.reset();
+            return (0.0, 0.0);
+        }
+
+        let sub_a = self.sub_env.process();
+        let air_a = self.air_env.process();
+        let shim_a = if self.hard_shimmer > 0.0 {
+            self.shim_env.process()
+        } else {
+            0.0
+        };
+
+        if !self.sub_env.is_active()
+            && !self.air_env.is_active()
+            && (self.hard_shimmer <= 0.0 || !self.shim_env.is_active())
+        {
+            self.active = false;
+            return (0.0, 0.0);
+        }
+
+        let pr = pitch_ratio.clamp(0.45, 2.25);
+
+        // 1. 2-Stage Cinema Sub-Earthquake:
+        //    Stage 1: 135 Hz -> 52 Hz chest-punch sweep in ~32 ms.
+        //    Stage 2: 52 Hz -> 28 Hz seismic tail over 1.4-2.4 s.
+        const PUNCH_DUR_SEC: f32 = 0.032;
+        let tail_dur_sec = (1.65 * self.decay_scale.clamp(0.85, 1.45)).clamp(1.4, 2.4);
+        let sub_base_hz = if self.elapsed_sec < PUNCH_DUR_SEC {
+            let u = (self.elapsed_sec / PUNCH_DUR_SEC).clamp(0.0, 1.0);
+            let inv = 1.0 - u;
+            52.0 + (135.0 - 52.0) * inv * inv
+        } else {
+            let u = ((self.elapsed_sec - PUNCH_DUR_SEC) / tail_dur_sec).clamp(0.0, 1.0);
+            28.0 + (52.0 - 28.0) * (1.0 - u).powf(1.5)
+        };
+        let sub_pr = (1.0 + (pr - 1.0) * 0.45).clamp(0.68, 1.5);
+        let sub_hz = (sub_base_hz * sub_pr).max(24.0);
+
+        let s1 = self.osc_sub1.next(sub_hz, Waveform::Sine, 0.5);
+        let s2 = self.osc_sub2.next(sub_hz * 2.0, Waveform::Sine, 0.5);
+        // Subtle warm 2nd + 3rd harmonic tanh saturation audible on headphones.
+        let sub_warm = (s1 * 1.75 + s2 * 0.34).tanh();
+
+        // 2. Stage-Air Explosion Burst: stereo decorrelated 7.5 kHz -> 260 Hz sweep over 0.8-1.5 s.
+        let air_dur_sec = (1.05 * self.decay_scale.clamp(0.76, 1.43)).clamp(0.8, 1.5);
+        let air_u = (self.elapsed_sec / air_dur_sec).clamp(0.0, 1.0);
+        let air_cutoff = (7_500.0 * (260.0_f32 / 7_500.0).powf(air_u.powf(0.55)))
+            .clamp(220.0, self.sample_rate * 0.45);
+        let air_l = self.air_filter_l.process(
+            self.noise_l.next_white(),
+            air_cutoff,
+            0.85,
+            self.sample_rate,
+            SvfMode::LowPass,
+        );
+        let air_r = self.air_filter_r.process(
+            self.noise_r.next_white(),
+            air_cutoff,
+            0.85,
+            self.sample_rate,
+            SvfMode::LowPass,
+        );
+
+        // 3. Wide Detuned Brass/Anvil Shimmer on hard hits (velocity > 85).
+        let (shim_l, shim_r) = if self.hard_shimmer > 0.0 && shim_a > 1e-5 {
+            let l1 = self.osc_shim_l1.next(146.8 * pr, Waveform::Saw, 0.5) * 0.50;
+            let l2 = self.osc_shim_l2.next(311.1 * pr, Waveform::Triangle, 0.5) * 0.42;
+            let r1 = self.osc_shim_r1.next(148.3 * pr, Waveform::Saw, 0.5) * 0.50;
+            let r2 = self.osc_shim_r2.next(466.2 * pr, Waveform::Triangle, 0.5) * 0.38;
+            let sl = (l1 + l2 * 0.85 + r1 * 0.25).tanh() * self.hard_shimmer;
+            let sr = (r1 + r2 * 0.85 + l1 * 0.25).tanh() * self.hard_shimmer;
+            (sl, sr)
+        } else {
+            (0.0, 0.0)
+        };
+
+        self.elapsed_sec += 1.0 / self.sample_rate;
+
+        let vel_gain = 0.25 + 0.75 * self.velocity;
+        let ens = kit_ensemble.clamp(0.0, 1.0);
+        let scale = vel_gain * ens;
+
+        let out_l =
+            (sub_warm * sub_a * 0.46 + air_l * air_a * 0.34 + shim_l * shim_a * 0.24) * scale;
+        let out_r =
+            (sub_warm * sub_a * 0.46 + air_r * air_a * 0.34 + shim_r * shim_a * 0.24) * scale;
+
+        (flush_denormal(out_l), flush_denormal(out_r))
+    }
+}
+
+/// Fixed 64-voice polyphonic DSP synthesizer pool for Layer B, plus zero-alloc
+/// Apotheosis stereo voices for `kit_ensemble > 0.05`.
 pub struct DspVoicePool {
     voices: Vec<DspVoice>,
+    apotheosis: [ApotheosisVoice; MAX_APOTHEOSIS_VOICES],
     next_age: u64,
     sample_rate: f32,
 }
@@ -448,8 +701,10 @@ impl DspVoicePool {
         let voices = (0..MAX_DSP_VOICES)
             .map(|i| DspVoice::new(sr, i as u32))
             .collect();
+        let apotheosis = std::array::from_fn(|i| ApotheosisVoice::new(sr, i as u32));
         Self {
             voices,
+            apotheosis,
             next_age: 1,
             sample_rate: sr,
         }
@@ -462,6 +717,9 @@ impl DspVoicePool {
         for v in &mut self.voices {
             v.prepare(sr);
         }
+        for av in &mut self.apotheosis {
+            av.prepare(sr);
+        }
     }
 
     /// Stops and resets all active voices.
@@ -469,10 +727,21 @@ impl DspVoicePool {
         for v in &mut self.voices {
             v.reset();
         }
+        for av in &mut self.apotheosis {
+            av.reset();
+        }
     }
 
     /// Triggers a new voice for `pad` (`0..8`), stealing the oldest voice if full.
-    pub fn note_on(&mut self, pad: usize, velocity: f32, decay_scale: f32) {
+    /// When `kit_ensemble > 0.05`, also triggers an Apotheosis stereo voice.
+    pub fn note_on(
+        &mut self,
+        pad: usize,
+        velocity_norm: f32,
+        raw_velocity: u8,
+        decay_scale: f32,
+        kit_ensemble: f32,
+    ) {
         let age = self.next_age;
         self.next_age = self.next_age.wrapping_add(1);
 
@@ -489,7 +758,23 @@ impl DspVoicePool {
                     .unwrap_or(0)
             });
 
-        self.voices[slot_idx].trigger(pad, velocity, decay_scale, age);
+        self.voices[slot_idx].trigger(pad, velocity_norm, decay_scale, age);
+
+        if kit_ensemble > 0.05 {
+            let apoth_slot = self
+                .apotheosis
+                .iter()
+                .position(|v| !v.active)
+                .unwrap_or_else(|| {
+                    self.apotheosis
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, v)| v.age)
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                });
+            self.apotheosis[apoth_slot].trigger(pad, velocity_norm, raw_velocity, decay_scale, age);
+        }
     }
 
     /// Releases voices belonging to `pad`.
@@ -503,26 +788,46 @@ impl DspVoicePool {
 
     /// Number of currently sounding DSP voices.
     pub fn active_voices(&self) -> u32 {
-        self.voices.iter().filter(|v| v.active).count() as u32
+        let base = self.voices.iter().filter(|v| v.active).count() as u32;
+        let apoth = self.apotheosis.iter().filter(|v| v.active).count() as u32;
+        base + apoth
     }
 
     /// Advances all active voices by one sample and accumulates into per-pad
-    /// stereo buffers.
+    /// stereo buffers (`out_*` for primary Layer B, `apoth_*` for Apotheosis).
+    #[allow(clippy::too_many_arguments)]
     #[inline]
     pub fn render_sample(
         &mut self,
         pad_params: &[PadParamValues; NUM_PADS],
+        kit_tune_st: f32,
+        kit_ensemble: f32,
         out_l: &mut [f32; NUM_PADS],
         out_r: &mut [f32; NUM_PADS],
+        apoth_l: &mut [f32; NUM_PADS],
+        apoth_r: &mut [f32; NUM_PADS],
     ) {
         out_l.fill(0.0);
         out_r.fill(0.0);
+        apoth_l.fill(0.0);
+        apoth_r.fill(0.0);
+        let pitch_ratio = 2.0_f32.powf(kit_tune_st.clamp(-12.0, 12.0) / 12.0);
         for v in &mut self.voices {
             if v.active {
                 let pad = v.pad;
-                let (l, r) = v.process_sample(pad_params[pad].decay);
+                let (l, r) = v.process_sample(pad_params[pad].decay, pitch_ratio);
                 out_l[pad] += l;
                 out_r[pad] += r;
+            }
+        }
+        if kit_ensemble > 0.001 {
+            for av in &mut self.apotheosis {
+                if av.active {
+                    let pad = av.pad;
+                    let (l, r) = av.process_sample(pitch_ratio, kit_ensemble);
+                    apoth_l[pad] += l;
+                    apoth_r[pad] += r;
+                }
             }
         }
     }
@@ -570,8 +875,8 @@ impl PadBusShaper {
         self.fast_rel = coeff_ms(24.0, sr);
         self.slow_atk = coeff_ms(22.0, sr);
         self.slow_rel = coeff_ms(140.0, sr);
-        self.smash_atk = coeff_ms(3.0, sr);
-        self.smash_rel = coeff_ms(75.0, sr);
+        self.smash_atk = coeff_ms(1.5, sr);
+        self.smash_rel = coeff_ms(65.0, sr);
     }
 
     pub fn clear(&mut self) {
@@ -617,27 +922,36 @@ impl PadBusShaper {
             r *= punch_gain;
         }
 
-        // 2. DRIVE asymmetric tanh saturator + tone filter.
+        // 2. DRIVE fierce asymmetric saturator + odd-harmonic grit + presence shelf.
         let drive = params.drive.clamp(0.0, 1.0);
         if drive > 1e-4 {
-            let pre = 1.0 + drive * 6.0;
-            let bias = drive * 0.14;
-            let norm = pre.powf(0.55);
-            let sat = |x: f32| -> f32 { ((x * pre + bias).tanh() - bias.tanh()) / norm };
+            let pre = 1.0 + drive * 14.0 + drive * drive * 16.0;
+            let bias = drive * 0.26;
+            let bias_offset = bias.tanh();
+            let fold_amt = drive * drive * 0.34;
+            let sat = |x: f32| -> f32 {
+                let driven = x * pre;
+                let asym = (driven + bias).tanh() - bias_offset;
+                let grit = (driven * 0.55).sin() * fold_amt;
+                (asym * (1.0 - 0.25 * fold_amt) + grit).tanh() * 0.92
+            };
             let wet_l = sat(l);
             let wet_r = sat(r);
-            let cutoff = 11_000.0 - drive * 6_200.0;
-            let filtered_l =
-                self.tone_l
-                    .process(wet_l, cutoff, 0.707, sample_rate, SvfMode::LowPass);
-            let filtered_r =
-                self.tone_r
-                    .process(wet_r, cutoff, 0.707, sample_rate, SvfMode::LowPass);
-            l = l * (1.0 - drive) + filtered_l * drive;
-            r = r * (1.0 - drive) + filtered_r * drive;
+            let pres_l = self
+                .tone_l
+                .process(wet_l, 2_800.0, 0.707, sample_rate, SvfMode::HighPass);
+            let pres_r = self
+                .tone_r
+                .process(wet_r, 2_800.0, 0.707, sample_rate, SvfMode::HighPass);
+            let pres_boost = 0.65 * drive + 0.55 * drive * drive;
+            let driven_l = wet_l + pres_l * pres_boost;
+            let driven_r = wet_r + pres_r * pres_boost;
+            let wet_mix = drive.powf(0.75);
+            l = l * (1.0 - wet_mix) + driven_l * wet_mix;
+            r = r * (1.0 - wet_mix) + driven_r * wet_mix;
         }
 
-        // 3. SMASH parallel soft-knee compressor & harmonic glue.
+        // 3. SMASH heavy parallel room-crushing compressor & makeup punch.
         let smash = params.smash.clamp(0.0, 1.0);
         if smash > 1e-4 {
             let post_lvl = 0.5 * (l.abs() + r.abs());
@@ -648,11 +962,13 @@ impl PadBusShaper {
             };
             self.smash_env = flush_denormal(self.smash_env + sc * (post_lvl - self.smash_env));
 
-            let comp_gain = (1.0 / (1.0 + self.smash_env * 8.0)).clamp(0.18, 1.0);
-            let crushed_l = (l * comp_gain * 3.8).tanh() * 0.62;
-            let crushed_r = (r * comp_gain * 3.8).tanh() * 0.62;
-            l = l * (1.0 - 0.2 * smash) + crushed_l * (0.85 * smash);
-            r = r * (1.0 - 0.2 * smash) + crushed_r * (0.85 * smash);
+            let comp_gain = (1.0 / (1.0 + self.smash_env * 22.0)).clamp(0.08, 1.0);
+            let crushed_l = (l * comp_gain * 7.5).tanh() * 0.88;
+            let crushed_r = (r * comp_gain * 7.5).tanh() * 0.88;
+            let dry_keep = 1.0 - 0.35 * smash;
+            let crush_add = 1.15 * smash;
+            l = l * dry_keep + crushed_l * crush_add;
+            r = r * dry_keep + crushed_r * crush_add;
         }
 
         // 4. WIDTH Mid/Side matrix.

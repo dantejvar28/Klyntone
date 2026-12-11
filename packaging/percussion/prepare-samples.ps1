@@ -57,6 +57,19 @@ function Get-Sha256 {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
+function Get-StringSha256 {
+    param([string]$Value)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = $Utf8NoBom.GetBytes($Value)
+        $hash = $sha.ComputeHash($bytes)
+        return ([System.BitConverter]::ToString($hash) -replace '-', '').ToLowerInvariant()
+    }
+    finally {
+        $sha.Dispose()
+    }
+}
+
 function Write-Utf8Lf {
     param(
         [string]$Path,
@@ -100,7 +113,9 @@ else {
     $OutDir = Resolve-CallerPath -Path $OutDir
 }
 
-$manifestSha256 = Get-Sha256 -Path $ManifestPath
+$rawManifestSha = Get-Sha256 -Path $ManifestPath
+$scriptSha256 = Get-Sha256 -Path $PSCommandPath
+$manifestSha256 = Get-StringSha256 -Value "${rawManifestSha}:${scriptSha256}"
 $manifestRaw = [IO.File]::ReadAllText($ManifestPath, [System.Text.Encoding]::UTF8)
 $manifest = $manifestRaw | ConvertFrom-Json
 
@@ -248,11 +263,18 @@ $kitLines.Add('')
 $kitLines.Add('<control>')
 $kitLines.Add('default_path=samples/')
 $kitLines.Add('hint_ram_based=1')
+$kitLines.Add('set_cc20=64')
+$kitLines.Add('set_cc74=127')
 $kitLines.Add('')
 $kitLines.Add('<global>')
 $kitLines.Add('ampeg_attack=0.001')
 $kitLines.Add('ampeg_release=0.800')
 $kitLines.Add('volume=0')
+$kitLines.Add('transpose=-12')
+$kitLines.Add('pitch_oncc20=2381')
+$kitLines.Add('fil_type=lpf_2p')
+$kitLines.Add('cutoff=400')
+$kitLines.Add('cutoff_oncc74=17600')
 
 foreach ($pad in @($manifest.pads)) {
     $attackStr = ([double]$pad.ampeg_attack).ToString('0.000', $invCulture)
@@ -295,6 +317,15 @@ foreach ($pad in @($manifest.pads)) {
     $padLines.Add('<control>')
     $padLines.Add('default_path=../samples/')
     $padLines.Add('hint_ram_based=1')
+    $padLines.Add('set_cc20=64')
+    $padLines.Add('set_cc74=127')
+    $padLines.Add('')
+    $padLines.Add('<global>')
+    $padLines.Add('transpose=-12')
+    $padLines.Add('pitch_oncc20=2381')
+    $padLines.Add('fil_type=lpf_2p')
+    $padLines.Add('cutoff=400')
+    $padLines.Add('cutoff_oncc74=17600')
     $padLines.Add('')
     $padLines.Add('<group>')
     $padLines.Add(('lokey={0}' -f $pad.midi_note))

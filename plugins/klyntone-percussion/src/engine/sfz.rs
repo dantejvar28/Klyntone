@@ -397,6 +397,35 @@ impl SfzLoader {
     }
 }
 
+/// Maps `kit_tune` (`-12.0..=12.0` semitones) to MIDI CC 20 (`0..=127`, `64` = `0 st`).
+#[inline]
+pub fn kit_tune_to_cc20(tune_st: f32) -> u8 {
+    let st = if tune_st.is_finite() {
+        tune_st.clamp(-12.0, 12.0)
+    } else {
+        0.0
+    };
+    if st <= 0.0 {
+        ((st + 12.0) / 12.0 * 64.0).round().clamp(0.0, 64.0) as u8
+    } else {
+        (64.0 + (st / 12.0) * 63.0).round().clamp(64.0, 127.0) as u8
+    }
+}
+
+/// Maps `kit_tone` (`0.0..=1.0`) exponentially to the SFZ low-pass cutoff
+/// (`400..=18000 Hz`) and encodes it as MIDI CC 74 (`0..=127`).
+#[inline]
+pub fn kit_tone_to_cc74(tone: f32) -> u8 {
+    let t = if tone.is_finite() {
+        tone.clamp(0.0, 1.0)
+    } else {
+        0.85
+    };
+    let cutoff_hz = 400.0 * (18_000.0_f32 / 400.0).powf(t);
+    let norm = ((cutoff_hz - 400.0) / 17_600.0).clamp(0.0, 1.0);
+    (norm * 127.0).round().clamp(0.0, 127.0) as u8
+}
+
 /// Manages Layer A (`sfizz_sys::Synth`) lifecycle, async loading, and rendering.
 pub struct SfzLayer {
     trackers: Arc<SfzStatusTrackers>,
@@ -410,6 +439,8 @@ pub struct SfzLayer {
     loaded_generation: u64,
     last_requested_path: Option<PathBuf>,
     freewheeling: bool,
+    cc20_tune: u8,
+    cc74_tone: u8,
 }
 
 impl SfzLayer {
@@ -425,6 +456,8 @@ impl SfzLayer {
             loaded_generation: 0,
             last_requested_path: None,
             freewheeling: false,
+            cc20_tune: 64,
+            cc74_tone: kit_tone_to_cc74(0.85),
         }
     }
 
@@ -512,6 +545,8 @@ impl SfzLayer {
             Synth::new(self.sample_rate as u32, self.block_size).map_err(|e| e.to_string())?;
         synth.enable_freewheeling();
         synth.load_sfz(path).map_err(|e| e.to_string())?;
+        synth.send_cc(20, self.cc20_tune, 0);
+        synth.send_cc(74, self.cc74_tone, 0);
         self.freewheeling = true;
         self.last_requested_path = Some(path.to_path_buf());
 
@@ -572,6 +607,8 @@ impl SfzLayer {
         } else {
             synth.disable_freewheeling();
         }
+        synth.send_cc(20, self.cc20_tune, 0);
+        synth.send_cc(74, self.cc74_tone, 0);
 
         if let Some(old) = self.synth.replace(synth) {
             self.dispose(old);
@@ -608,6 +645,17 @@ impl SfzLayer {
     pub fn note_off(&mut self, note: u8, velocity: u8, delay: usize) {
         if let Some(synth) = &mut self.synth {
             synth.note_off(note, velocity, delay);
+        }
+    }
+
+    pub fn send_cc(&mut self, cc: u8, value: u8, delay: usize) {
+        match cc {
+            20 => self.cc20_tune = value,
+            74 => self.cc74_tone = value,
+            _ => {}
+        }
+        if let Some(synth) = &mut self.synth {
+            synth.send_cc(cc, value, delay);
         }
     }
 

@@ -4,11 +4,18 @@
 <control>
 default_path=samples/
 hint_ram_based=1
+set_cc20=64
+set_cc74=127
 
 <global>
 ampeg_attack=0.001
 ampeg_release=0.250
 volume=0
+transpose=-12
+pitch_oncc20=2381
+fil_type=lpf_2p
+cutoff=400
+cutoff_oncc74=17600
 
 // C1 (36) - SUB BOOM
 <group>

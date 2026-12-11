@@ -92,7 +92,7 @@ impl LayoutPlan {
         let lower_height = (body_height * 0.31).clamp(146.0, 184.0);
         let upper_height = (body_height - lower_height).max(220.0);
 
-        let left_width = ((content_width - gap) * 0.463).round();
+        let left_width = ((content_width - gap) * 0.485).round();
         let right_width = (content_width - gap - left_width).max(240.0);
 
         Self {
@@ -1179,23 +1179,23 @@ impl PercussionEditorApp {
         draw_obsidian_card(
             ui,
             rect,
-            "TRAILER SPACE",
-            "HALL / CANYON",
+            "TRAILER SPACE & MASTER",
+            "HALL / CANYON · STACK & MASTER",
             palette::CYAN,
             plan.compact,
             |ui| {
                 let avail = ui.available_rect_before_wrap();
-                let master_w = if plan.compact { 72.0 } else { 84.0 };
-                let divider_gap = 12.0;
-                let sliders_w = (avail.width() - master_w - divider_gap).max(160.0);
+                let knobs_w = if plan.compact { 188.0 } else { 216.0 };
+                let divider_gap = if plan.compact { 8.0 } else { 10.0 };
+                let sliders_w = (avail.width() - knobs_w - divider_gap).max(150.0);
 
                 let sliders_rect = Rect::from_min_size(avail.min, vec2(sliders_w, avail.height()));
-                let master_rect = Rect::from_min_size(
+                let knobs_rect = Rect::from_min_size(
                     pos2(sliders_rect.right() + divider_gap, avail.top()),
-                    vec2(master_w, avail.height()),
+                    vec2(knobs_w, avail.height()),
                 );
 
-                // Subtle vertical divider between space sliders and MASTER gain
+                // Subtle vertical divider between space sliders and KIT/MASTER knobs
                 let div_x = sliders_rect.right() + divider_gap * 0.5;
                 ui.painter().line_segment(
                     [
@@ -1208,7 +1208,7 @@ impl PercussionEditorApp {
                 let defaults = EngineParams::default();
 
                 ui.scope_builder(UiBuilder::new().max_rect(sliders_rect), |ui| {
-                    let col_gap = 10.0;
+                    let col_gap = if plan.compact { 8.0 } else { 10.0 };
                     let col_w = ((sliders_w - col_gap) * 0.5).max(70.0);
                     let row_h = ((avail.height() - 8.0) * 0.5).clamp(28.0, 42.0);
 
@@ -1270,24 +1270,91 @@ impl PercussionEditorApp {
                     });
                 });
 
-                ui.scope_builder(UiBuilder::new().max_rect(master_rect), |ui| {
-                    ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                        let knob_size = if plan.compact { 42.0 } else { 48.0 };
-                        let gain_val = || self.params.output_gain.value();
-                        let mut gain_set = |v: f32| {
-                            setter.begin_set_parameter(&self.params.output_gain);
-                            setter.set_parameter(&self.params.output_gain, v.clamp(-60.0, 12.0));
-                            setter.end_set_parameter(&self.params.output_gain);
-                        };
-                        Knob::new("master_output_gain", &gain_val, &mut gain_set)
-                            .label("MASTER")
-                            .range(-60.0, 12.0)
-                            .default_value(-3.0)
-                            .unit(" dB")
-                            .decimals(1)
-                            .size(knob_size)
-                            .accent(accent::AMBER)
-                            .show(ui);
+                ui.scope_builder(UiBuilder::new().max_rect(knobs_rect), |ui| {
+                    let knob_size = if plan.compact { 36.0 } else { 42.0 };
+                    let col_w = knobs_rect.width() / 4.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+
+                        draw_knob_cell(ui, col_w, |ui| {
+                            let tune_val = || self.params.kit_tune.value();
+                            let mut tune_set = |v: f32| {
+                                setter.begin_set_parameter(&self.params.kit_tune);
+                                setter.set_parameter(&self.params.kit_tune, v.clamp(-12.0, 12.0));
+                                setter.end_set_parameter(&self.params.kit_tune);
+                            };
+                            Knob::new("master_kit_tune", &tune_val, &mut tune_set)
+                                .label("TUNE")
+                                .range(-12.0, 12.0)
+                                .default_value(defaults.kit_tune)
+                                .unit(" st")
+                                .decimals(1)
+                                .bipolar(true)
+                                .size(knob_size)
+                                .accent(VIOLET_ACCENT)
+                                .show(ui);
+                        });
+
+                        draw_knob_cell(ui, col_w, |ui| {
+                            let tone_val = || self.params.kit_tone.value() * 100.0;
+                            let mut tone_set = |v: f32| {
+                                setter.begin_set_parameter(&self.params.kit_tone);
+                                setter.set_parameter(
+                                    &self.params.kit_tone,
+                                    (v / 100.0).clamp(0.0, 1.0),
+                                );
+                                setter.end_set_parameter(&self.params.kit_tone);
+                            };
+                            Knob::new("master_kit_tone", &tone_val, &mut tone_set)
+                                .label("TONE")
+                                .range(0.0, 100.0)
+                                .default_value(defaults.kit_tone * 100.0)
+                                .unit("%")
+                                .decimals(0)
+                                .size(knob_size)
+                                .accent(accent::CYAN)
+                                .show(ui);
+                        });
+
+                        draw_knob_cell(ui, col_w, |ui| {
+                            let stack_val = || self.params.kit_ensemble.value() * 100.0;
+                            let mut stack_set = |v: f32| {
+                                setter.begin_set_parameter(&self.params.kit_ensemble);
+                                setter.set_parameter(
+                                    &self.params.kit_ensemble,
+                                    (v / 100.0).clamp(0.0, 1.0),
+                                );
+                                setter.end_set_parameter(&self.params.kit_ensemble);
+                            };
+                            Knob::new("master_kit_ensemble", &stack_val, &mut stack_set)
+                                .label("STACK")
+                                .range(0.0, 100.0)
+                                .default_value(defaults.kit_ensemble * 100.0)
+                                .unit("%")
+                                .decimals(0)
+                                .size(knob_size)
+                                .accent(VIOLET_ACCENT)
+                                .show(ui);
+                        });
+
+                        draw_knob_cell(ui, col_w, |ui| {
+                            let gain_val = || self.params.output_gain.value();
+                            let mut gain_set = |v: f32| {
+                                setter.begin_set_parameter(&self.params.output_gain);
+                                setter
+                                    .set_parameter(&self.params.output_gain, v.clamp(-60.0, 12.0));
+                                setter.end_set_parameter(&self.params.output_gain);
+                            };
+                            Knob::new("master_output_gain", &gain_val, &mut gain_set)
+                                .label("MASTER")
+                                .range(-60.0, 12.0)
+                                .default_value(-3.0)
+                                .unit(" dB")
+                                .decimals(1)
+                                .size(knob_size)
+                                .accent(accent::AMBER)
+                                .show(ui);
+                        });
                     });
                 });
             },
@@ -2193,6 +2260,8 @@ mod tests {
 
         assert_eq!(params.preset_sel.value(), 1);
         let p1 = &FACTORY_PRESETS[1];
+        assert!((params.kit_tune.value() - p1.kit_tune).abs() < 1e-4);
+        assert!((params.kit_tone.value() - p1.kit_tone).abs() < 1e-4);
         assert!((params.space_size.value() - p1.space_size).abs() < 1e-4);
         assert!((params.space_mix.value() - p1.space_mix).abs() < 1e-4);
         assert!((params.p0.sub.value() - p1.pads[0].sub).abs() < 1e-4);

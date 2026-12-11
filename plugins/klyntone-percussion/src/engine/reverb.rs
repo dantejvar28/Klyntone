@@ -232,9 +232,9 @@ impl TrailerSpace {
         let pre_l = self.predelay_l.process(feed_l, delay_samples);
         let pre_r = self.predelay_r.process(feed_r, delay_samples);
 
-        // Feedback scales from tight room (0.58) to huge canyon (0.91).
-        let feedback = 0.58 + size * 0.33;
-        let damp = 0.42 - size * 0.26;
+        // Feedback scales from tight room (0.50) to massive 5s+ canyon/cathedral (0.955).
+        let feedback = 0.50 + size * 0.455;
+        let damp = 0.48 - size * 0.36;
 
         let mut wet_l = 0.0f32;
         for comb in &mut self.combs_l {
@@ -267,9 +267,10 @@ impl TrailerSpace {
             self.lowcut_r
                 .process(wet_r, lowcut, 0.707, self.sample_rate, SvfMode::HighPass);
 
-        let wet_scale = mix * (0.48 + size * 0.22);
-        let out_l = dry_l + sanitize(wet_l * wet_scale);
-        let out_r = dry_r + sanitize(wet_r * wet_scale);
+        let dry_scale = 1.0 - 0.35 * (mix - 0.5).max(0.0);
+        let wet_scale = mix * (0.45 + size * 1.00);
+        let out_l = dry_l * dry_scale + sanitize(wet_l * wet_scale);
+        let out_r = dry_r * dry_scale + sanitize(wet_r * wet_scale);
         (out_l, out_r)
     }
 }

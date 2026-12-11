@@ -8,13 +8,13 @@ pub mod sfz;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
-use klyntone_synth_core::flush_denormal;
+use klyntone_synth_core::{SvfMode, TptSvf, flush_denormal};
 
-use crate::params::{EngineParams, NUM_PADS, pad_index_for_midi_note};
+use crate::params::{BASE_MIDI_NOTE, EngineParams, NUM_PADS, pad_index_for_midi_note};
 
 use dsp::{DspVoicePool, MAX_DSP_VOICES, PadBusShaper};
 use reverb::TrailerSpace;
-use sfz::{SfzLayer, SfzStatus, SfzStatusTrackers};
+use sfz::{SfzLayer, SfzStatus, SfzStatusTrackers, kit_tone_to_cc74, kit_tune_to_cc20};
 
 pub use sfz::{
     STATUS_DSP_ONLY, STATUS_EMPTY, STATUS_ERROR, STATUS_LOADING, STATUS_READY, SfzStatus as Status,
@@ -331,6 +331,69 @@ impl SharedState {
 // ---------------------------------------------------------------------------
 
 const SCOPE_DECIMATE: usize = 8;
+const PENDING_NOTE_CAP: usize = 32;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PendingNote {
+    active: bool,
+    pad: usize,
+    note: u8,
+    velocity: u8,
+    remaining_samples: usize,
+}
+
+#[inline]
+fn ensemble_companions(pad: usize) -> &'static [(usize, f32, f32)] {
+    // (companion_pad, flam_delay_ms, velocity_scale)
+    match pad {
+        // Heavy drums: stack GRAN CASSA + TAIKO ENS + ANVIL HIT + soft RISER/CYM weight
+        0 => &[
+            (2, 7.0, 0.88),
+            (1, 14.0, 0.82),
+            (4, 21.0, 0.58),
+            (7, 26.0, 0.44),
+        ],
+        1 => &[
+            (2, 7.0, 0.90),
+            (3, 13.0, 0.78),
+            (4, 19.0, 0.56),
+            (6, 25.0, 0.36),
+        ],
+        2 => &[
+            (1, 7.0, 0.88),
+            (0, 13.0, 0.84),
+            (4, 20.0, 0.58),
+            (7, 25.0, 0.42),
+        ],
+        3 => &[
+            (2, 7.0, 0.88),
+            (1, 14.0, 0.84),
+            (4, 21.0, 0.56),
+            (6, 26.0, 0.36),
+        ],
+        // Metal / impact pads: stack GRAN CASSA + SUB BOOM + opposing metal pad
+        4 => &[
+            (2, 6.0, 0.90),
+            (0, 12.0, 0.84),
+            (5, 19.0, 0.78),
+            (7, 25.0, 0.45),
+        ],
+        5 => &[
+            (2, 6.0, 0.90),
+            (0, 12.0, 0.84),
+            (4, 18.0, 0.80),
+            (7, 25.0, 0.45),
+        ],
+        7 => &[
+            (2, 7.0, 0.90),
+            (0, 14.0, 0.86),
+            (4, 20.0, 0.68),
+            (5, 25.0, 0.62),
+        ],
+        // CYM SWELL: subtle deep SUB BOOM + GRAN CASSA weight
+        _ => &[(0, 9.0, 0.65), (2, 18.0, 0.60)],
+    }
+}
 
 /// Hybrid two-layer percussion audio engine.
 pub struct PercussionEngine {
@@ -345,11 +408,18 @@ pub struct PercussionEngine {
     sfz_left: Vec<f32>,
     sfz_right: Vec<f32>,
     pad_sfz_env: [f32; NUM_PADS],
+    pad_sfz_gate: [f32; NUM_PADS],
+    pad_sfz_hold: [u32; NUM_PADS],
     pad_sfz_decay_coef: f32,
+    layer_b_tone_l: [TptSvf; NUM_PADS],
+    layer_b_tone_r: [TptSvf; NUM_PADS],
+    last_cc20_tune: Option<u8>,
+    last_cc74_tone: Option<u8>,
     pad_activity_local: [f32; NUM_PADS],
     pad_activity_decay_coef: f32,
     last_triggered_pad: usize,
     pending_preset: Option<usize>,
+    pending_notes: [PendingNote; PENDING_NOTE_CAP],
     scope_counter: usize,
 }
 
@@ -370,11 +440,18 @@ impl PercussionEngine {
             sfz_left: vec![0.0; 512],
             sfz_right: vec![0.0; 512],
             pad_sfz_env: [0.0; NUM_PADS],
+            pad_sfz_gate: [1.0; NUM_PADS],
+            pad_sfz_hold: [0; NUM_PADS],
             pad_sfz_decay_coef: decay_coeff_ms(650.0, sr),
+            layer_b_tone_l: [TptSvf::default(); NUM_PADS],
+            layer_b_tone_r: [TptSvf::default(); NUM_PADS],
+            last_cc20_tune: None,
+            last_cc74_tone: None,
             pad_activity_local: [0.0; NUM_PADS],
             pad_activity_decay_coef: decay_coeff_ms(220.0, sr),
             last_triggered_pad: 0,
             pending_preset: None,
+            pending_notes: [PendingNote::default(); PENDING_NOTE_CAP],
             scope_counter: 0,
         }
     }
@@ -424,6 +501,16 @@ impl PercussionEngine {
     }
 
     pub fn set_params(&mut self, params: EngineParams) {
+        let cc20 = kit_tune_to_cc20(params.kit_tune);
+        if self.last_cc20_tune != Some(cc20) {
+            self.last_cc20_tune = Some(cc20);
+            self.sfz.send_cc(20, cc20, 0);
+        }
+        let cc74 = kit_tone_to_cc74(params.kit_tone);
+        if self.last_cc74_tone != Some(cc74) {
+            self.last_cc74_tone = Some(cc74);
+            self.sfz.send_cc(74, cc74, 0);
+        }
         self.params = params;
     }
 
@@ -489,8 +576,15 @@ impl PercussionEngine {
 
         if let Some(pad) = pad_index_for_midi_note(note) {
             let decay = self.params.pads[pad].decay;
-            self.dsp_pool.note_on(pad, vel_norm, decay);
-            self.pad_sfz_env[pad] = vel_norm.max(0.15);
+            let ensemble = self.params.kit_ensemble.clamp(0.0, 1.0);
+            self.dsp_pool
+                .note_on(pad, vel_norm, velocity, decay, ensemble);
+            self.trigger_pad_sfz_envelope(pad, vel_norm, delay);
+
+            if ensemble > 0.05 {
+                self.schedule_ensemble_flam(pad, velocity, delay, ensemble);
+            }
+
             self.pad_activity_local[pad] = vel_norm.max(0.2);
             self.last_triggered_pad = pad;
             self.shared
@@ -498,6 +592,56 @@ impl PercussionEngine {
                 .store(pad as u32, Ordering::Relaxed);
             self.shared
                 .set_pad_activity(pad, self.pad_activity_local[pad]);
+        }
+    }
+
+    fn trigger_pad_sfz_envelope(&mut self, pad: usize, vel_norm: f32, delay: usize) {
+        let decay = self.params.pads[pad].decay;
+        self.pad_sfz_env[pad] = self.pad_sfz_env[pad].max(vel_norm.max(0.15));
+        self.pad_sfz_gate[pad] = 1.0;
+        self.pad_sfz_hold[pad] = if decay < 0.995 {
+            let t = ((decay - 0.15) / 0.85).clamp(0.0, 1.0);
+            let hold_ms = 8.0 + 42.0 * t * t;
+            (hold_ms * 0.001 * self.sample_rate).round() as u32 + delay as u32
+        } else {
+            0
+        };
+    }
+
+    fn schedule_ensemble_flam(
+        &mut self,
+        pad: usize,
+        velocity: u8,
+        base_delay: usize,
+        ensemble: f32,
+    ) {
+        for &(cpad, delay_ms, vel_scale) in ensemble_companions(pad) {
+            let scaled_vel = ((velocity as f32) * ensemble * vel_scale)
+                .round()
+                .clamp(1.0, 127.0) as u8;
+            let flam_samples = (delay_ms * 0.001 * self.sample_rate).round() as usize;
+            let target_delay = base_delay.saturating_add(flam_samples);
+            let cnote = BASE_MIDI_NOTE + cpad as u8;
+
+            let slot_idx = self
+                .pending_notes
+                .iter()
+                .position(|n| !n.active)
+                .unwrap_or_else(|| {
+                    self.pending_notes
+                        .iter()
+                        .enumerate()
+                        .max_by_key(|(_, n)| n.remaining_samples)
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                });
+            self.pending_notes[slot_idx] = PendingNote {
+                active: true,
+                pad: cpad,
+                note: cnote,
+                velocity: scaled_vel,
+                remaining_samples: target_delay,
+            };
         }
     }
 
@@ -514,7 +658,10 @@ impl PercussionEngine {
     pub fn all_sound_off(&mut self) {
         self.sfz.all_sound_off();
         self.dsp_pool.clear();
+        self.pending_notes.fill(PendingNote::default());
         self.pad_sfz_env.fill(0.0);
+        self.pad_sfz_gate.fill(1.0);
+        self.pad_sfz_hold.fill(0);
     }
 
     /// Resets voices, shapers, and reverb tails.
@@ -522,6 +669,13 @@ impl PercussionEngine {
         self.all_sound_off();
         for shaper in &mut self.pad_shapers {
             shaper.clear();
+        }
+        for flt in self
+            .layer_b_tone_l
+            .iter_mut()
+            .chain(self.layer_b_tone_r.iter_mut())
+        {
+            flt.reset();
         }
         self.reverb.clear();
         self.sfz_left.fill(0.0);
@@ -549,18 +703,65 @@ impl PercussionEngine {
         let mut peak_left = 0.0f32;
         let mut peak_right = 0.0f32;
 
+        let mut gate_coefs = [1.0f32; NUM_PADS];
+        for (pad, coef) in gate_coefs.iter_mut().enumerate() {
+            let d = self.params.pads[pad].decay;
+            if d < 0.995 {
+                let t = ((d - 0.15) / 0.85).clamp(0.0, 1.0);
+                let tau_ms = 18.0 + 950.0 * t.powf(2.4);
+                *coef = decay_coeff_ms(tau_ms, self.sample_rate);
+            }
+        }
+        let tone = self.params.kit_tone.clamp(0.0, 1.0);
+        let tone_cutoff_hz = 400.0 * (18_000.0_f32 / 400.0).powf(tone);
+        let apply_tone_lpf = tone < 0.995;
+        let ensemble = self.params.kit_ensemble.clamp(0.0, 1.0);
+
         while offset < frames {
             let chunk = (frames - offset).min(self.block_size.max(1));
+
+            // Dispatch any pending flammed ensemble SFZ notes due inside this chunk.
+            for idx in 0..PENDING_NOTE_CAP {
+                let pending = self.pending_notes[idx];
+                if !pending.active {
+                    continue;
+                }
+                if pending.remaining_samples < chunk {
+                    self.pending_notes[idx].active = false;
+                    self.sfz
+                        .note_on(pending.note, pending.velocity, pending.remaining_samples);
+                    let vel_norm = (pending.velocity as f32 / 127.0).clamp(0.0, 1.0);
+                    if self.params.pads[pending.pad].body > 0.01 {
+                        self.trigger_pad_sfz_envelope(
+                            pending.pad,
+                            vel_norm * 0.72,
+                            pending.remaining_samples,
+                        );
+                    }
+                } else {
+                    self.pending_notes[idx].remaining_samples -= chunk;
+                }
+            }
+
             let sfz_l = &mut self.sfz_left[..chunk];
             let sfz_r = &mut self.sfz_right[..chunk];
             self.sfz.render(sfz_l, sfz_r);
 
             let mut dsp_l = [0.0f32; NUM_PADS];
             let mut dsp_r = [0.0f32; NUM_PADS];
+            let mut apoth_l = [0.0f32; NUM_PADS];
+            let mut apoth_r = [0.0f32; NUM_PADS];
 
             for i in 0..chunk {
-                self.dsp_pool
-                    .render_sample(&self.params.pads, &mut dsp_l, &mut dsp_r);
+                self.dsp_pool.render_sample(
+                    &self.params.pads,
+                    self.params.kit_tune,
+                    ensemble,
+                    &mut dsp_l,
+                    &mut dsp_r,
+                    &mut apoth_l,
+                    &mut apoth_r,
+                );
 
                 let a_l = sanitize(sfz_l[i]);
                 let a_r = sanitize(sfz_r[i]);
@@ -589,13 +790,47 @@ impl PercussionEngine {
                         0.0
                     };
 
+                    let sfz_gate = if p.decay >= 0.995 {
+                        self.pad_sfz_gate[pad] = 1.0;
+                        self.pad_sfz_hold[pad] = 0;
+                        1.0
+                    } else if self.pad_sfz_hold[pad] > 0 {
+                        self.pad_sfz_hold[pad] -= 1;
+                        self.pad_sfz_gate[pad]
+                    } else {
+                        self.pad_sfz_gate[pad] =
+                            flush_denormal(self.pad_sfz_gate[pad] * gate_coefs[pad]);
+                        self.pad_sfz_gate[pad]
+                    };
+
                     let body_gain = p.body.clamp(0.0, 1.0);
                     let sub_gain = p.sub.clamp(0.0, 1.0);
+                    let apoth_gain = if ensemble > 0.05 {
+                        sub_gain.max(0.45 * ensemble)
+                    } else {
+                        0.0
+                    };
 
-                    let layer_a_l = a_l * sfz_share * body_gain;
-                    let layer_a_r = a_r * sfz_share * body_gain;
-                    let layer_b_l = dsp_l[pad] * sub_gain;
-                    let layer_b_r = dsp_r[pad] * sub_gain;
+                    let layer_a_l = a_l * sfz_share * body_gain * sfz_gate;
+                    let layer_a_r = a_r * sfz_share * body_gain * sfz_gate;
+                    let mut layer_b_l = dsp_l[pad] * sub_gain + apoth_l[pad] * apoth_gain;
+                    let mut layer_b_r = dsp_r[pad] * sub_gain + apoth_r[pad] * apoth_gain;
+                    if apply_tone_lpf {
+                        layer_b_l = self.layer_b_tone_l[pad].process(
+                            layer_b_l,
+                            tone_cutoff_hz,
+                            0.707,
+                            self.sample_rate,
+                            SvfMode::LowPass,
+                        );
+                        layer_b_r = self.layer_b_tone_r[pad].process(
+                            layer_b_r,
+                            tone_cutoff_hz,
+                            0.707,
+                            self.sample_rate,
+                            SvfMode::LowPass,
+                        );
+                    }
 
                     scope_body_sample += 0.5 * (layer_a_l + layer_a_r);
                     scope_sub_sample += 0.5 * (layer_b_l + layer_b_r);
@@ -1052,5 +1287,461 @@ pitch_keycenter=36
         assert_eq!(shared.sfz_status(), SfzStatus::Ready);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn write_rich_wav(path: &Path, sample_rate: u32, frames: usize) {
+        let mut bytes = Vec::with_capacity(44 + frames * 2);
+        let data_size = (frames * 2) as u32;
+        let riff_size = 36 + data_size;
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&riff_size.to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data_size.to_le_bytes());
+
+        // Fundamental 220 Hz + strong bright harmonics (1760 Hz, 3520 Hz) for 0.6s.
+        for i in 0..frames {
+            let t = i as f32 / sample_rate as f32;
+            let env = (-t * 2.0).exp();
+            let s = 0.50 * (std::f32::consts::TAU * 220.0 * t).sin()
+                + 0.25 * (std::f32::consts::TAU * 1760.0 * t).sin()
+                + 0.20 * (std::f32::consts::TAU * 3520.0 * t).sin();
+            let pcm = ((s * env).clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            bytes.extend_from_slice(&pcm.to_le_bytes());
+        }
+        fs::write(path, bytes).unwrap();
+    }
+
+    #[derive(Debug)]
+    struct AudioFeatures {
+        rms: f64,
+        attack_rms: f64,
+        tail_rms: f64,
+        tail_to_attack: f64,
+        spectral_centroid_hz: f64,
+        high_mid_ratio: f64,
+        mono: Vec<f32>,
+    }
+
+    fn compute_features(left: &[f32], right: &[f32], sample_rate: f32) -> AudioFeatures {
+        let n = left.len().min(right.len());
+        let mono: Vec<f32> = left[..n]
+            .iter()
+            .zip(right[..n].iter())
+            .map(|(&l, &r)| 0.5 * (l + r))
+            .collect();
+
+        let rms_slice = |s: &[f32]| -> f64 {
+            if s.is_empty() {
+                return 0.0;
+            }
+            let sum_sq: f64 = s.iter().map(|&x| (x as f64) * (x as f64)).sum();
+            (sum_sq / s.len() as f64).sqrt()
+        };
+
+        let rms = rms_slice(&mono);
+        let attack_end = ((0.080 * sample_rate) as usize).min(n);
+        let tail_start = ((0.350 * sample_rate) as usize).min(n);
+        let tail_end = ((1.800 * sample_rate) as usize).min(n);
+        let attack_rms = rms_slice(&mono[..attack_end]);
+        let tail_rms = if tail_end > tail_start {
+            rms_slice(&mono[tail_start..tail_end])
+        } else {
+            0.0
+        };
+        let tail_to_attack = tail_rms / attack_rms.max(1e-9);
+
+        // Compute spectral centroid & high-mid (>1.2 kHz) energy ratio over first 1024 samples.
+        let win = 1024.min(n);
+        let mut weighted_freq_sum = 0.0f64;
+        let mut mag_sum = 0.0f64;
+        let mut total_energy = 0.0f64;
+        let mut high_energy = 0.0f64;
+        let nyquist_bins = win / 2;
+        for k in 1..nyquist_bins {
+            let freq = k as f64 * (sample_rate as f64) / (win as f64);
+            let mut re = 0.0f64;
+            let mut im = 0.0f64;
+            let step = std::f64::consts::TAU * (k as f64) / (win as f64);
+            for (i, &x) in mono[..win].iter().enumerate() {
+                let hann =
+                    0.5 * (1.0 - (std::f64::consts::TAU * i as f64 / (win - 1) as f64).cos());
+                let w = (x as f64) * hann;
+                let angle = step * i as f64;
+                re += w * angle.cos();
+                im -= w * angle.sin();
+            }
+            let power = re * re + im * im;
+            let mag = power.sqrt();
+            weighted_freq_sum += freq * mag;
+            mag_sum += mag;
+            total_energy += power;
+            if freq >= 1200.0 {
+                high_energy += power;
+            }
+        }
+        let spectral_centroid_hz = weighted_freq_sum / mag_sum.max(1e-12);
+        let high_mid_ratio = high_energy / total_energy.max(1e-12);
+
+        AudioFeatures {
+            rms,
+            attack_rms,
+            tail_rms,
+            tail_to_attack,
+            spectral_centroid_hz,
+            high_mid_ratio,
+            mono,
+        }
+    }
+
+    #[test]
+    fn sfz_cc_tune_tone_and_layer_a_decay_gate_work_with_real_sfizz() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "klyntone_perc_cc_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let samples_dir = dir.join("samples");
+        fs::create_dir_all(&samples_dir).unwrap();
+        write_rich_wav(&samples_dir.join("rich.wav"), 48_000, 28_800);
+
+        let sfz_path = dir.join("kit.sfz");
+        fs::write(
+            &sfz_path,
+            "\
+<control>
+default_path=samples/
+hint_ram_based=1
+set_cc20=64
+set_cc74=127
+
+<global>
+ampeg_attack=0.001
+ampeg_release=0.250
+volume=0
+transpose=-12
+pitch_oncc20=2381
+fil_type=lpf_2p
+cutoff=400
+cutoff_oncc74=17600
+
+<group>
+lokey=37
+hikey=37
+pitch_keycenter=37
+
+<region>
+sample=rich.wav
+lovel=0
+hivel=127
+",
+        )
+        .unwrap();
+
+        let render_layer_a = |tune: f32, tone: f32, decay: f32| {
+            let shared = SharedState::new();
+            let mut engine = PercussionEngine::new(shared);
+            engine.prepare(48_000.0, 512);
+            engine.load_sfz_blocking(&sfz_path).unwrap();
+            let mut params = EngineParams {
+                output_gain_linear: 1.0,
+                kit_tune: tune,
+                kit_tone: tone,
+                space_mix: 0.0,
+                ..EngineParams::default()
+            };
+            params.pads[1].body = 1.0;
+            params.pads[1].sub = 0.0;
+            params.pads[1].smash = 0.0;
+            params.pads[1].punch = 0.0;
+            params.pads[1].drive = 0.0;
+            params.pads[1].decay = decay;
+            engine.set_params(params);
+            engine.note_on(37, 127, 0);
+            let (_, _, l, r) = render_seconds(&mut engine, 0.5);
+            compute_features(&l, &r, 48_000.0)
+        };
+
+        let neutral = render_layer_a(0.0, 1.0, 1.0);
+        let low_tune = render_layer_a(-12.0, 1.0, 1.0);
+        let high_tune = render_layer_a(12.0, 1.0, 1.0);
+        let dark_tone = render_layer_a(0.0, 0.05, 1.0);
+        let tight_decay = render_layer_a(0.0, 1.0, 0.25);
+
+        assert!(
+            low_tune.spectral_centroid_hz < neutral.spectral_centroid_hz * 0.72,
+            "expected -12 st to lower SFZ centroid: low={}, neutral={}",
+            low_tune.spectral_centroid_hz,
+            neutral.spectral_centroid_hz
+        );
+        assert!(
+            high_tune.spectral_centroid_hz > neutral.spectral_centroid_hz * 1.40,
+            "expected +12 st to raise SFZ centroid: high={}, neutral={}",
+            high_tune.spectral_centroid_hz,
+            neutral.spectral_centroid_hz
+        );
+        assert!(
+            dark_tone.high_mid_ratio < neutral.high_mid_ratio * 0.25,
+            "expected low kit_tone to attenuate SFZ highs: dark={}, neutral={}",
+            dark_tone.high_mid_ratio,
+            neutral.high_mid_ratio
+        );
+
+        // Verify Layer A decay=0.25 gates the tail after ~120ms vs decay=1.0.
+        let tail_start = (0.150 * 48_000.0) as usize;
+        let tail_end = (0.450 * 48_000.0) as usize;
+        let rms_slice = |s: &[f32]| -> f64 {
+            (s.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>() / s.len() as f64).sqrt()
+        };
+        let gated_tail = rms_slice(&tight_decay.mono[tail_start..tail_end]);
+        let full_tail = rms_slice(&neutral.mono[tail_start..tail_end]);
+        assert!(
+            gated_tail < full_tail * 0.15,
+            "expected decay=0.25 to gate Layer A tail: gated={gated_tail}, full={full_tail}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn factory_presets_produce_distinct_objective_audio_features() {
+        let sfz_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("kit.sfz");
+        assert!(sfz_path.is_file(), "missing test fixture {sfz_path:?}");
+
+        let presets = crate::presets::factory_presets();
+        assert_eq!(presets.len(), 10);
+
+        let params_struct = crate::params::PercussionParams::default();
+        let mut features = Vec::with_capacity(presets.len());
+
+        for idx in 0..presets.len() {
+            let shared = SharedState::new();
+            let mut engine = PercussionEngine::new(shared);
+            engine.prepare(48_000.0, 512);
+            engine
+                .load_sfz_blocking(&sfz_path)
+                .expect("fixture kit.sfz must load");
+
+            crate::presets::apply_preset_direct(idx, &params_struct);
+            let mut snapshot = params_struct.snapshot();
+            // Reset smoothers conceptually by passing unsmoothed snapshot directly.
+            snapshot.output_gain_linear = snapshot.output_gain_linear.max(0.1);
+            engine.set_params(snapshot);
+
+            // Trigger pad D1 (TAIKO ENS, MIDI 37).
+            engine.note_on(37, 120, 0);
+            let (peak, _rms, l, r) = render_seconds(&mut engine, 2.0);
+            assert!(peak > 0.02, "preset {idx} rendered too quietly");
+            let feat = compute_features(&l, &r, 48_000.0);
+            assert!(
+                feat.rms > 1e-3 && feat.attack_rms > 1e-3,
+                "preset {idx} too quiet: rms={}, attack_rms={}",
+                feat.rms,
+                feat.attack_rms
+            );
+            features.push(feat);
+        }
+
+        // Preset indices:
+        // 0: Epic Trailer, 1: Abyssal Titan, 2: Industrial Wreckage,
+        // 3: Tactical Tension, 4: Taiko War Assault, 5: Cybernetic Hybrid,
+        // 6: Cathedral Void, 7: Raw Acoustic Kit
+        let abyssal = &features[1];
+        let industrial = &features[2];
+        let tactical = &features[3];
+        let cybernetic = &features[5];
+        let cathedral = &features[6];
+        let raw_acoustic = &features[7];
+
+        assert!(
+            abyssal.tail_to_attack > tactical.tail_to_attack * 4.0
+                && abyssal.tail_rms > tactical.tail_rms * 3.0,
+            "Abyssal Titan tail (ratio={:.4}, rms={:.4}) must dwarf Tactical Tension (ratio={:.4}, rms={:.4})",
+            abyssal.tail_to_attack,
+            abyssal.tail_rms,
+            tactical.tail_to_attack,
+            tactical.tail_rms
+        );
+        assert!(
+            abyssal.spectral_centroid_hz < tactical.spectral_centroid_hz * 0.70,
+            "Abyssal Titan centroid ({:.1} Hz) must be much darker than Tactical Tension ({:.1} Hz)",
+            abyssal.spectral_centroid_hz,
+            tactical.spectral_centroid_hz
+        );
+        assert!(
+            cathedral.tail_to_attack > tactical.tail_to_attack * 5.0
+                && cathedral.tail_to_attack > raw_acoustic.tail_to_attack * 4.0,
+            "Cathedral Void tail_to_attack ({:.4}) must dwarf dry presets (tactical={:.4}, raw={:.4})",
+            cathedral.tail_to_attack,
+            tactical.tail_to_attack,
+            raw_acoustic.tail_to_attack
+        );
+        assert!(
+            industrial.high_mid_ratio > raw_acoustic.high_mid_ratio * 2.0
+                && industrial.spectral_centroid_hz > abyssal.spectral_centroid_hz * 1.5,
+            "Industrial Wreckage grit/highs (ratio={:.4}, centroid={:.1} Hz) must exceed Raw ({:.4}) and Abyssal ({:.1} Hz)",
+            industrial.high_mid_ratio,
+            industrial.spectral_centroid_hz,
+            raw_acoustic.high_mid_ratio,
+            abyssal.spectral_centroid_hz
+        );
+
+        // Verify normalized L2 waveform dissimilarity across all 28 preset pairs.
+        let normalized_l2 = |a: &[f32], b: &[f32]| -> f64 {
+            let n = a.len().min(b.len());
+            let na: f64 = a[..n]
+                .iter()
+                .map(|&x| (x as f64) * (x as f64))
+                .sum::<f64>()
+                .sqrt()
+                .max(1e-12);
+            let nb: f64 = b[..n]
+                .iter()
+                .map(|&x| (x as f64) * (x as f64))
+                .sum::<f64>()
+                .sqrt()
+                .max(1e-12);
+            let diff_sq: f64 = a[..n]
+                .iter()
+                .zip(b[..n].iter())
+                .map(|(&x, &y)| {
+                    let d = (x as f64 / na) - (y as f64 / nb);
+                    d * d
+                })
+                .sum();
+            diff_sq.sqrt()
+        };
+
+        let cyber_vs_raw = normalized_l2(&cybernetic.mono, &raw_acoustic.mono);
+        assert!(
+            cyber_vs_raw > 0.70,
+            "Cybernetic Hybrid vs Raw Acoustic Kit normalized L2 too small: {cyber_vs_raw:.3}"
+        );
+
+        for i in 0..presets.len() {
+            for j in (i + 1)..presets.len() {
+                let dist = normalized_l2(&features[i].mono, &features[j].mono);
+                assert!(
+                    dist > 0.35,
+                    "presets {i} ({}) and {j} ({}) sound too similar (norm L2 = {dist:.3})",
+                    presets[i].name,
+                    presets[j].name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn apotheosis_doomsday_hit_triggers_flammed_ensemble_and_clears_cleanly() {
+        let sfz_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("kit.sfz");
+        assert!(sfz_path.is_file(), "missing test fixture {sfz_path:?}");
+
+        let params_struct = crate::params::PercussionParams::default();
+
+        // Render Raw Acoustic Kit (preset 7, kit_ensemble = 0.0)
+        let render_preset = |preset_idx: usize, block_size: usize| {
+            let shared = SharedState::new();
+            let mut engine = PercussionEngine::new(shared);
+            engine.prepare(48_000.0, block_size);
+            engine
+                .load_sfz_blocking(&sfz_path)
+                .expect("fixture kit.sfz must load");
+
+            crate::presets::apply_preset_direct(preset_idx, &params_struct);
+            let mut snapshot = params_struct.snapshot();
+            snapshot.space_mix = 0.0; // Isolate direct Layer A + Layer B + ensemble/apotheosis
+            snapshot.output_gain_linear = 1.0;
+            engine.set_params(snapshot);
+
+            // Hard hit (velocity 127) on ANVIL HIT (MIDI 40) to exercise flam + brass/anvil shimmer.
+            engine.note_on(40, 127, 0);
+            let (peak, rms, l, r) = render_seconds(&mut engine, 2.0);
+            (peak, rms, l, r, engine)
+        };
+
+        let (raw_peak, raw_rms, raw_l, raw_r, _) = render_preset(7, 256);
+        // Use small 128-sample block size (< 3 ms) to verify cross-block flamming!
+        let (apoth_peak, apoth_rms, apoth_l, apoth_r, mut apoth_engine) = render_preset(8, 128);
+
+        assert!(raw_peak <= 1.0 && apoth_peak <= 1.0);
+        assert!(apoth_peak > 0.2);
+
+        let raw_feat = compute_features(&raw_l, &raw_r, 48_000.0);
+        let apoth_feat = compute_features(&apoth_l, &apoth_r, 48_000.0);
+
+        // Stereo side energy (L - R) must be substantially wider in Apotheosis.
+        let side_rms = |l: &[f32], r: &[f32]| -> f64 {
+            let sum_sq: f64 = l
+                .iter()
+                .zip(r.iter())
+                .map(|(&a, &b)| {
+                    let s = 0.5 * (a - b) as f64;
+                    s * s
+                })
+                .sum();
+            (sum_sq / l.len().max(1) as f64).sqrt()
+        };
+        let raw_side = side_rms(&raw_l, &raw_r);
+        let apoth_side = side_rms(&apoth_l, &apoth_r);
+
+        assert!(
+            apoth_rms > raw_rms * 1.5,
+            "Apotheosis RMS ({apoth_rms:.4}) must substantially exceed Raw Acoustic ({raw_rms:.4})"
+        );
+        assert!(
+            apoth_feat.tail_rms > raw_feat.tail_rms * 3.0,
+            "Apotheosis sustained tail ({:.4}) must dwarf Raw Acoustic ({:.4})",
+            apoth_feat.tail_rms,
+            raw_feat.tail_rms
+        );
+        assert!(
+            apoth_side > raw_side * 2.0,
+            "Apotheosis stereo side energy ({apoth_side:.4}) must be much wider than Raw ({raw_side:.4})"
+        );
+
+        // Trigger another hit, render 1 tiny block (2.7ms) so primary hit starts while
+        // +7..+26ms flammed notes remain pending, then call all_sound_off().
+        apoth_engine.note_on(40, 127, 0);
+        let mut tmp_l = [0.0f32; 128];
+        let mut tmp_r = [0.0f32; 128];
+        let hit_peak = apoth_engine.render(&mut tmp_l, &mut tmp_r);
+        assert!(hit_peak > 0.01);
+        assert!(
+            apoth_engine.pending_notes.iter().any(|n| n.active),
+            "expected pending flammed notes across 128-sample blocks"
+        );
+
+        apoth_engine.all_sound_off();
+        assert_eq!(apoth_engine.active_voices(), 0);
+        assert!(
+            apoth_engine.pending_notes.iter().all(|n| !n.active),
+            "pending flammed notes must clear on all_sound_off()"
+        );
+        // Drain one short block for any sfizz release/filter settle, then verify silence
+        // (confirming no pending flammed notes or apotheosis tails fire afterwards).
+        let _ = render_seconds(&mut apoth_engine, 0.03);
+        let (silent_peak, _, _, _) = render_seconds(&mut apoth_engine, 0.08);
+        assert!(
+            silent_peak < 1e-4,
+            "expected silence after all_sound_off(), got peak={silent_peak}"
+        );
     }
 }

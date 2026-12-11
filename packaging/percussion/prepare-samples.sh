@@ -80,7 +80,9 @@ if [[ ! -f "$MANIFEST" ]]; then
     exit 1
 fi
 
-MANIFEST_SHA256="$(sha256sum "$MANIFEST" | cut -d' ' -f1)"
+SCRIPT_SHA256="$(sha256sum "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+RAW_MANIFEST_SHA256="$(sha256sum "$MANIFEST" | cut -d' ' -f1)"
+MANIFEST_SHA256="$(printf '%s:%s' "$RAW_MANIFEST_SHA256" "$SCRIPT_SHA256" | sha256sum | cut -d' ' -f1)"
 
 # Fast-path: skip network and re-hashing when kit.sfz, markers, and all sample
 # files are already present for this exact manifest hash.
@@ -193,11 +195,18 @@ lines = [
     "<control>",
     "default_path=samples/",
     "hint_ram_based=1",
+    "set_cc20=64",
+    "set_cc74=127",
     "",
     "<global>",
     "ampeg_attack=0.001",
     "ampeg_release=0.800",
     "volume=0",
+    "transpose=-12",
+    "pitch_oncc20=2381",
+    "fil_type=lpf_2p",
+    "cutoff=400",
+    "cutoff_oncc74=17600",
 ]
 
 for pad in m["pads"]:
@@ -231,6 +240,15 @@ for pad in m["pads"]:
         "<control>",
         "default_path=../samples/",
         "hint_ram_based=1",
+        "set_cc20=64",
+        "set_cc74=127",
+        "",
+        "<global>",
+        "transpose=-12",
+        "pitch_oncc20=2381",
+        "fil_type=lpf_2p",
+        "cutoff=400",
+        "cutoff_oncc74=17600",
         "",
         "<group>",
         f"lokey={pad['midi_note']}",
