@@ -243,6 +243,7 @@ fn render_vst3(
         .output_channels(2)
         .build()
         .map_err(|error| OfflineRenderError::Vst3(error.to_string()))?;
+    crate::pin::pin_vst3_module(path);
     let mut plugin = host
         .load_plugin(path)
         .map_err(|error| OfflineRenderError::Vst3(error.to_string()))?;

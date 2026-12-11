@@ -27,6 +27,7 @@ mod cache;
 mod info;
 pub mod offline;
 mod paths;
+pub mod pin;
 mod scanner;
 
 pub use cache::{PluginCache, PluginError};

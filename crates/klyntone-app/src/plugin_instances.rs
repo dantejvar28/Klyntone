@@ -216,6 +216,7 @@ impl SharedVst3 {
             .output_channels(2)
             .build()
             .map_err(|error| format!("VST3 host: {error}"))?;
+        klyntone_plugin::pin::pin_vst3_module(path);
         let mut plugin = host
             .load_plugin(path)
             .map_err(|error| format!("VST3 load {}: {error}", path.display()))?;
