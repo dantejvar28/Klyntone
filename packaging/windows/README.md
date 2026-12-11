@@ -15,10 +15,12 @@ fuera del instalador**.
 - PowerShell 7 (`pwsh`); Windows PowerShell 5.1 también funciona.
 
 Los plugins `klyntone-noctyra` y `klyntone-fracture` son Rust puro y no
-necesitan dependencias del sistema. `klyntone-orchestra` usa el binario oficial
-de `libsfizz` 1.2.3 para Windows x64 (`sfizz.dll` + `sfizz.lib`), descargado y
-verificado automáticamente por `packaging/windows/prepare-sfizz.ps1`; ver
-[Orchestra](#orchestra).
+necesitan dependencias del sistema. `klyntone-orchestra` y `klyntone-percussion`
+usan el binario oficial de `libsfizz` 1.2.3 para Windows x64 (`sfizz.dll` +
+`sfizz.lib`), descargado y verificado automáticamente por
+`packaging/windows/prepare-sfizz.ps1`; además, `klyntone-percussion` empaqueta
+su kit CC0 mediante `packaging/percussion/prepare-samples.ps1`. Ver
+[Orchestra y Percussion](#orchestra-y-percussion).
 
 ## Uso
 
@@ -53,6 +55,14 @@ packaging/windows/bundles/
     Contents/x86_64-win/Klyntone Orchestra.vst3
     Contents/x86_64-win/sfizz.dll
     Contents/Resources/THIRD_PARTY_LICENSES.md
+  Klyntone Percussion.vst3/
+    Contents/x86_64-win/Klyntone Percussion.vst3
+    Contents/x86_64-win/sfizz.dll
+    Contents/Resources/THIRD_PARTY_LICENSES.md
+    Contents/Resources/samples/
+      kit.sfz
+      SAMPLES_LICENSES.md
+      samples/.../*.wav
 ```
 
 El script:
@@ -67,11 +77,13 @@ El script:
    independiente del plugin y resuelve el nombre del cdylib con
    `cargo metadata`.
 5. Copia el `.dll` como `<bundle>/Contents/x86_64-win/<name>.vst3` y, si está
-   declarado, copia `runtime_dll` a `Contents/x86_64-win/` y `license_file` a
-   `Contents/Resources/`.
+   declarado, copia `runtime_dll` a `Contents/x86_64-win/`, `license_file` a
+   `Contents/Resources/` y ejecuta `samples_script` hacia
+   `Contents/Resources/samples/`.
 6. Verifica que el `.vst3` y la `runtime_dll` existan, sean PE con machine
    `0x8664`, y que el bundle contenga `Contents/x86_64-win` (más `Contents/Resources/`
-   si declara `license_file`).
+   si declara `license_file` y `kit.sfz`, `SAMPLES_LICENSES.md` y al menos un `.wav`
+   en `Contents/Resources/samples/samples/` si declara `samples_script`).
 7. Para `windows = false`, no compila y elimina cualquier bundle obsoleto del
    directorio de salida.
 
@@ -101,6 +113,7 @@ Campos por `[[plugin]]`:
 | `reason` | sí | Justificación de la decisión |
 | `runtime_dll` | no | DLL de runtime a copiar en `Contents/x86_64-win/` |
 | `license_file` | no | Archivo de licencias de terceros (relativo al repo) para `Contents/Resources/` |
+| `samples_script` | no | Script PowerShell (relativo al repo) invocado con `-OutDir <bundle>/Contents/Resources/samples` |
 
 Las rutas son relativas a la raíz del repositorio. No se duplica la versión: se
 lee del `Cargo.toml` del crate, igual que hace el PKGBUILD en Linux.
@@ -123,9 +136,10 @@ anidadas, arrays ni comentarios al final de un valor.
 Si el plugin no compila en Windows, el release Windows falla; la única salida es
 la excepción documentada de §10.3 (`windows = false` + `reason`).
 
-## Orchestra
+## Orchestra y Percussion
 
-`Klyntone Orchestra` está habilitado en Windows (`windows = true`):
+`Klyntone Orchestra` y `Klyntone Percussion` están habilitados en Windows
+(`windows = true`):
 
 - `packaging/windows/prepare-sfizz.ps1` descarga el release oficial de
   `sfztools/sfizz` 1.2.3 para Windows x64:
@@ -142,27 +156,32 @@ la excepción documentada de §10.3 (`windows = false` + `reason`).
   `KERNEL32.dll`) y se carga dinámicamente en runtime desde
   `Contents/x86_64-win/sfizz.dll`, por lo que `Klyntone Orchestra.vst3` carga
   con `LoadLibraryW` sin requerir `SFIZZ_PREFIX` ni DLLs en `PATH`.
-- `plugins/klyntone-orchestra/THIRD_PARTY_LICENSES.md` se copia a
-  `Contents/Resources/THIRD_PARTY_LICENSES.md` dentro del bundle.
+- `plugins/klyntone-orchestra/THIRD_PARTY_LICENSES.md` y
+  `plugins/klyntone-percussion/THIRD_PARTY_LICENSES.md` se copian a
+  `Contents/Resources/THIRD_PARTY_LICENSES.md` dentro de cada bundle.
+- Para `Klyntone Percussion`, `packaging/percussion/prepare-samples.ps1` descarga,
+  verifica por SHA256 (usando la caché `packaging/windows/.cache/percussion-samples`)
+  y genera `kit.sfz`, `SAMPLES_LICENSES.md` y los `.wav` CC0 1.0 en
+  `Contents/Resources/samples/` (ver `packaging/percussion/README.md`).
 
-Linux sigue instalando Orchestra desde el PKGBUILD usando `sfizz-lib` del
-sistema sin cambios.
+Linux sigue instalando Orchestra y Percussion con `sfizz-lib` del sistema
+mediante los scripts `bundle-linux.sh` de cada plugin.
 
 ## CI
 
 `.github/workflows/plugins.yml` corre el job `windows-plugins`
 (`windows-latest`):
 
-1. instala Rust estable + target MSVC y cachea cargo + `packaging/windows/.cache/sfizz`;
+1. instala Rust estable + target MSVC y cachea cargo, `packaging/windows/.cache/sfizz` y `packaging/windows/.cache/percussion-samples`;
 2. ejecuta `prepare-sfizz.ps1` y exporta `SFIZZ_PREFIX` / `SFIZZ_VERSION=1.2.3`;
-3. ejecuta `cargo test --release --locked --manifest-path plugins/klyntone-orchestra/Cargo.toml`;
+3. ejecuta `cargo test --release --locked` para `klyntone-orchestra` y `klyntone-percussion`;
 4. ejecuta `build-plugins.ps1` y `build-plugins.ps1 -VerifyOnly` como gate independiente;
 5. limpia `SFIZZ_PREFIX` y corre un smoke test `LoadLibraryW` + `GetProcAddress("GetPluginFactory")` + `FreeLibrary` sobre cada `*.vst3` bajo `packaging/windows/bundles/`;
-6. publica `packaging/windows/bundles/` completo (incluidos `sfizz.dll` y `Contents/Resources/THIRD_PARTY_LICENSES.md`) como artefacto `klyntone-windows-vst3`.
+6. publica `packaging/windows/bundles/` completo (incluidos `sfizz.dll`, `Contents/Resources/THIRD_PARTY_LICENSES.md` y `Contents/Resources/samples/` de Percussion) como artefacto `klyntone-windows-vst3`.
 
 El job falla si un plugin `windows = true` no compila, si un bundle declarado
-no contiene `Contents/x86_64-win/*.vst3` (o su `runtime_dll` / `license_file`),
-o si el smoke test `LoadLibraryW` falla.
+no contiene `Contents/x86_64-win/*.vst3` (o su `runtime_dll` / `license_file` /
+`samples_script`), o si el smoke test `LoadLibraryW` falla.
 
 ## Integración con el MSI (P7)
 
@@ -194,7 +213,7 @@ Implementado en [Instalador MSI y zip portable](#instalador-msi-y-zip-portable-p
 | `%ProgramFiles%\Klyntone\tools\ffmpeg.exe` | descarga fijada (ver abajo) |
 | `%ProgramFiles%\Klyntone\tools\rubberband.exe` + `sndfile.dll` | descarga fijada (el CLI oficial enlaza `sndfile.dll`) |
 | `%ProgramFiles%\Klyntone\tools\*=LICENSE/COPYING` | textos de licencia de los binarios GPL |
-| `%CommonProgramFiles%\VST3\<plugin>.vst3\Contents\x86_64-win\<plugin>.vst3` | bundles de `build-plugins.ps1` (incluye `Contents\x86_64-win\sfizz.dll` y `Contents\Resources\THIRD_PARTY_LICENSES.md` para Orchestra) |
+| `%CommonProgramFiles%\VST3\<plugin>.vst3\Contents\x86_64-win\<plugin>.vst3` | bundles de `build-plugins.ps1` (incluye `Contents\x86_64-win\sfizz.dll`, `Contents\Resources\THIRD_PARTY_LICENSES.md` para Orchestra/Percussion y `Contents\Resources\samples\` para Percussion) |
 | Menú Inicio > Klyntone | acceso directo con el icono del MSI |
 
 Es un paquete `perMachine` (`Scope="perMachine"`), de modo que la carpeta común
@@ -294,17 +313,18 @@ y su `license_file` en `Contents/Resources/` cuando se declaran en
 como administrador).
 
 `.github/workflows/windows-installer.yml` corre en `windows-latest`: instala
-WiX v4 y vcpkg FFmpeg, cachea cargo, `.cache/tools` y `.cache/sfizz`, ejecuta
+WiX v4 y vcpkg FFmpeg, cachea cargo, `.cache/tools`, `.cache/sfizz` y
+`.cache/percussion-samples`, ejecuta
 `build-plugins.ps1` dentro de `build-installer.ps1`, valida con `verify-msi.ps1`
 y publica `klyntone-windows-msi` y `klyntone-windows-portable`. Los pasos
 PowerShell se invocan con `pwsh -NoProfile -File ...`.
 
-### Orchestra y §10.3
+### Orchestra, Percussion y §10.3
 
-Los tres plugins propios (`Klyntone Noctyra`, `Klyntone Fracture` y `Klyntone
-Orchestra`) tienen `windows = true` en `plugins.toml`, por lo que `New-PayloadWxs`
-y el zip portable incluyen automáticamente los tres bundles completos (incluido
-`Contents/x86_64-win/sfizz.dll` y `Contents/Resources/THIRD_PARTY_LICENSES.md`
-en Orchestra). Que ningún plugin `windows = true` o archivo declarado falte es
+Los cuatro plugins propios (`Klyntone Noctyra`, `Klyntone Fracture`, `Klyntone
+Orchestra` y `Klyntone Percussion`) tienen `windows = true` en `plugins.toml`, por lo que `New-PayloadWxs`
+y el zip portable incluyen automáticamente los cuatro bundles completos (incluido
+`Contents/x86_64-win/sfizz.dll`, `Contents/Resources/THIRD_PARTY_LICENSES.md`
+y `Contents/Resources/samples/` cuando corresponde). Que ningún plugin `windows = true` o archivo declarado falte es
 un fallo duro del script, no un warning.
 

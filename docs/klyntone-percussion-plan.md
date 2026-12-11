@@ -1,6 +1,6 @@
 # Plan — Klyntone Percussion (VST3 de percusión cinematográfica)
 
-**Estado:** planificado (sin iniciar implementación).  
+**Estado:** implementación en curso en la rama `feat/klyntone-percussion` (F0–F4 en progreso/integración; F5 pendiente de validación en host).  
 **Nombre del producto:** `Klyntone Percussion` (`klyntone-percussion`, bundle `Klyntone Percussion.vst3`).  
 **Licencia:** `GPL-3.0-or-later`.  
 **Targets:** Linux (`x86_64-unknown-linux-gnu`) y Windows (`x86_64-pc-windows-msvc`).

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds an AppDir and an AppImage when appimagetool is available.
 #
-# The AppDir also carries the Klyntone Orchestra, Klyntone NOCTYRA and
-# Klyntone Fracture VST3 bundles. A host does not load plugins from inside an
-# AppImage, so the bundles are installed on demand:
+# The AppDir also carries the Klyntone Orchestra, Klyntone Percussion,
+# Klyntone NOCTYRA and Klyntone Fracture VST3 bundles. A host does not load
+# plugins from inside an AppImage, so the bundles are installed on demand:
 #
 #   ./usr/lib/klyntone/plugins/install-vst3.sh
 #
@@ -39,6 +39,8 @@ install -Dm644 plugins/klyntone-noctyra/THIRD_PARTY_LICENSES.md \
   "$APPDIR/usr/share/licenses/klyntone/Klyntone-Noctyra-THIRD_PARTY_LICENSES.md"
 install -Dm644 plugins/klyntone-fracture/THIRD_PARTY_LICENSES.md \
   "$APPDIR/usr/share/licenses/klyntone/Klyntone-Fracture-THIRD_PARTY_LICENSES.md"
+install -Dm644 plugins/klyntone-percussion/THIRD_PARTY_LICENSES.md \
+  "$APPDIR/usr/share/licenses/klyntone/Klyntone-Percussion-THIRD_PARTY_LICENSES.md"
 
 # --- Klyntone VST3 bundles ---------------------------------------------------
 plugin_dest="$APPDIR/usr/lib/klyntone/plugins"
@@ -74,6 +76,17 @@ if [ -f "$FRACTURE_DIR/Cargo.toml" ]; then
   installed_plugins+=("$FRACTURE_BUNDLE")
 else
   echo "Aviso: se omite Klyntone Fracture (no se encontró el checkout)." >&2
+fi
+
+# Klyntone Percussion (enlaza libsfizz y empaqueta samples CC0; se omite si falta el sistema).
+PERCUSSION_DIR="$ROOT/plugins/klyntone-percussion"
+PERCUSSION_BUNDLE="Klyntone Percussion.vst3"
+if [ -f "$PERCUSSION_DIR/Cargo.toml" ] && pkg-config --exists sfizz 2>/dev/null; then
+  "$PERCUSSION_DIR/scripts/bundle-linux.sh"
+  cp -a "$PERCUSSION_DIR/target/bundles/${PERCUSSION_BUNDLE}" "$plugin_dest/"
+  installed_plugins+=("$PERCUSSION_BUNDLE")
+else
+  echo "Aviso: se omite Klyntone Percussion (falta libsfizz / sfizz-lib)." >&2
 fi
 
 if [ "${#installed_plugins[@]}" -gt 0 ]; then

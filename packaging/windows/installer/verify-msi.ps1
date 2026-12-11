@@ -116,7 +116,7 @@ function Read-WindowsPlugins {
         if ($line -eq '' -or $line.StartsWith('#')) { continue }
         if ($line -eq '[[plugin]]') {
             if ($null -ne $current -and $current.Windows) { $plugins.Add([pscustomobject]$current) }
-            $current = @{ Windows = $false; Name = ''; RuntimeDll = ''; LicenseFile = '' }
+            $current = @{ Windows = $false; Name = ''; RuntimeDll = ''; LicenseFile = ''; SamplesScript = '' }
             continue
         }
         if ($null -eq $current -or $line.StartsWith('[')) { continue }
@@ -138,6 +138,7 @@ function Read-WindowsPlugins {
         elseif ($key -eq 'name') { $current.Name = $parsedText }
         elseif ($key -eq 'runtime_dll') { $current.RuntimeDll = $parsedText }
         elseif ($key -eq 'license_file') { $current.LicenseFile = $parsedText }
+        elseif ($key -eq 'samples_script') { $current.SamplesScript = $parsedText }
     }
     if ($null -ne $current -and $current.Windows) { $plugins.Add([pscustomobject]$current) }
 
@@ -171,6 +172,15 @@ foreach ($plugin in $windowsPlugins) {
             $expectedLicense = Join-Path (Join-Path $bundleDir 'Contents') (Join-Path 'Resources' $licenseLeaf)
             if (-not (Test-Path -LiteralPath $expectedLicense -PathType Leaf)) {
                 throw "El MSI no instaló '$licenseLeaf' bajo '$bundleDir' (esperado en Contents/Resources/$licenseLeaf)."
+            }
+        }
+
+        if ($plugin.SamplesScript) {
+            $contentsDir = Split-Path -Parent $vst3File.DirectoryName
+            $bundleDir = Split-Path -Parent $contentsDir
+            $expectedKitSfz = Join-Path (Join-Path (Join-Path $bundleDir 'Contents') 'Resources') (Join-Path 'samples' 'kit.sfz')
+            if (-not (Test-Path -LiteralPath $expectedKitSfz -PathType Leaf)) {
+                throw "El MSI no instaló 'Contents/Resources/samples/kit.sfz' bajo '$bundleDir'."
             }
         }
     }

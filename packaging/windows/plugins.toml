@@ -22,6 +22,8 @@
 #   runtime_dll         Nombre de la DLL de runtime a copiar en Contents/<arch>/.
 #   license_file        Archivo de licencias de terceros (relativo al repo) a
 #                       copiar en Contents/Resources/.
+#   samples_script      Script PowerShell (relativo al repo) que puebla
+#                       Contents/Resources/samples/ con -OutDir.
 #
 # Las rutas son relativas a la raíz del repositorio para que el manifiesto no
 # dependa de la máquina. La versión no se duplica aquí: sale del Cargo.toml del
@@ -59,3 +61,15 @@ runtime_dll = "sfizz.dll"
 license_file = "plugins/klyntone-orchestra/THIRD_PARTY_LICENSES.md"
 windows = true
 reason = "nice-plug 0.4.2 + sfizz-sys; el build oficial sfizz.dll 1.2.3 x64 es autocontenido (solo KERNEL32.dll) y se carga dinámicamente en runtime desde Contents/x86_64-win/."
+
+[[plugin]]
+name = "Klyntone Percussion"
+crate = "klyntone-percussion"
+manifest = "plugins/klyntone-percussion/Cargo.toml"
+bundle = "packaging/windows/bundles/Klyntone Percussion.vst3"
+external_dependency = "libsfizz 1.2.3 (sfizz.dll) + CC0 sample pack"
+runtime_dll = "sfizz.dll"
+license_file = "plugins/klyntone-percussion/THIRD_PARTY_LICENSES.md"
+samples_script = "packaging/percussion/prepare-samples.ps1"
+windows = true
+reason = "nice-plug 0.4.2 + sfizz-sys + klyntone-synth-core; sfizz.dll 1.2.3 en Contents/x86_64-win/ y samples CC0 verificados por SHA256 en Contents/Resources/samples/."

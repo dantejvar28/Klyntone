@@ -38,6 +38,7 @@ const INSTRUMENT_HINTS: &[&str] = &[
     "piano",
     "keys",
     "drum",
+    "percussion",
     "fracture",
 ];
 
@@ -350,5 +351,6 @@ mod tests {
         assert!(name_suggests_instrument("Zebralette(x64)"));
         // Klyntone Fracture is a synth; its bundle name has no other hint.
         assert!(name_suggests_instrument("Klyntone Fracture"));
+        assert!(name_suggests_instrument("Klyntone Percussion"));
     }
 }
