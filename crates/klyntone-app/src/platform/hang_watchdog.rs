@@ -162,7 +162,8 @@ mod tests {
 
     #[test]
     fn writes_a_readable_minidump() {
-        let directory = std::env::temp_dir().join(format!("klyntone-hang-test-{}", std::process::id()));
+        let directory =
+            std::env::temp_dir().join(format!("klyntone-hang-test-{}", std::process::id()));
         let path = write_dump(&directory).expect("minidump should be written");
         let bytes = std::fs::read(&path).unwrap();
         // "MDMP" signature of a minidump.

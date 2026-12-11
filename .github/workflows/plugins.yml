@@ -91,6 +91,48 @@ jobs:
         working-directory: plugins/klyntone-fracture
         run: cargo build --release --locked
 
+  percussion:
+    name: klyntone-percussion
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+
+    steps:
+      - name: Install system dependencies
+        working-directory: /
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git rust pkgconf clang \
+            alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader sfizz-lib
+
+      - uses: actions/checkout@v4
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            plugins/klyntone-percussion/target
+          key: ${{ runner.os }}-cargo-percussion-${{ hashFiles('plugins/klyntone-percussion/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-percussion-
+
+      - name: Format
+        working-directory: plugins/klyntone-percussion
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        working-directory: plugins/klyntone-percussion
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Tests
+        working-directory: plugins/klyntone-percussion
+        run: cargo test --release --locked
+
+      - name: Build
+        working-directory: plugins/klyntone-percussion
+        run: cargo build --release --locked
+
   # P9: builds every plugin declared with windows = true in
   # packaging/windows/plugins.toml, assembles the VST3 bundle and verifies the
   # Contents/x86_64-win/<name>.vst3 layout (plus runtime DLLs / third-party
@@ -118,8 +160,9 @@ jobs:
             plugins/klyntone-noctyra/target
             plugins/klyntone-fracture/target
             plugins/klyntone-orchestra/target
+            plugins/klyntone-percussion/target
             plugins/sfizz-sys/target
-          key: ${{ runner.os }}-cargo-plugins-${{ hashFiles('plugins/klyntone-noctyra/Cargo.lock', 'plugins/klyntone-fracture/Cargo.lock', 'plugins/klyntone-orchestra/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-plugins-${{ hashFiles('plugins/klyntone-noctyra/Cargo.lock', 'plugins/klyntone-fracture/Cargo.lock', 'plugins/klyntone-orchestra/Cargo.lock', 'plugins/klyntone-percussion/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-plugins-
 
@@ -130,6 +173,14 @@ jobs:
           key: ${{ runner.os }}-klyntone-sfizz-${{ hashFiles('packaging/windows/prepare-sfizz.ps1') }}
           restore-keys: |
             ${{ runner.os }}-klyntone-sfizz-
+
+      - name: Cache percussion samples
+        uses: actions/cache@v4
+        with:
+          path: packaging/windows/.cache/percussion-samples
+          key: ${{ runner.os }}-klyntone-percussion-samples-${{ hashFiles('packaging/percussion/manifest.json', 'packaging/percussion/prepare-samples.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-klyntone-percussion-samples-
 
       - name: Prepare libsfizz (Windows x64)
         shell: pwsh
@@ -145,6 +196,13 @@ jobs:
         run: |
           $env:PATH = "$(Join-Path $env:SFIZZ_PREFIX 'bin');$env:PATH"
           cargo test --release --locked --manifest-path plugins/klyntone-orchestra/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test Klyntone Percussion (Windows + sfizz.dll)
+        shell: pwsh
+        run: |
+          $env:PATH = "$(Join-Path $env:SFIZZ_PREFIX 'bin');$env:PATH"
+          cargo test --release --locked --manifest-path plugins/klyntone-percussion/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows VST3 bundles

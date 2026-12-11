@@ -151,6 +151,15 @@ function Read-PluginsManifest {
                 throw "Manifiesto ${Path}: '$($plugin.name)'.license_file debe ser relativo al repo."
             }
         }
+        $samplesScriptProp = $plugin.PSObject.Properties['samples_script']
+        if ($samplesScriptProp) {
+            if ($samplesScriptProp.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($samplesScriptProp.Value)) {
+                throw "Manifiesto ${Path}: '$($plugin.name)'.samples_script debe ser una ruta relativa no vacía."
+            }
+            if ([IO.Path]::IsPathRooted($samplesScriptProp.Value)) {
+                throw "Manifiesto ${Path}: '$($plugin.name)'.samples_script debe ser relativo al repo."
+            }
+        }
     }
 
     return [pscustomobject]@{ Meta = [pscustomobject]$meta; Plugins = $plugins.ToArray() }
@@ -338,6 +347,27 @@ function Test-PluginBundle {
         }
     }
 
+    $samplesScript = Get-OptionalProperty -Object $Plugin -Name 'samples_script'
+    if ($samplesScript) {
+        $samplesRoot = Join-Path (Join-Path (Join-Path $bundlePath 'Contents') 'Resources') 'samples'
+        $kitSfzPath = Join-Path $samplesRoot 'kit.sfz'
+        if (-not (Test-Path -LiteralPath $kitSfzPath -PathType Leaf)) {
+            throw "El bundle de '$($Plugin.name)' no contiene Contents/Resources/samples/kit.sfz."
+        }
+        $samplesLicensesPath = Join-Path $samplesRoot 'SAMPLES_LICENSES.md'
+        if (-not (Test-Path -LiteralPath $samplesLicensesPath -PathType Leaf)) {
+            throw "El bundle de '$($Plugin.name)' no contiene Contents/Resources/samples/SAMPLES_LICENSES.md."
+        }
+        $samplesWavRoot = Join-Path $samplesRoot 'samples'
+        if (-not (Test-Path -LiteralPath $samplesWavRoot -PathType Container)) {
+            throw "El bundle de '$($Plugin.name)' no contiene Contents/Resources/samples/samples."
+        }
+        $wavFiles = @(Get-ChildItem -LiteralPath $samplesWavRoot -Recurse -File -Filter '*.wav' -ErrorAction SilentlyContinue)
+        if ($wavFiles.Count -eq 0) {
+            throw "El bundle de '$($Plugin.name)' no contiene archivos .wav en Contents/Resources/samples/samples."
+        }
+    }
+
     Write-Host "OK  $($Plugin.name) -> $expected"
 }
 
@@ -384,6 +414,7 @@ foreach ($plugin in $manifestData.Plugins) {
 
         $runtimeDll = Get-OptionalProperty -Object $plugin -Name 'runtime_dll'
         $licenseFile = Get-OptionalProperty -Object $plugin -Name 'license_file'
+        $samplesScript = Get-OptionalProperty -Object $plugin -Name 'samples_script'
 
         $resolvedSfizzPrefix = $null
         if ($runtimeDll) {
@@ -395,6 +426,14 @@ foreach ($plugin in $manifestData.Plugins) {
             $licenseSource = Join-Path $RepoRoot $licenseFile
             if (-not (Test-Path -LiteralPath $licenseSource -PathType Leaf)) {
                 throw "Falta el archivo de licencias de '$($plugin.name)': $licenseSource"
+            }
+        }
+
+        $samplesScriptPath = $null
+        if ($samplesScript) {
+            $samplesScriptPath = Join-Path $RepoRoot $samplesScript
+            if (-not (Test-Path -LiteralPath $samplesScriptPath -PathType Leaf)) {
+                throw "Falta el script de samples de '$($plugin.name)': $samplesScriptPath"
             }
         }
 
@@ -441,6 +480,16 @@ foreach ($plugin in $manifestData.Plugins) {
             $licenseDest = Join-Path $resourcesDir $licenseLeaf
             Copy-Item -LiteralPath $licenseSource -Destination $licenseDest -Force
             Write-Host "  copiado $licenseLeaf -> $licenseDest"
+        }
+
+        if ($samplesScriptPath) {
+            $samplesOutDir = Join-Path (Join-Path $bundlePath 'Contents') (Join-Path 'Resources' 'samples')
+            Write-Host "  preparando samples -> $samplesOutDir"
+            $global:LASTEXITCODE = 0
+            & $samplesScriptPath -OutDir $samplesOutDir
+            if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {
+                throw "El script de samples '$samplesScript' falló para '$($plugin.name)' (exit $LASTEXITCODE)."
+            }
         }
     }
 

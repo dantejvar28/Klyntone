@@ -17,12 +17,12 @@ use std::path::{Path, PathBuf};
 /// Resolves a `.vst3` path (single file or bundle directory) to the DLL that
 /// `LoadLibrary` will actually map.
 pub fn vst3_binary(path: &Path) -> PathBuf {
-    if path.is_dir() {
-        if let Some(stem) = path.file_stem() {
-            let mut binary = path.join("Contents").join("x86_64-win").join(stem);
-            binary.set_extension("vst3");
-            return binary;
-        }
+    if path.is_dir()
+        && let Some(stem) = path.file_stem()
+    {
+        let mut binary = path.join("Contents").join("x86_64-win").join(stem);
+        binary.set_extension("vst3");
+        return binary;
     }
     path.to_path_buf()
 }

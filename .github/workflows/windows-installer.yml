@@ -56,6 +56,7 @@ jobs:
             plugins/klyntone-noctyra/target
             plugins/klyntone-fracture/target
             plugins/klyntone-orchestra/target
+            plugins/klyntone-percussion/target
             plugins/sfizz-sys/target
           key: ${{ runner.os }}-cargo-installer-${{ hashFiles('**/Cargo.lock', 'plugins/*/Cargo.lock') }}
           restore-keys: |
@@ -91,6 +92,14 @@ jobs:
           key: ${{ runner.os }}-klyntone-sfizz-${{ hashFiles('packaging/windows/prepare-sfizz.ps1') }}
           restore-keys: |
             ${{ runner.os }}-klyntone-sfizz-
+
+      - name: Cache percussion samples
+        uses: actions/cache@v4
+        with:
+          path: packaging/windows/.cache/percussion-samples
+          key: ${{ runner.os }}-klyntone-percussion-samples-${{ hashFiles('packaging/percussion/manifest.json', 'packaging/percussion/prepare-samples.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-klyntone-percussion-samples-
 
       - name: WiX version
         shell: pwsh
