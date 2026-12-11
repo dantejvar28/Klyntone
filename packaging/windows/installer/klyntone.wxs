@@ -37,9 +37,21 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/dantejvar28/Klyntone" />
     <Property Id="ARPNOREPAIR" Value="1" />
 
-    <!-- Windows 10 22H2 / Windows 11 x64 (decisión 1). VersionNT 1000 = Win10. -->
+    <!-- Windows 10 22H2 / Windows 11 x64 (decisión 1).
+         VersionNT no es fiable: según el manifiesto de msiexec puede
+         reportar 603 (Win 8.1) en Windows 11. Se lee el build real del
+         registro: Win10 22H2 = 19045, Win11 >= 22000. -->
+    <Property Id="WINDOWS_BUILD_NUMBER">
+      <RegistrySearch
+          Id="WindowsBuildNumber"
+          Root="HKLM"
+          Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+          Name="CurrentBuildNumber"
+          Type="raw"
+          Bitness="always64" />
+    </Property>
     <Launch
-        Condition="Installed OR VersionNT &gt;= 1000"
+        Condition="Installed OR VersionNT &gt;= 1000 OR WINDOWS_BUILD_NUMBER &gt;= 19045"
         Message="Klyntone requiere Windows 10 (22H2) o Windows 11 de 64 bits." />
 
     <StandardDirectory Id="ProgramFiles64Folder">
