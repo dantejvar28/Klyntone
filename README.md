@@ -72,7 +72,9 @@ Capturas en [`docs/screenshots/`](docs/screenshots/).
 - **Empaquetado**: PKGBUILD validado (`.pkg.tar.zst`), AppDir y script de
   AppImage.
 
-## Dependencias del sistema (Arch/CachyOS)
+## Dependencias del sistema
+
+### Arch/CachyOS
 
 ```bash
 sudo pacman -S --needed base-devel rust ffmpeg pkgconf clang \
@@ -80,11 +82,45 @@ sudo pacman -S --needed base-devel rust ffmpeg pkgconf clang \
   sfizz-lib pugixml
 ```
 
+### Windows (x64)
+
+- Windows 10 22H2 / Windows 11 x64.
+- Rust estable (`rustup`) con el target MSVC:
+  ```powershell
+  rustup target add x86_64-pc-windows-msvc
+  ```
+- Visual Studio Build Tools 2022 con la carga **Desktop development with C++** (`link.exe` y Windows SDK).
+- [vcpkg](https://github.com/microsoft/vcpkg) con FFmpeg para `x64-windows`:
+  ```powershell
+  vcpkg install ffmpeg:x64-windows
+  ```
+- PowerShell 7 (`pwsh`) o Windows PowerShell 5.1.
+- *(Opcional, solo para empaquetar el MSI)*: .NET 8 SDK y WiX v4:
+  ```powershell
+  dotnet tool install --global wix --version 4.*
+  ```
+
 ## Compilar y ejecutar
+
+### Linux
 
 ```bash
 cargo build --release --locked
 cargo run -p klyntone-app --release
+```
+
+### Windows (PowerShell)
+
+Exportá las rutas de FFmpeg desde vcpkg (ajustando `C:\vcpkg` si lo instalaste en otra ruta) para que `cargo` enlace las librerías y los ejecutables encuentren las DLLs en runtime:
+
+```powershell
+$vcpkgPrefix = "C:\vcpkg\installed\x64-windows"
+$env:FFMPEG_DIR = $vcpkgPrefix
+$env:PKG_CONFIG_PATH = "$vcpkgPrefix\lib\pkgconfig"
+$env:PATH = "$vcpkgPrefix\bin;$vcpkgPrefix\tools\pkgconf;$env:PATH"
+
+cargo build --release --locked --target x86_64-pc-windows-msvc
+cargo run -p klyntone-app --release --target x86_64-pc-windows-msvc
 ```
 
 ## Uso rápido
@@ -213,6 +249,18 @@ Los iconos de la app (Linux, Windows, macOS y favicon) se generan desde
 
 Los tamaños y archivos incluidos están documentados en
 [`packaging/icons/README.md`](packaging/icons/README.md).
+
+Windows x64 (app, DLLs de FFmpeg, herramientas `ffmpeg.exe`/`rubberband.exe`, plugins VST3 propios, instalador `.msi` con WiX v4 y `.zip` portable en `packaging/windows/out/`):
+
+```powershell
+# Compilar solo los bundles VST3 (descarga libsfizz 1.2.3 automáticamente)
+pwsh -NoProfile -File packaging/windows/build-plugins.ps1
+
+# Build completo: app + dependencias + plugins + MSI + zip portable
+pwsh -NoProfile -File packaging/windows/build-installer.ps1
+```
+
+La documentación completa de empaquetado, parámetros y verificación en Windows está en [`packaging/windows/README.md`](packaging/windows/README.md).
 
 ## Tests
 
