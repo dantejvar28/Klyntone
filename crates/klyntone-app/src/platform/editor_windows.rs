@@ -53,6 +53,9 @@ const PLUGIN_RESIZE_SETTLE: Duration = Duration::from_millis(750);
 const VST2_DEFAULT_SIZE: (i32, i32) = (820, 620);
 /// VST3 editors normally report a size; this is only a fallback.
 const VST3_DEFAULT_SIZE: (i32, i32) = (880, 620);
+/// Upper bounds for one `pump` pass; see [`Win32Window::pump`].
+const PUMP_MAX_MESSAGES: u32 = 32;
+const PUMP_BUDGET: Duration = Duration::from_millis(4);
 const WINDOW_CLASS: &str = "KlyntonePluginEditorWindow";
 
 fn valid_size((width, height): (i32, i32)) -> bool {
@@ -345,21 +348,35 @@ impl Win32Window {
         };
     }
 
-    /// Non-blocking message pump for this window only.
+    /// Bounded message pump for this window only.
     ///
     /// Filtering by `hwnd` keeps eframe's own thread messages untouched.
     /// Messages for the plugin's child windows are still dispatched by the
-    /// eframe/winit loop that owns this thread.  Nothing here ever blocks.
+    /// eframe/winit loop that owns this thread.
+    ///
+    /// The pass is capped by [`PUMP_MAX_MESSAGES`] and [`PUMP_BUDGET`].  A
+    /// plugin editor that repaints continuously (egui/baseview animations
+    /// invalidate the window from inside `WM_PAINT`/`WM_TIMER`) would otherwise
+    /// keep the queue non-empty forever: this loop runs inside the host's
+    /// `ui()`, so the whole UI stopped responding until the window was hidden
+    /// or occluded (observed as `AppHangTransient`, cured by Alt+Tab).
+    /// Whatever is left is dispatched by the winit loop or the next poll.
     fn pump(&mut self) {
         if self.hwnd.is_invalid() {
             return;
         }
+        let deadline = Instant::now() + PUMP_BUDGET;
         let mut message = MSG::default();
-        while unsafe { PeekMessageW(&mut message, self.hwnd, 0, 0, PM_REMOVE) }.as_bool() {
+        let mut handled = 0;
+        while handled < PUMP_MAX_MESSAGES && Instant::now() < deadline {
+            if !unsafe { PeekMessageW(&mut message, self.hwnd, 0, 0, PM_REMOVE) }.as_bool() {
+                break;
+            }
             unsafe {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+            handled += 1;
         }
     }
 

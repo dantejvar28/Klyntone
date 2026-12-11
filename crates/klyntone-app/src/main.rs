@@ -45,6 +45,8 @@ fn main() -> eframe::Result<()> {
         .with_target(false)
         .compact()
         .init();
+    #[cfg(target_os = "windows")]
+    platform::hang_watchdog::start_if_enabled();
 
     let mut initial_project = None;
     let mut autoplay = false;

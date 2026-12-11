@@ -11904,6 +11904,8 @@ impl KlyntoneApp {
 
 impl eframe::App for KlyntoneApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(target_os = "windows")]
+        crate::platform::hang_watchdog::beat();
         let ctx = ui.ctx().clone();
         self.handle_command_palette_shortcut(&ctx);
         if !self.command_palette.open

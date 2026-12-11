@@ -7,6 +7,8 @@
 use std::io;
 use std::path::Path;
 
+#[cfg(target_os = "windows")]
+pub mod hang_watchdog;
 pub mod setup;
 
 /// Whether the Windows VST bridge (yabridge + Wine) applies to this target.
