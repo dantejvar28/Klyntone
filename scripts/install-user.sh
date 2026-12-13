@@ -14,6 +14,7 @@ cd "$root"
 cargo build --release --locked
 
 install -Dm755 target/release/klyntone "$bin_dir/klyntone"
+install -Dm755 target/release/klyntone-mcp "$bin_dir/klyntone-mcp"
 mkdir -p "$apps_dir"
 sed "s|^Exec=klyntone %f|Exec=$bin_dir/klyntone %f|; s|^TryExec=klyntone|TryExec=$bin_dir/klyntone|" \
     packaging/klyntone.desktop > "$apps_dir/klyntone.desktop"
@@ -76,5 +77,5 @@ command -v update-desktop-database >/dev/null && update-desktop-database "$apps_
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$icon_root" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 --noincremental >/dev/null 2>&1 || true
 
-echo "Instalado en $bin_dir/klyntone"
+echo "Instalado en $bin_dir/klyntone y $bin_dir/klyntone-mcp"
 echo "Lanzador: $apps_dir/klyntone.desktop"

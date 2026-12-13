@@ -4,6 +4,7 @@
 
 //! Reusable egui widgets for Klyntone.
 
+pub mod agent_panel;
 pub mod eq_editor;
 pub mod gradient;
 pub mod icons;
@@ -16,6 +17,10 @@ pub mod ui_kit;
 pub mod video_monitor;
 pub mod zoom;
 
+pub use agent_panel::{
+    AgentChatEntry, AgentPanel, AgentPanelAction, AgentPanelState, AgentSettingsDraft,
+    PendingApproval, PresetOption, ProviderOption, ToolCallCardState, ToolCallStatus,
+};
 pub use eq_editor::{
     EqBandValues, EqEditor, EqEditorResponse, EqEditorState, EqParamIds, band_param_ids,
 };

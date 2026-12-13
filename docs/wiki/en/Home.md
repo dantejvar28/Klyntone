@@ -34,6 +34,7 @@ Welcome to the **Klyntone** user guide! Klyntone is a multitrack audio editor wi
 | [04 · Mixer, Effects & Plugins](04-Mixer-Effects-and-Plugins.md) | Mixer strips, bus routing, automation, 26 built-in effects, VST3/VST2/LV2 plugins, and Windows VST bridge |
 | [05 · Sample Editor](05-Sample-Editor.md) | Non-destructive audio editing, normalize, noise reduction, de-hum, de-click, EQ, loudness, and time/pitch stretch |
 | [06 · Export & Shortcuts](06-Export-and-Shortcuts.md) | Exporting audio and MP4 video, plus the complete keyboard shortcuts reference |
+| [07 · AI Agent & MCP](07-AI-Agent-and-MCP.md) | Embedded `Klyntone AI` panel (`Ctrl+Shift+I`), providers (API / Ollama / ACP), roles, and `klyntone-mcp` |
 
 ---
 

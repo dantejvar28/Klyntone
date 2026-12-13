@@ -38,6 +38,7 @@ Ces raccourcis fonctionnent à tout moment dans Klyntone :
 | :--- | :--- |
 | **`Espace`** | Lecture / Pause |
 | **`Ctrl+K`** | **Rechercher des commandes** (ouvre la palette de recherche rapide) |
+| **`Ctrl+Shift+I`** | Afficher / masquer le panneau **Klyntone AI** |
 | **`Ctrl+T`** | **Ajouter une piste** (audio, vidéo, instrument ou bus) |
 | **`Ctrl+O`** | **Ouvrir…** un projet |
 | **`Ctrl+S`** | **Enregistrer** le projet |
@@ -62,4 +63,4 @@ Ces raccourcis fonctionnent à tout moment dans Klyntone :
 
 ---
 
-[← Précédent : Éditeur d'échantillon](05-Sample-Editor.md) · [Accueil du Wiki](Home.md) · [Retour au README (Français)](../../i18n/README.fr.md)
+[← Précédent : Éditeur d'échantillon](05-Sample-Editor.md) · [Accueil du Wiki](Home.md) · [Suivant : Agent IA et MCP →](07-AI-Agent-and-MCP.md) · [Retour au README (Français)](../../i18n/README.fr.md)

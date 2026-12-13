@@ -1,0 +1,24 @@
+[package]
+name = "klyntone-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+klyntone-agent-tools = { path = "../klyntone-agent-tools" }
+klyntone-mcp = { path = "../klyntone-mcp" }
+async-trait = "0.1"
+directories = { workspace = true }
+futures-util = "0.3"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "io-util", "process", "time", "macros", "net"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+klyntone-core = { path = "../klyntone-core" }
+tempfile = "3"

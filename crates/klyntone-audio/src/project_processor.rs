@@ -10,12 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::mix::{MixSnapshot, db_to_linear, pan_gains, render_track_source};
+use crate::processor::{MasterProcessor, ProjectProcessor as ProjectProcessorTrait};
 use arc_swap::ArcSwap;
 use arrayvec::ArrayVec;
-use klyntone_audio::{
-    MasterProcessor, MixSnapshot, ProjectProcessor as ProjectProcessorTrait, db_to_linear,
-    pan_gains, render_track_source,
-};
 use klyntone_core::{
     AutomationLane, AutomationTarget, EffectSlot, MidiClip, PluginFormat, PluginSlotId, Project,
     TrackId, TrackKind,
@@ -1783,11 +1781,11 @@ impl ProjectProcessorTrait for ProjectProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use klyntone_audio::{MixSnapshot, TrackMix};
+    use crate::mix::{MixSnapshot, TrackMix};
     use klyntone_core::{MidiClip, MidiNote, PluginSlotId, Project, TrackKind};
 
     fn dc_snapshot(value: f32) -> MixSnapshot {
-        use klyntone_audio::ClipMix;
+        use crate::mix::ClipMix;
         use std::sync::Arc;
         let mut track = TrackMix::default();
         track.clips.push(ClipMix {
@@ -1851,7 +1849,7 @@ mod tests {
     }
 
     fn impulse_track(position: usize) -> TrackMix {
-        use klyntone_audio::ClipMix;
+        use crate::mix::ClipMix;
         use std::sync::Arc;
         let mut pcm = vec![0.0f32; 48_000];
         pcm[position] = 1.0;
@@ -2410,69 +2408,6 @@ mod tests {
         assert!(
             peak > 1e-5,
             "a live NoteOn with the transport stopped produced silence"
-        );
-    }
-
-    #[test]
-    fn computer_keyboard_note_produces_audio_with_transport_stopped() {
-        let path = std::path::Path::new("/usr/lib/vst/ZynAddSubFX.so");
-        if !path.is_file() {
-            return;
-        }
-        let Some(note) = crate::computer_keyboard::note_for_key(eframe::egui::Key::Z, 4) else {
-            panic!("Z must map to a note");
-        };
-        let mut project = Project::new("computer-keyboard-live", 48_000);
-        let track_id = project.add_track(TrackKind::Instrument, "Instrumento");
-        if let Some(track) = project.track_mut(track_id) {
-            track.instrument = Some(EffectSlot {
-                id: PluginSlotId::new(),
-                name: "ZynAddSubFX".to_string(),
-                format: PluginFormat::Vst2,
-                path: path.to_path_buf(),
-                bypassed: false,
-                state_path: None,
-                builtin: None,
-                params: std::collections::BTreeMap::new(),
-            });
-        }
-        let (mut processor, _param_producer) = ProjectProcessor::new(&project, 1024).unwrap();
-        let mut live_producer = processor
-            .take_live_midi_producer()
-            .expect("the processor exposes a live MIDI producer");
-        live_producer
-            .push(LiveMidiCommand {
-                track: track_id,
-                message: LiveMidiMessage::NoteOn {
-                    channel: 0,
-                    note,
-                    velocity: crate::computer_keyboard::NOTE_VELOCITY,
-                },
-            })
-            .unwrap();
-
-        let snapshot = MixSnapshot {
-            sample_rate: 48_000,
-            master_gain_db: 0.0,
-            tracks: vec![TrackMix::default()],
-        };
-        let mut buffer = vec![0.0f32; 1024];
-        let mut peak = 0.0f32;
-        for _ in 0..8 {
-            processor
-                .process_live(&snapshot, 0, &mut buffer, 512)
-                .unwrap();
-            peak = buffer
-                .iter()
-                .fold(peak, |peak, sample| peak.max(sample.abs()));
-        }
-        assert!(
-            peak.is_finite(),
-            "the computer keyboard note produced non-finite audio"
-        );
-        assert!(
-            peak > 1e-5,
-            "a computer keyboard NoteOn with the transport stopped produced silence"
         );
     }
 

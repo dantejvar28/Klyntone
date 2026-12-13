@@ -37,6 +37,7 @@ Puedes consultar estos atajos en **Configuración → Atajos** o buscar cualquie
 | Atajo | Acción |
 | :--- | :--- |
 | **`Ctrl+K`** | Abrir **Buscar comandos** (búsqueda rápida de cualquier acción) |
+| **`Ctrl+Shift+I`** | Mostrar / ocultar el panel **Klyntone AI** |
 | **`Ctrl+O`** | Abrir proyecto (`Abrir…`) |
 | **`Ctrl+S`** | Guardar proyecto (`Guardar`) |
 | **`Ctrl+T`** | Añadir pista |
@@ -55,4 +56,4 @@ Puedes consultar estos atajos en **Configuración → Atajos** o buscar cualquie
 
 ---
 
-[← Anterior: Editor de muestras](05-Sample-Editor.md) · [Inicio de la Wiki](Home.md) · [Volver al README en español](../../i18n/README.es.md)
+[← Anterior: Editor de muestras](05-Sample-Editor.md) · [Inicio de la Wiki](Home.md) · [Siguiente: Agente AI y MCP →](07-AI-Agent-and-MCP.md) · [Volver al README en español](../../i18n/README.es.md)

@@ -1,0 +1,24 @@
+[package]
+name = "klyntone-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "klyntone-mcp"
+path = "src/main.rs"
+
+[dependencies]
+klyntone-core = { path = "../klyntone-core" }
+klyntone-agent-tools = { path = "../klyntone-agent-tools" }
+directories = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+hound = { workspace = true }
+tempfile = "3"

@@ -18,26 +18,31 @@ Current implementation status: Phases **F0–F3 complete**; **F4–F7 partial**.
 - [Klyntone NOCTYRA Plan](klyntone-noctyra-plan.md)
 - [Klyntone Percussion Plan](klyntone-percussion-plan.md)
 - [Temporal Fracture Docs](temporal-fracture/README.md)
+- [AI Agent Architecture Plan](ai-agent-plan.md)
+- [AI Agent & MCP Guide](ai-agent-guide.md)
 - [Screenshots](screenshots/)
 
 ---
 
 ## 2. Workspace Architecture
 
-`Cargo.toml` defines a Rust 2024 workspace (`resolver = "3"`, version `0.1.0`) composed of 10 crates:
+`Cargo.toml` defines a Rust 2024 workspace (`resolver = "3"`, version `0.1.0`) composed of 13 crates:
 
 | Crate | Role |
 | --- | --- |
-| `klyntone-core` | Core domain types, project model, timeline/clips, serialization |
-| `klyntone-audio` | Audio engine, playback/recording (`cpal`, `alsa`, `hound`, `rtrb`, `arc-swap`) |
+| `klyntone-core` | Core domain types, project model, timeline/clips, grouped undo history, serialization |
+| `klyntone-audio` | Audio engine, playback/recording (`cpal`, `alsa`, `hound`, `rtrb`, `arc-swap`), headless offline rendering (`offline`) |
 | `klyntone-dsp` | Built-in DSP effects, FFT/analyzers (`rustfft`), sample processing |
 | `klyntone-media` | Media decoding/encoding, video track & MP4 export (`ffmpeg-next`) |
 | `klyntone-plugin` | Plugin discovery, hosting (`vst3-host`, `clack-host`/`clack-extensions`), yabridge management |
 | `klyntone-plugin-lv2` | LV2 plugin hosting support |
 | `klyntone-plugin-vst2` | VST2 plugin hosting support (`vst2-sys`) |
-| `klyntone-ui` | `egui` / `eframe` (`wgpu`, `wayland`, `x11`) workspace UI, themes, embedded fonts & icons |
+| `klyntone-ui` | `egui` / `eframe` (`wgpu`, `wayland`, `x11`) workspace UI, embedded AI panel (`agent_panel`), themes, embedded fonts & icons |
 | `klyntone-i18n` | Compile-time validated localization catalog and runtime lookup |
-| `klyntone-app` | Main binary entry point, CLI handling, application wiring |
+| `klyntone-agent-tools` | 43 JSON-Schema validated DAW tools, `ToolRegistry`, `ToolContext`, and audio analyzer (`analyze_audio` / `compare_audio_ab`) |
+| `klyntone-mcp` | Standard MCP server (`klyntone-mcp`, JSON-RPC 2.0 over `stdio`) with `HeadlessExecutor`, `LiveIpcExecutor`, and local IPC transport |
+| `klyntone-agent` | Async AI runtime (`tokio`), `DirectApiBackend` (OpenAI-compatible, Anthropic, Gemini, Ollama), `AcpBackend` (CLI/ACP), OS keyring credentials |
+| `klyntone-app` | Main binary entry point, CLI handling, Live Bridge IPC (`live_bridge`), agent controller (`agent_controller`), application wiring |
 
 ### Bundled Plugins (`plugins/`)
 
@@ -60,7 +65,7 @@ NOCTYRA and Fracture have no external audio library dependencies.
 - **Built-in effects**: 26 native effects organized across three priority tiers (**P0 / P1 / P2**) with virtual knobs, bypass, reset, live parameters, plus spectrum, peak/RMS/LUFS, and tuner analyzers.
 - **Audio I/O & editing**:
   - Import: WAV, FLAC, MP3, OGG, M4A.
-  - Export: WAV (offline export uses the exact same rack, inserts, buses, VSTi, automation, PDC, and Master chain as real-time playback).
+  - Export: WAV (headless offline export via `klyntone_audio::offline` uses the exact same rack, inserts, buses, VSTi, automation, PDC, and Master chain as real-time playback; supports full-project, `Bars`/`Beats`/`Seconds`/`Samples` ranges via `render_project_offline` / `render_project_to_wav`, and per-track stems via `render_project_stems`).
   - Recording: 1–2 inputs, software monitoring, 32-bit float WAV, manual latency compensation.
   - Sample editor: normalize, amplify, fades, reverse, invert, DC offset removal, EQ, compressor, gate, noise reduction, de-hum, de-click, EBU R128 loudness, time-stretch/pitch via Rubber Band, and cut/copy/paste/delete. Edits are written as a new version of the audio.
 - **MIDI / VSTi**: Instrument tracks, MIDI clips, dockable or floating piano roll with persisted geometry, ALSA MIDI input, recording and quantization, real-time VST2/VST3 playback, and offline bounce/export.
@@ -74,6 +79,7 @@ NOCTYRA and Fracture have no external audio library dependencies.
 ### Project Format & Cache
 
 - Versioned JSON project format (`.klyntone`), storing media references, tracks, routing, and `master_effects`.
+- **Undo & grouped transactions**: `klyntone_core::history::ProjectHistory` maintains snapshot-based undo/redo history and supports nested grouped transactions (`begin_transaction`, `commit_transaction`, `rollback_transaction`) so multi-tool AI agent turns revert in a single `Ctrl+Z`.
 - **Autosave & recovery**: automatic project autosave every 30 seconds with crash recovery support.
 - **Project cache**: `<project>.cache/` stores edited audio versions and recorded takes alongside the project file.
 
@@ -125,7 +131,29 @@ Klyntone ships a pinned **yabridge** build (commit `7529c2d`, which includes the
 
 ---
 
-## 6. Icons & Fonts Pipelines
+## 6. AI Agent Ecosystem & Live Bridge IPC
+
+Klyntone provides an end-to-end AI agent stack without coupling `egui` or the real-time audio thread to network I/O or async runtimes. See [AI Agent & MCP Guide](ai-agent-guide.md) for user-facing setup and the full 43-tool reference.
+
+### Architecture
+
+- **`klyntone-agent-tools`**: registers 43 tools in `ToolRegistry` with JSON Schemas covering project/transport/snapshots/undo, tracks/buses, MIDI clips/notes/`midi_transform`, audio clips, mixer/`klyntone-dsp` inserts/master chain, plugin discovery/params/presets, automation curves, offline rendering (`render_range`, `render_stems`, `export_master`), and objective audio analysis (`analyzer.rs`: ITU-R BS.1770-4 / EBU R128 loudness, 4x Kaiser-windowed FIR True Peak, 8192-point Welch FFT 6-band spectrum, stereo & `<150 Hz` low-end phase correlation, sanity diagnostics, and `compare_audio_ab`).
+- **`klyntone-mcp`**: standalone binary exposing the `ToolRegistry` over MCP (JSON-RPC 2.0 on `stdio`) via `HeadlessExecutor` (`--project`, `--render-dir`) or `LiveIpcExecutor` (`--live`, `--socket`).
+- **`klyntone-agent`**: owns a background multi-threaded `tokio` runtime (`AgentRuntime`) decoupled from `egui` via `mpsc` channels (`AgentEvent`). Implements `AgentBackend` across:
+  - `DirectApiBackend`: OpenAI-compatible (OpenAI, OpenRouter, custom endpoints), Anthropic Messages, Google Gemini, and local Ollama (`http://127.0.0.1:11434`).
+  - `AcpBackend`: spawns local ACP CLI agents (`claude --acp`, `codex --acp`, `gemini --experimental-acp`) over JSON-RPC 2.0 `stdio` and automatically injects `klyntone-mcp --live`.
+  - `CredentialStore`: stores API keys in the OS keyring (service `klyntone-agent`) with env var fallbacks (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `KLYNTONE_AGENT_API_KEY_<PROVIDER>`); non-secret settings persist in `agent_config.json`.
+- **Embedded Panel (`klyntone-ui::agent_panel` + `klyntone-app::agent_controller`)**: dockable resizable right-hand panel (`Ctrl+Shift+I` or top bar `AI` toggle) displaying automatic selection chips, role presets (`General`, `Compose`, `Sound Design / FX`, `Mix`, `Master`), approval banners (`Auto` vs `Confirm destructive`), collapsible tool-call cards, and per-turn undo.
+
+### Live Bridge IPC (`klyntone-app::live_bridge`)
+
+- Starts automatically with `klyntone` (or on an explicit path via `--live-socket <PATH>`), writing session discovery metadata (`endpoint`, UUID v4 `token`, `pid`) to `~/.cache/klyntone/live-session.json` on Linux (overridable via `KLYNTONE_LIVE_SESSION`; token overridable via `KLYNTONE_LIVE_TOKEN`).
+- Transport uses a `0o600` Unix domain socket on Unix or a `127.0.0.1:<port>` loopback TCP socket on Windows, carrying newline-delimited authenticated JSON envelopes (`IpcRequestEnvelope`).
+- Queued commands are drained on the main UI thread in `KlyntoneApp::ui()`, keeping the real-time audio engine lock-free (`rtrb` / `arc-swap`), wrapping agent turns in `ProjectHistory` transactions, injecting `SelectionContext`, and attaching monitoring safety warnings when gain exceeds `+12.0 dB` or jumps unsafely without an active master limiter.
+
+---
+
+## 7. Icons & Fonts Pipelines
 
 ### UI Icons
 
@@ -152,7 +180,7 @@ Because `egui` does not apply variable-font weight axes reliably, Klyntone embed
 
 ---
 
-## 7. Build Dependencies & Packaging
+## 8. Build Dependencies & Packaging
 
 ### Linux (Arch / Manjaro / CachyOS)
 
@@ -229,7 +257,7 @@ See [`packaging/windows/README.md`](../packaging/windows/README.md) for full par
 
 ---
 
-## 8. CLI Usage & Automated Tests
+## 9. CLI Usage & Automated Tests
 
 ### CLI Flags
 
@@ -240,9 +268,16 @@ klyntone my-project.klyntone
 # Open and start playback immediately
 klyntone --play my-project.klyntone
 
+# Override the Live Bridge IPC socket path
+klyntone --live-socket /tmp/klyntone-live.sock
+
 # Headless audio/video export
 klyntone --project my-project.klyntone --export-audio output.wav
 klyntone --project my-project.klyntone --export-video output.mp4
+
+# Standalone MCP server (Headless & Live modes)
+klyntone-mcp --project my-project.klyntone --render-dir /tmp/renders
+klyntone-mcp --live
 ```
 
 ### Verification Commands
@@ -255,6 +290,6 @@ cargo fmt --all -- --check
 
 ---
 
-## 9. License
+## 10. License
 
 Klyntone is licensed under **GPL-3.0-or-later**. See [`LICENSE`](../LICENSE) and [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md).

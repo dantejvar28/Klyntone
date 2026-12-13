@@ -11,6 +11,9 @@ members = [
     "crates/klyntone-ui",
     "crates/klyntone-i18n",
     "crates/klyntone-app",
+    "crates/klyntone-agent-tools",
+    "crates/klyntone-mcp",
+    "crates/klyntone-agent",
 ]
 
 [workspace.package]

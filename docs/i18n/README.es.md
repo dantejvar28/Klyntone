@@ -13,7 +13,7 @@
 
 [English](../../README.md) · [Français](README.fr.md) · **Español** · [中文 (简体)](README.zh.md)
 
-[⬇️ Descargas (Releases)](https://github.com/dantejvar28/Klyntone/releases) · [📖 Wiki de Usuario](../../docs/wiki/es/Home.md) · [⚙️ Documentación Técnica (EN)](../../docs/TECHNICAL.md)
+[⬇️ Descargas (Releases)](https://github.com/dantejvar28/Klyntone/releases) · [📖 Wiki de Usuario](../../docs/wiki/es/Home.md) · [🤖 Agente AI y MCP (EN)](../../docs/ai-agent-guide.md) · [⚙️ Documentación Técnica (EN)](../../docs/TECHNICAL.md)
 
 </div>
 
@@ -43,6 +43,7 @@ Klyntone está diseñado para editar audio junto con video en un entorno de escr
 | 🎛️ **Efectos e Instrumentos integrados** | 26 efectos nativos (ecualización, dinámica, analizadores, afinador) y tres instrumentos VST3 incluidos: **Klyntone Orchestra** (sampler sfizz), **Klyntone NOCTYRA** (sintetizador de 8 voces de inspiración analógica) y **Klyntone Fracture** (sintetizador cinematográfico de 16 voces). |
 | 🔌 **Soporte abierto de plugins** | Alojamiento en tiempo real de plugins VST2, VST3 y LV2 con editores nativos flotantes, inserciones por pista/bus/Master, compensación de latencia (PDC) y puente integrado para VST de Windows mediante **yabridge** en Linux. |
 | 🎹 **MIDI y Piano Roll** | Piano Roll acoplable o flotante con geometría persistente, entrada MIDI por hardware, interpretación con teclado de computadora, grabación y cuantización. |
+| 🤖 **Agente AI integrado y MCP** | Panel de chat AI acoplable (`Ctrl+Shift+I`) con 43 herramientas de DAW, análisis de audio ("Oídos del agente"), proveedores API directa / Ollama / ACP CLI y servidor independiente `klyntone-mcp`. |
 | 🌍 **Interfaz multilingüe** | Interfaz y documentación completas disponibles en **English**, **Français**, **Español** y **中文 (简体)**. |
 
 ---
@@ -125,6 +126,17 @@ Consulta [packaging/windows/README.md](../../packaging/windows/README.md) para v
    cargo build --release --locked --target x86_64-pc-windows-msvc
    cargo run -p klyntone-app --release --target x86_64-pc-windows-msvc
    ```
+
+---
+
+## Agente AI y MCP
+
+Klyntone incorpora el asistente embebido **Klyntone AI** y un servidor estándar **MCP (`klyntone-mcp`)** respaldados por 43 herramientas estructuradas de DAW (composición MIDI, DSP nativo y plugins VST/LV2, automatización, render offline y análisis objetivo de audio BS.1770-4 / FFT):
+
+- **Panel de chat embebido**: Pulsa el botón **`AI`** en la barra superior o **`Ctrl+Shift+I`**. Compatible con **OpenAI**, **Anthropic**, **Google Gemini**, **OpenRouter**, **Ollama** local y CLIs **ACP** (**Claude Code**, **Codex CLI**, **Gemini / Antigravity**), con roles musicales (*General*, *Compose*, *Sound Design / FX*, *Mix*, *Master*), almacenamiento seguro de claves en el keyring del sistema, confirmación opcional de acciones destructivas y deshacer por turno (`Ctrl+Z`).
+- **MCP externo (`klyntone-mcp`)**: Conecta **T3 Code**, **Claude Desktop** u otros clientes MCP por `stdio` en modo **Live** (`klyntone-mcp --live`) para editar en vivo una sesión abierta de Klyntone, o en modo **Headless** (`klyntone-mcp --project ...`) para edición y renderizado automatizados.
+
+Consulta **[docs/ai-agent-guide.md](../../docs/ai-agent-guide.md)** *(en inglés)* para ver la configuración detallada, ejemplos de MCP y la tabla completa de herramientas.
 
 ---
 

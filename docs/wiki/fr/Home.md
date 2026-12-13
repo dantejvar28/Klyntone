@@ -30,6 +30,8 @@ Avec Klyntone, vous pouvez par exemple :
    Normaliser, réduire le bruit, égaliser, compresser, inverser ou modifier la durée et la hauteur d'un clip audio sans risque.
 6. **[Exportation et raccourcis](06-Export-and-Shortcuts.md)**
    Exporter votre mixage en audio (WAV, FLAC…) ou en vidéo (MP4), et retrouver tous les raccourcis clavier essentiels.
+7. **[Agent IA et MCP](07-AI-Agent-and-MCP.md)**
+   Panneau intégré `Klyntone AI` (`Ctrl+Shift+I`), fournisseurs (API / Ollama / ACP), rôles musicaux et serveur `klyntone-mcp`.
 
 ---
 

@@ -1,3 +1,4 @@
+mod agent_controller;
 mod app;
 mod automation_editor;
 mod catalog;
@@ -6,7 +7,7 @@ mod editor_control_bar;
 mod export_job;
 mod export_settings;
 mod import;
-mod master_fx;
+mod live_bridge;
 #[cfg(target_os = "linux")]
 mod midi_input;
 #[cfg(not(target_os = "linux"))]
@@ -18,10 +19,8 @@ mod native_editor;
 #[path = "platform/editor_windows.rs"]
 mod native_editor;
 mod platform;
-mod plugin_instances;
-mod plugin_state;
 mod project_load;
-mod project_processor;
+pub(crate) use klyntone_audio::{plugin_instances, plugin_state, project_processor};
 mod screen_keyboard;
 mod settings;
 mod setup_check;
@@ -65,11 +64,15 @@ fn main() -> eframe::Result<()> {
     let mut master_plugin: Option<String> = None;
     let mut export_audio: Option<PathBuf> = None;
     let mut export_video: Option<PathBuf> = None;
+    let mut live_socket: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--project" | "-p" => {
                 initial_project = args.next().map(PathBuf::from);
+            }
+            "--live-socket" => {
+                live_socket = args.next().map(PathBuf::from);
             }
             "--play" => {
                 autoplay = true;
@@ -199,7 +202,7 @@ fn main() -> eframe::Result<()> {
         "Klyntone",
         options,
         Box::new(move |cc| {
-            let mut app = KlyntoneApp::new(cc, initial_project);
+            let mut app = KlyntoneApp::new(cc, initial_project, live_socket);
             if sample_editor {
                 app.open_first_clip_editor();
             }

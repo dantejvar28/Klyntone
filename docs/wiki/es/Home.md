@@ -20,6 +20,7 @@
 | [4. Mezclador, efectos y plugins](04-Mixer-Effects-and-Plugins.md) | Ajustar volumen y panorama, usar buses de mezcla, añadir efectos integrados y cargar plugins VST2/VST3/LV2 (incluidos los sintetizadores incluidos). |
 | [5. Editor de muestras](05-Sample-Editor.md) | Corregir y transformar clips de audio: normalizar, limpiar ruido, ajustar tiempo y tono, aplicar fundidos y ecualizar de forma segura. |
 | [6. Exportación y atajos](06-Export-and-Shortcuts.md) | Exportar tu mezcla en WAV, FLAC, MP3 u OGG, exportar el video con el audio nuevo y consultar la tabla completa de atajos de teclado. |
+| [7. Agente AI y MCP](07-AI-Agent-and-MCP.md) | Panel embebido `Klyntone AI` (`Ctrl+Shift+I`), proveedores (API / Ollama / ACP), roles musicales y servidor `klyntone-mcp`. |
 
 ## Primeros pasos rápidos
 

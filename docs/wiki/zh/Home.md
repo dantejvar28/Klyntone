@@ -26,6 +26,8 @@
    对单个音频片段进行标准化、降噪、去爆音、均衡、压缩以及时间拉伸与变调处理。
 6. **[导出成品与快捷键速查](06-Export-and-Shortcuts.md)**
    导出 WAV/FLAC 音频或封装新音频的 MP4 视频，并查看常用快捷键一览表。
+7. **[AI 助手与 MCP](07-AI-Agent-and-MCP.md)**
+   内置 `Klyntone AI` 聊天面板（`Ctrl+Shift+I`）、提供商配置（API / Ollama / ACP）、音乐角色与 `klyntone-mcp`。
 
 ---
 

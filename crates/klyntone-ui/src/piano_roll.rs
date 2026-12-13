@@ -488,6 +488,10 @@ impl PianoRoll {
         &self.notes
     }
 
+    pub fn selected_note_ids(&self) -> Vec<MidiNoteId> {
+        self.selected.iter().copied().collect()
+    }
+
     pub fn target(&self) -> Option<(TrackId, ClipId)> {
         Some((self.track_id?, self.clip_id?))
     }

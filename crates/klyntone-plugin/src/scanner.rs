@@ -40,6 +40,7 @@ const INSTRUMENT_HINTS: &[&str] = &[
     "drum",
     "percussion",
     "fracture",
+    "noctyra",
 ];
 
 /// Discovers plugins in a set of directories without loading plugin code.
@@ -351,6 +352,7 @@ mod tests {
         assert!(name_suggests_instrument("Zebralette(x64)"));
         // Klyntone Fracture is a synth; its bundle name has no other hint.
         assert!(name_suggests_instrument("Klyntone Fracture"));
+        assert!(name_suggests_instrument("Klyntone Noctyra"));
         assert!(name_suggests_instrument("Klyntone Percussion"));
     }
 }

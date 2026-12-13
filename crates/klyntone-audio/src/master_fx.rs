@@ -15,7 +15,7 @@ use crate::plugin_instances::{
     PluginInstances, SharedLv2, SharedPlugin, SharedVst2, SharedVst3, load_for_slot,
     process_vst3_frames, vst3_buffers,
 };
-use klyntone_audio::MasterProcessor;
+use crate::processor::MasterProcessor;
 use klyntone_core::{EffectSlot, PluginFormat};
 
 /// Block size used by [`MasterPluginChain::new`] in tests.
@@ -353,7 +353,7 @@ impl Lv2Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use klyntone_audio::MasterProcessor;
+    use crate::processor::MasterProcessor;
     use klyntone_core::PluginSlotId;
 
     #[test]

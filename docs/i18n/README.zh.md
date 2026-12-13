@@ -13,7 +13,7 @@
 
 [English](../../README.md) · [Français](README.fr.md) · [Español](README.es.md) · **中文 (简体)**
 
-[⬇️ 下载发布版 (Releases)](https://github.com/dantejvar28/Klyntone/releases) · [📖 用户百科 (Wiki)](../../docs/wiki/zh/Home.md) · [⚙️ 技术文档 (EN)](../../docs/TECHNICAL.md)
+[⬇️ 下载发布版 (Releases)](https://github.com/dantejvar28/Klyntone/releases) · [📖 用户百科 (Wiki)](../../docs/wiki/zh/Home.md) · [🤖 AI 助手与 MCP (EN)](../../docs/ai-agent-guide.md) · [⚙️ 技术文档 (EN)](../../docs/TECHNICAL.md)
 
 </div>
 
@@ -43,6 +43,7 @@ Klyntone 专为在原生桌面工作区中协同编辑视频与音频而设计�
 | 🎛️ **内置效果器与音源插件** | 内置 26 款原生效果器（均衡、动态、频谱分析、调音器），并附带三款 VST3 乐器：**Klyntone Orchestra**（sfizz 采样器）、**Klyntone NOCTYRA**（8 复音模拟风格合成器）与 **Klyntone Fracture**（16 复音电影感合成器）。 |
 | 🔌 **开放的插件生态** | 实时宿主支持 VST2、VST3 与 LV2，提供独立浮动原生界面、轨道/总线/总输出插槽、插件延迟补偿（PDC），并在 Linux 下内置基于 **yabridge** 的 Windows VST 桥接管理。 |
 | 🎹 **MIDI 与钢琴卷帘** | 支持停靠或浮动且记忆窗口位置的钢琴卷帘、硬件 MIDI 输入、电脑键盘演奏、实时录制与量化。 |
+| 🤖 **内置 AI 助手与 MCP** | 可停靠 AI 聊天面板（`Ctrl+Shift+I`），提供 43 个 DAW 工具、音频分析（“Agent Ears”）、直连 API / Ollama / ACP CLI 及独立 `klyntone-mcp` 服务器。 |
 | 🌍 **多语言界面** | 界面与文档完整支持 **English**、**Français**、**Español** 与 **中文 (简体)**。 |
 
 ---
@@ -125,6 +126,17 @@ pwsh -NoProfile -File packaging/windows/build-installer.ps1
    cargo build --release --locked --target x86_64-pc-windows-msvc
    cargo run -p klyntone-app --release --target x86_64-pc-windows-msvc
    ```
+
+---
+
+## AI 助手与 MCP
+
+Klyntone 内置了 **Klyntone AI** 聊天助手与独立的 **MCP 服务器（`klyntone-mcp`）**，提供 43 个结构化 DAW 工具（MIDI 编曲、内置 DSP 与 VST/LV2 插件控制、自动化、离线渲染以及 BS.1770-4 / FFT 客观音频分析）：
+
+- **内置聊天面板**：点击顶部栏 **`AI`** 按钮或按 **`Ctrl+Shift+I`** 打开。支持 **OpenAI**、**Anthropic**、**Google Gemini**、**OpenRouter**、本地 **Ollama** 以及本地 **ACP** 命令行代理（**Claude Code**、**Codex CLI**、**Gemini / Antigravity**），配备音乐角色预设（*General*、*Compose*、*Sound Design / FX*、*Mix*、*Master*）、系统密钥链凭证存储、破坏性操作确认以及单步整轮撤销（`Ctrl+Z`）。
+- **外部 MCP（`klyntone-mcp`）**：通过 `stdio` 连接 **T3 Code**、**Claude Desktop** 或任意 MCP 客户端——可使用 **Live 模式**（`klyntone-mcp --live`）实时控制正在运行的 Klyntone 窗口，或使用 **Headless 无头模式**（`klyntone-mcp --project ...`）进行自动化批处理与渲染。
+
+配置说明、MCP 示例与完整工具列表请参阅 **[docs/ai-agent-guide.md](../../docs/ai-agent-guide.md)**（英文）。
 
 ---
 

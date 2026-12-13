@@ -19,6 +19,9 @@ klyntone-ui = { path = "../klyntone-ui" }
 klyntone-i18n = { path = "../klyntone-i18n" }
 klyntone-plugin-vst2 = { path = "../klyntone-plugin-vst2" }
 klyntone-plugin-lv2 = { path = "../klyntone-plugin-lv2" }
+klyntone-agent = { path = "../klyntone-agent" }
+klyntone-agent-tools = { path = "../klyntone-agent-tools" }
+klyntone-mcp = { path = "../klyntone-mcp" }
 vst3-host = { workspace = true, default-features = false, features = ["process-isolation"] }
 eframe = { workspace = true }
 egui = { workspace = true }
@@ -46,3 +49,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["sync"] }

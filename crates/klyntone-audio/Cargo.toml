@@ -12,6 +12,15 @@ parking_lot = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 hound = { workspace = true }
+arrayvec = { workspace = true }
+klyntone-core = { path = "../klyntone-core" }
+klyntone-dsp = { path = "../klyntone-dsp" }
+klyntone-media = { path = "../klyntone-media" }
+klyntone-plugin = { path = "../klyntone-plugin" }
+klyntone-plugin-vst2 = { path = "../klyntone-plugin-vst2" }
+klyntone-plugin-lv2 = { path = "../klyntone-plugin-lv2" }
+vst3-host = { workspace = true, default-features = false, features = ["process-isolation"] }
 
 [dev-dependencies]
 approx = "0.5"
+tempfile = "3"

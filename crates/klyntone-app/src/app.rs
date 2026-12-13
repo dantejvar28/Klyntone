@@ -10,9 +10,8 @@ use serde::{Deserialize, Serialize};
 use eframe::egui;
 use egui::{Align, Color32, CornerRadius, Frame, Layout, RichText, Sense, Stroke, TextStyle, Vec2};
 use klyntone_audio::{
-    AudioEngine, ClipMix, EngineConfig, EngineHandle, InputConfig, InputEngine, InputHandle,
-    MixSnapshot, ProjectProcessor as ProjectProcessorTrait, TrackMix, list_input_devices,
-    list_output_devices,
+    AudioEngine, EngineConfig, EngineHandle, InputConfig, InputEngine, InputHandle, MixSnapshot,
+    list_input_devices, list_output_devices,
 };
 use klyntone_core::{
     Asset, AssetId, AssetKind, AutomationLaneId, AutomationTarget, Clip, ClipId, EffectSlot,
@@ -30,14 +29,15 @@ use klyntone_plugin::{
     render_plugin_offline, render_vst2_instrument_offline,
 };
 use klyntone_ui::{
-    EqBandValues, EqEditor, EqEditorState, IconSet, Knob, PianoRoll, PreviewEvent, SampleEditor,
-    TimelineAction, TimelineState, TimelineWidget, VideoMonitor, VideoPanelPosition, apply_theme,
-    clamp_track_height, icon_button, icon_button_framed, icon_label, master_volume, paint_badge,
-    paint_horizontal_gradient, paint_icon, paint_vertical_gradient, theme, ui_kit,
+    AgentPanel, EqBandValues, EqEditor, EqEditorState, IconSet, Knob, PianoRoll, PreviewEvent,
+    SampleEditor, TimelineAction, TimelineState, TimelineWidget, VideoMonitor, VideoPanelPosition,
+    apply_theme, clamp_track_height, icon_button, icon_button_framed, icon_label, master_volume,
+    paint_badge, paint_horizontal_gradient, paint_icon, paint_vertical_gradient, theme, ui_kit,
     zoom_slider_sized,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::agent_controller::AgentController;
 use crate::automation_editor::{
     AutomationEditorAction, AutomationEditorState, show_automation_curve,
 };
@@ -48,9 +48,10 @@ use crate::export_settings::{
     BITRATES_KBPS, ExportChannels, ExportFormat, ExportSettings, MAX_FLAC_COMPRESSION, SAMPLE_RATES,
 };
 use crate::import::{ImportFailure, ImportJob, ImportKind, ImportMessage, ImportedMedia};
+use crate::live_bridge::LiveBridge;
 use crate::midi_input::{self, MidiEvent, MidiInputConfig, MidiInputEngine, MidiInputHandle};
 use crate::native_editor::NativeEditor;
-use crate::plugin_instances::{PluginInstances, SharedPlugin, load_for_slot};
+use crate::plugin_instances::{PluginInstances, SharedPlugin};
 use crate::project_load::{
     LoadedAsset, LoadedProject, ProjectLoadFailure, ProjectLoadJob, ProjectLoadMessage,
 };
@@ -733,211 +734,27 @@ enum ProjectLoadPurpose {
     RecoverAutosave { original: Option<PathBuf> },
 }
 
-fn audio_envelope(points: &[klyntone_core::EnvelopePoint]) -> Vec<klyntone_audio::EnvelopePoint> {
-    points
-        .iter()
-        .map(|point| klyntone_audio::EnvelopePoint {
-            position: point.position,
-            value: point.value,
-        })
-        .collect()
-}
-
 fn build_mix_snapshot(
     project: &Project,
     audio_cache: &AudioCache,
     asset_channels: &ChannelMap,
 ) -> MixSnapshot {
-    let audible = project.mix_audible_tracks();
-    let tracks = project
-        .tracks
-        .iter()
-        .filter(|track| {
-            matches!(
-                track.kind,
-                TrackKind::Audio | TrackKind::Instrument | TrackKind::Bus
-            )
-        })
-        .map(|track| {
-            let clips = track
-                .clips
-                .iter()
-                .filter_map(|clip| {
-                    let pcm = audio_cache.get(&clip.asset_id)?.clone();
-                    let channels = *asset_channels.get(&clip.asset_id).unwrap_or(&2);
-                    Some(ClipMix {
-                        start: clip.start,
-                        offset: clip.offset,
-                        duration: clip.duration,
-                        fade_in: clip.fade_in,
-                        fade_out: clip.fade_out,
-                        gain_db: clip.gain_db,
-                        volume_envelope: audio_envelope(&clip.volume_envelope),
-                        pan_envelope: audio_envelope(&clip.pan_envelope),
-                        channels,
-                        pcm,
-                    })
-                })
-                .collect();
-            TrackMix {
-                gain_db: track.gain_db,
-                pan: track.pan,
-                muted: track.muted || !audible.contains(&track.id),
-                clips,
-            }
-        })
-        .collect();
-
-    MixSnapshot {
-        sample_rate: project.sample_rate,
-        master_gain_db: project.master_gain_db,
-        tracks,
-    }
+    let assets =
+        klyntone_audio::DecodedAssets::from_maps(audio_cache.clone(), asset_channels.clone());
+    klyntone_audio::build_mix_snapshot(project, &assets)
 }
 
-/// External plugin slots the offline render will open, in project order.
-///
-/// Mirrors the processor graph: instrument slots always load, and effect slots
-/// load only when they are not bypassed. Built-in effects come from the DSP
-/// catalog and need no instance.
+#[cfg(test)]
 fn render_plugin_slots(project: &Project) -> Vec<EffectSlot> {
-    let mut slots = Vec::new();
-    for track in project.tracks.iter().filter(|track| {
-        matches!(
-            track.kind,
-            TrackKind::Audio | TrackKind::Instrument | TrackKind::Bus
-        )
-    }) {
-        if let Some(instrument) = &track.instrument
-            && instrument.builtin.is_none()
-        {
-            slots.push(instrument.clone());
-        }
-        for effect in &track.effects {
-            if effect.builtin.is_none() && !effect.bypassed {
-                slots.push(effect.clone());
-            }
-        }
-    }
-    for effect in &project.master_effects {
-        if effect.builtin.is_none() && !effect.bypassed {
-            slots.push(effect.clone());
-        }
-    }
-    slots
+    klyntone_audio::render_plugin_slots(project, true)
 }
 
-/// Directory where sidecars live for slots without an explicit `state_path`.
-fn plugin_state_cache_dir(project_path: Option<&Path>) -> PathBuf {
-    project_path
-        .and_then(Path::parent)
-        .map(|parent| parent.join(".klyntone.cache").join("plugin-state"))
-        .unwrap_or_else(|| std::env::temp_dir().join("klyntone-plugin-state"))
-}
-
-/// Sidecar file holding a slot's opaque state.
-///
-/// An explicit `state_path` wins; a relative one resolves against the project
-/// file. Slots without one use the app's cache directory, matching what
-/// playback saves and restores.
 fn plugin_state_sidecar(slot: &EffectSlot, project_path: Option<&Path>) -> Option<PathBuf> {
-    if let Some(path) = &slot.state_path {
-        if path.is_absolute() {
-            return Some(path.clone());
-        }
-        return project_path
-            .and_then(Path::parent)
-            .map(|parent| parent.join(path));
-    }
-    Some(plugin_state_cache_dir(project_path).join(crate::plugin_state::state_file_name(slot.id)))
+    klyntone_audio::plugin_state_sidecar(slot, project_path)
 }
 
-/// One external plugin to open for an offline render and the state to apply.
-#[derive(Debug, Clone, PartialEq)]
-struct ExportPluginState {
-    slot: EffectSlot,
-    state: Option<Vec<u8>>,
-}
-
-/// Chooses the state blob for every plugin the render will open.
-///
-/// Memory (the live instances' serialised state) wins over the sidecar on
-/// disk, so an export made while the project is open matches what is being
-/// heard. A missing sidecar is not an error: the plugin opens with its
-/// defaults, exactly like a project that never saved state. A sidecar that
-/// exists but cannot be read is reported and skipped instead of aborting the
-/// export.
-fn plan_export_plugin_states(
-    slots: &[EffectSlot],
-    project_path: Option<&Path>,
-    memory: &HashMap<PluginSlotId, Vec<u8>>,
-    mut read_sidecar: impl FnMut(&Path) -> Result<Vec<u8>, String>,
-) -> Vec<ExportPluginState> {
-    slots
-        .iter()
-        .map(|slot| {
-            let state = if let Some(data) = memory.get(&slot.id) {
-                Some(data.clone())
-            } else {
-                plugin_state_sidecar(slot, project_path)
-                    .filter(|path| path.is_file())
-                    .and_then(|path| match read_sidecar(&path) {
-                        Ok(data) => Some(data),
-                        Err(error) => {
-                            tracing::warn!(
-                                %error,
-                                path = %path.display(),
-                                plugin = %slot.name,
-                                "no se pudo leer el estado del plugin para el export"
-                            );
-                            None
-                        }
-                    })
-            };
-            ExportPluginState {
-                slot: slot.clone(),
-                state,
-            }
-        })
-        .collect()
-}
-
-/// Opens one private instance per external slot used by the render and applies
-/// the state chosen by [`plan_export_plugin_states`].
-///
-/// The registry is local to the export: the live engine keeps its own
-/// instances, so rendering offline can neither lock nor mutate playback.
-fn prepare_export_instances(
-    project: &Project,
-    block_frames: usize,
-    plan: &[ExportPluginState],
-) -> Result<PluginInstances, String> {
-    let instances = PluginInstances::default();
-    for entry in plan {
-        let slot = &entry.slot;
-        let plugin = load_for_slot(
-            slot.id,
-            slot.format,
-            &slot.path,
-            &slot.params,
-            project.sample_rate,
-            block_frames,
-            Some(&instances),
-        )?;
-        let Some(state) = &entry.state else {
-            continue;
-        };
-        if let Err(error) = plugin.load_state(state) {
-            tracing::warn!(
-                %error,
-                plugin = %slot.name,
-                format = ?slot.format,
-                "no se pudo restaurar el estado del plugin para el export; se usa su sonido por defecto"
-            );
-        }
-    }
-    Ok(instances)
-}
+#[cfg(test)]
+use klyntone_audio::{plan_export_plugin_states, prepare_export_instances};
 
 /// Renders the project with private, state-restored instances, then drops them.
 fn render_project_mix_with_plugin_state(
@@ -946,19 +763,22 @@ fn render_project_mix_with_plugin_state(
     project_path: Option<&Path>,
     memory: &HashMap<PluginSlotId, Vec<u8>>,
 ) -> Result<(Vec<f32>, u16), String> {
-    const BLOCK_FRAMES: usize = 512;
-    if project.duration_samples().max(0) == 0 {
-        return Ok((Vec::new(), 2));
-    }
-    let slots = render_plugin_slots(project);
-    let plan = plan_export_plugin_states(
-        &slots,
-        project_path,
-        memory,
-        crate::plugin_state::load_state_file,
-    );
-    let instances = prepare_export_instances(project, BLOCK_FRAMES, &plan)?;
-    render_project_mix_blocks_with_instances(project, snapshot, BLOCK_FRAMES, Some(&instances))
+    let options = klyntone_audio::OfflineRenderOptions {
+        project_path: project_path.map(Path::to_path_buf),
+        plugin_states: memory.clone(),
+        ..Default::default()
+    };
+    klyntone_audio::render_project_with_control(
+        project,
+        None,
+        Some(snapshot),
+        &options,
+        None,
+        None,
+        |_| {},
+    )
+    .map(|rendered| (rendered.samples, rendered.channels))
+    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -966,8 +786,11 @@ fn render_project_mix(
     project: &Project,
     snapshot: &MixSnapshot,
 ) -> Result<(Vec<f32>, u16), String> {
-    const BLOCK_FRAMES: usize = 512;
-    render_project_mix_blocks(project, snapshot, BLOCK_FRAMES)
+    render_project_mix_blocks(
+        project,
+        snapshot,
+        klyntone_audio::DEFAULT_OFFLINE_BLOCK_FRAMES,
+    )
 }
 
 /// Renders the project in blocks of `block_frames` samples.
@@ -982,16 +805,7 @@ fn render_project_mix_blocks(
     snapshot: &MixSnapshot,
     block_frames: usize,
 ) -> Result<(Vec<f32>, u16), String> {
-    render_project_mix_blocks_with_instances(project, snapshot, block_frames, None)
-}
-
-fn render_project_mix_blocks_with_instances(
-    project: &Project,
-    snapshot: &MixSnapshot,
-    block_frames: usize,
-    instances: Option<&PluginInstances>,
-) -> Result<(Vec<f32>, u16), String> {
-    render_project_mix_blocks_controlled(project, snapshot, block_frames, instances, None, |_| {})
+    render_project_mix_blocks_controlled(project, snapshot, block_frames, None, None, |_| {})
 }
 
 /// Renders the whole project to interleaved `f32` samples for an export.
@@ -1008,67 +822,66 @@ pub(crate) fn render_project_mix_for_export(
     cancel: &AtomicBool,
     on_progress: impl FnMut(f32),
 ) -> Result<(Vec<f32>, u16), String> {
-    const BLOCK_FRAMES: usize = 512;
-    if project.duration_samples().max(0) == 0 {
-        return Ok((Vec::new(), 2));
-    }
-    let slots = render_plugin_slots(project);
-    let plan = plan_export_plugin_states(
-        &slots,
-        project_path,
-        memory,
-        crate::plugin_state::load_state_file,
-    );
-    let instances = prepare_export_instances(project, BLOCK_FRAMES, &plan)?;
-    render_project_mix_blocks_controlled(
+    let options = klyntone_audio::OfflineRenderOptions {
+        project_path: project_path.map(Path::to_path_buf),
+        plugin_states: memory.clone(),
+        ..Default::default()
+    };
+    klyntone_audio::render_project_with_control(
         project,
-        snapshot,
-        BLOCK_FRAMES,
-        Some(&instances),
+        None,
+        Some(snapshot),
+        &options,
+        None,
         Some(cancel),
         on_progress,
     )
+    .map(|rendered| (rendered.samples, rendered.channels))
+    .map_err(|error| match error {
+        klyntone_audio::OfflineRenderError::Cancelled => {
+            tr(TextKey::PanelCliExportCancelled).to_string()
+        }
+        other => other.to_string(),
+    })
 }
 
+#[cfg(test)]
 fn render_project_mix_blocks_controlled(
     project: &Project,
     snapshot: &MixSnapshot,
     block_frames: usize,
     instances: Option<&PluginInstances>,
     cancel: Option<&AtomicBool>,
-    mut on_progress: impl FnMut(f32),
+    on_progress: impl FnMut(f32),
 ) -> Result<(Vec<f32>, u16), String> {
-    let block_frames = block_frames.max(1);
-    let duration = project.duration_samples().max(0);
-    let channels = 2usize;
-    if duration == 0 {
-        return Ok((vec![0.0; 0], channels as u16));
-    }
-    let (mut processor, _params) = match instances {
-        Some(instances) => ProjectProcessor::new_with_instances(project, block_frames, instances)?,
-        None => ProjectProcessor::new(project, block_frames)?,
+    let default_instances;
+    let resolved_instances = match instances {
+        Some(instances) => instances,
+        None => {
+            default_instances = PluginInstances::default();
+            &default_instances
+        }
     };
-    let latency = processor.latency_samples() as i64;
-    let render_samples = duration.saturating_add(latency);
-    let mut rendered = vec![0.0f32; render_samples as usize * channels];
-    let mut position = 0i64;
-    while position < render_samples {
-        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-            return Err(tr(TextKey::PanelCliExportCancelled).to_string());
+    let options = klyntone_audio::OfflineRenderOptions {
+        block_frames,
+        ..Default::default()
+    };
+    klyntone_audio::render_project_with_control(
+        project,
+        None,
+        Some(snapshot),
+        &options,
+        Some(resolved_instances),
+        cancel,
+        on_progress,
+    )
+    .map(|rendered| (rendered.samples, rendered.channels))
+    .map_err(|error| match error {
+        klyntone_audio::OfflineRenderError::Cancelled => {
+            tr(TextKey::PanelCliExportCancelled).to_string()
         }
-        let frames = ((render_samples - position) as usize).min(block_frames);
-        let start = position as usize * channels;
-        let end = start + frames * channels;
-        processor.process(snapshot, position, &mut rendered[start..end], frames)?;
-        klyntone_audio::apply_master_stage(snapshot, &mut rendered[start..end], frames);
-        position += frames as i64;
-        if render_samples > 0 {
-            on_progress(position as f32 / render_samples as f32);
-        }
-    }
-    let start = (latency.max(0) as usize * channels).min(rendered.len());
-    let end = (start + duration as usize * channels).min(rendered.len());
-    Ok((rendered[start..end].to_vec(), channels as u16))
+        other => other.to_string(),
+    })
 }
 
 /// Ensures a save-dialog path ends with the extension of the chosen format.
@@ -1471,10 +1284,16 @@ pub struct KlyntoneApp {
     was_playing: bool,
     /// `--play` requested while the initial project was still loading.
     play_after_open: bool,
+    live_bridge: Option<LiveBridge>,
+    agent: AgentController,
 }
 
 impl KlyntoneApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, initial_project: Option<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial_project: Option<PathBuf>,
+        live_socket: Option<PathBuf>,
+    ) -> Self {
         apply_theme(&cc.egui_ctx);
         let settings = Settings::load();
         let detected_language = Language::detect_system();
@@ -1517,6 +1336,24 @@ impl KlyntoneApp {
             position: settings.video_panel,
             ..Default::default()
         };
+
+        let wake_ctx = cc.egui_ctx.clone();
+        let live_bridge = match LiveBridge::start(live_socket, move || wake_ctx.request_repaint()) {
+            Ok(bridge) => {
+                tracing::info!(
+                    endpoint = %bridge.session_info().endpoint,
+                    session_file = ?bridge.session_file(),
+                    socket_file = ?bridge.socket_file(),
+                    "live bridge IPC server listening"
+                );
+                Some(bridge)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not start live bridge IPC server");
+                None
+            }
+        };
+        let agent = AgentController::new(live_bridge.as_ref().map(|b| b.session_info().clone()));
 
         let mut app = Self {
             history: ProjectHistory::new(project),
@@ -1668,6 +1505,8 @@ impl KlyntoneApp {
             last_window_title: String::new(),
             was_playing: false,
             play_after_open: false,
+            live_bridge,
+            agent,
             settings,
         };
 
@@ -1868,6 +1707,8 @@ impl KlyntoneApp {
             last_window_title: String::new(),
             was_playing: false,
             play_after_open: false,
+            live_bridge: None,
+            agent: AgentController::for_test(),
             settings,
         }
     }
@@ -2786,6 +2627,266 @@ impl KlyntoneApp {
     fn publish_midi_clips(&self) {
         self.midi_clips_store
             .store(Arc::new(midi_clips_by_track(self.history.project())));
+    }
+
+    fn current_selection_context(&self) -> klyntone_agent_tools::SelectionContext {
+        let piano_roll_target = self.piano_roll.target();
+        let selected_track_id = self
+            .timeline
+            .selected_track
+            .or_else(|| piano_roll_target.map(|(track_id, _)| track_id));
+        let selected_clip_id = self
+            .timeline
+            .selected_clip
+            .map(|(_, clip_id)| clip_id)
+            .or_else(|| self.timeline.selected_midi.map(|(_, clip_id)| clip_id))
+            .or_else(|| piano_roll_target.map(|(_, clip_id)| clip_id));
+        let selected_note_ids = if self.piano_roll.is_open() {
+            self.piano_roll.selected_note_ids()
+        } else {
+            Vec::new()
+        };
+        let (range_start_samples, range_end_samples) = if self.sample_editor.open
+            && let Some((start, end)) = self.sample_editor.selected_frames()
+            && end > start
+        {
+            (Some(start as i64), Some(end as i64))
+        } else {
+            (None, None)
+        };
+
+        klyntone_agent_tools::SelectionContext {
+            selected_track_id,
+            selected_clip_id,
+            selected_note_ids,
+            range_start_samples,
+            range_end_samples,
+            playhead_samples: Some(self.playhead_samples()),
+        }
+    }
+
+    fn sync_audio_assets_for_live_bridge(&mut self) {
+        let project = self.history.project();
+        let sample_rate = project.sample_rate;
+        let missing: Vec<(AssetId, PathBuf)> = project
+            .assets
+            .iter()
+            .filter(|asset| {
+                matches!(asset.kind, AssetKind::Audio | AssetKind::Video)
+                    && !self.audio_cache.contains_key(&asset.id)
+            })
+            .map(|asset| (asset.id, asset.path.clone()))
+            .collect();
+
+        for (asset_id, path) in missing {
+            match klyntone_media::decode_audio(&path, sample_rate) {
+                Ok(audio) if !audio.samples.is_empty() => {
+                    let peaks = Arc::new(klyntone_media::compute_peaks(
+                        &audio.samples,
+                        audio.channels,
+                    ));
+                    self.asset_channels.insert(asset_id, audio.channels);
+                    self.peaks.insert(asset_id, peaks);
+                    self.audio_cache.insert(asset_id, Arc::new(audio.samples));
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "live bridge asset decode failed");
+                }
+            }
+        }
+    }
+
+    fn sync_ui_after_live_bridge(&mut self) {
+        let project = self.history.project();
+
+        if let Some(track_id) = self.timeline.selected_track
+            && project.track(track_id).is_none()
+        {
+            self.timeline.selected_track = None;
+        }
+        if let Some((track_id, clip_id)) = self.timeline.selected_clip
+            && project
+                .track(track_id)
+                .and_then(|t| t.clips.iter().find(|c| c.id == clip_id))
+                .is_none()
+        {
+            self.timeline.selected_clip = None;
+        }
+        if let Some((track_id, clip_id)) = self.timeline.selected_midi
+            && project.midi_clip(track_id, clip_id).is_none()
+        {
+            self.timeline.selected_midi = None;
+        }
+
+        if let Some(editor) = self.effect_editor {
+            let exists = match editor.target {
+                EffectTarget::Track(track_id) => project
+                    .track(track_id)
+                    .is_some_and(|t| t.effects.iter().any(|s| s.id == editor.slot_id)),
+                EffectTarget::Instrument(track_id) => project
+                    .track(track_id)
+                    .and_then(|t| t.instrument.as_ref())
+                    .is_some_and(|s| s.id == editor.slot_id),
+                EffectTarget::Master => project
+                    .master_effects
+                    .iter()
+                    .any(|s| s.id == editor.slot_id),
+            };
+            if !exists {
+                self.effect_editor = None;
+            }
+        }
+
+        if let Some(lane_id) = self.automation_editor_lane
+            && project.automation_lane(lane_id).is_none()
+        {
+            self.automation_editor_lane = None;
+        }
+
+        if self.sample_editor.open
+            && let (Some(track_id), Some(clip_id)) =
+                (self.sample_editor.track_id, self.sample_editor.clip_id)
+            && project
+                .track(track_id)
+                .and_then(|t| t.clips.iter().find(|c| c.id == clip_id))
+                .is_none()
+        {
+            self.sample_editor.close();
+        }
+
+        if self.piano_roll.is_open()
+            && let Some((track_id, clip_id)) = self.piano_roll.target()
+        {
+            match project.midi_clip(track_id, clip_id).cloned() {
+                None => self.close_piano_roll(),
+                Some(clip) if clip.notes != self.piano_roll.notes() => {
+                    let sample_rate = project.sample_rate;
+                    let bpm = project.tempo.bpm;
+                    self.piano_roll.open(
+                        track_id,
+                        clip_id,
+                        clip.name,
+                        clip.notes,
+                        sample_rate,
+                        bpm,
+                        clip.duration,
+                    );
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    fn poll_live_bridge(&mut self, ctx: &egui::Context) {
+        if self.live_bridge.is_none() {
+            return;
+        }
+        let selection = self.current_selection_context();
+        let mut plugin_states = self.export_plugin_memory_states();
+        for (slot_id, blob) in &self.pending_plugin_states {
+            plugin_states
+                .entry(*slot_id)
+                .or_insert_with(|| blob.clone());
+        }
+
+        let outcome = {
+            let Some(bridge) = self.live_bridge.as_mut() else {
+                return;
+            };
+            bridge.drain_commands(
+                &mut self.history,
+                &mut self.project_path,
+                selection,
+                &mut plugin_states,
+            )
+        };
+
+        if outcome.commands_processed == 0 {
+            return;
+        }
+
+        for warning in &outcome.warnings {
+            tracing::warn!("{warning}");
+        }
+        if let Some(last_warning) = outcome.warnings.last() {
+            self.set_status(last_warning.clone());
+        }
+
+        if outcome.project_replaced {
+            self.audio_cache.clear();
+            self.asset_channels.clear();
+            self.peaks.clear();
+            self.video_thumbnails.clear();
+            self.video_thumbnail_attempts.clear();
+            self.pending_plugin_states = plugin_states;
+            self.close_piano_roll();
+            self.sample_editor.close();
+            self.effect_editor = None;
+            self.automation_editor_lane = None;
+            self.timeline.selected_track = None;
+            self.timeline.selected_clip = None;
+            self.timeline.selected_midi = None;
+            self.sync_audio_assets_for_live_bridge();
+            self.automation_store
+                .store(Arc::new(self.history.project().automation.clone()));
+            self.publish_midi_clips();
+            self.start_audio();
+            ctx.request_repaint();
+            return;
+        }
+
+        if !outcome.mutated {
+            return;
+        }
+
+        for slot_id in &outcome.plugin_states_changed {
+            if let Some(blob) = plugin_states.get(slot_id) {
+                self.pending_plugin_states.insert(*slot_id, blob.clone());
+                if let Some(plugin) = self.plugin_instances.get(*slot_id)
+                    && let Err(error) = plugin.load_state(blob)
+                {
+                    tracing::warn!(%error, ?slot_id, "live bridge plugin load_state failed");
+                }
+            }
+        }
+
+        self.sync_audio_assets_for_live_bridge();
+        self.automation_store
+            .store(Arc::new(self.history.project().automation.clone()));
+        self.publish_midi_clips();
+
+        let track_graph_changed = mix_track_ids(self.history.project()) != self.processor_track_ids;
+        if outcome.structural_fx_changed || track_graph_changed {
+            self.restart_audio_preserving_transport();
+        } else {
+            if let Some(producer) = self.processor_params.as_mut() {
+                for (track, slot, param, value) in outcome.builtin_param_updates {
+                    let _ = producer.push(BuiltinParamCommand {
+                        track,
+                        slot,
+                        param,
+                        value,
+                    });
+                }
+            }
+            for (slot_id, param_id, value) in outcome.external_param_updates {
+                if let Some(plugin) = self.plugin_instances.get(slot_id)
+                    && let Err(error) = plugin.set_parameter(param_id, value)
+                {
+                    tracing::warn!(%error, ?slot_id, param_id, "live bridge set_parameter failed");
+                }
+            }
+            if outcome.master_gain_changed
+                && let Some(handle) = &self.handle
+            {
+                handle.set_master_gain_db(self.history.project().master_gain_db);
+            }
+            self.rebuild_snapshot();
+        }
+
+        self.sync_ui_after_live_bridge();
+        ctx.request_repaint();
     }
 
     fn render_project_audio(&self) -> Result<(Vec<f32>, u16), String> {
@@ -4247,6 +4348,18 @@ impl KlyntoneApp {
         }
     }
 
+    fn handle_agent_panel_shortcut(&mut self, ctx: &egui::Context) {
+        if self.show_first_run_language || self.command_palette.open {
+            return;
+        }
+        let pressed = ctx.input(|input| {
+            input.modifiers.command && input.modifiers.shift && input.key_pressed(egui::Key::I)
+        });
+        if pressed {
+            self.agent.toggle_panel();
+        }
+    }
+
     fn current_status(&self) -> &str {
         if self.status_time.elapsed() < STATUS_DURATION {
             &self.status
@@ -4328,6 +4441,26 @@ impl KlyntoneApp {
             self.rebuild_snapshot();
             self.set_status(tr(TextKey::AppCmdUndo));
         }
+    }
+
+    fn undo_from_agent(&mut self) {
+        if !self.history.undo() {
+            return;
+        }
+        self.automation_store
+            .store(Arc::new(self.history.project().automation.clone()));
+        self.publish_midi_clips();
+        let track_graph_changed = mix_track_ids(self.history.project()) != self.processor_track_ids;
+        if track_graph_changed {
+            self.restart_audio_preserving_transport();
+        } else {
+            if let Some(handle) = &self.handle {
+                handle.set_master_gain_db(self.history.project().master_gain_db);
+            }
+            self.rebuild_snapshot();
+        }
+        self.sync_ui_after_live_bridge();
+        self.set_status(tr(TextKey::AppCmdUndo));
     }
 
     fn redo(&mut self) {
@@ -5231,7 +5364,7 @@ impl KlyntoneApp {
                         }
                     });
 
-                    // 6. Salida: medidor master al extremo derecho.
+                    // 6. Salida: medidor master al extremo derecho (la IA se abre desde la burbuja flotante o Ctrl+Shift+I).
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(8.0);
                         master_volume(ui, &mut master_db, peaks, &self.icons.volume);
@@ -5788,6 +5921,23 @@ impl KlyntoneApp {
         });
         if dragging_separator && (new_size - self.settings.video_panel_size).abs() > 1.0 {
             self.settings.video_panel_size = new_size;
+        }
+    }
+
+    fn show_agent_panel(&mut self, ctx: &egui::Context) {
+        if !self.agent.panel_open {
+            if AgentPanel::show_bubble(ctx, &self.agent.state, &self.icons) {
+                self.agent.set_panel_open(true);
+            }
+            return;
+        }
+        let selection = self.current_selection_context();
+        self.agent
+            .sync_context(self.history.project(), &selection, self.history.can_undo());
+        let actions = AgentPanel::show_window(ctx, &mut self.agent.state, &self.icons);
+        let outcome = self.agent.handle_actions(actions);
+        if outcome.request_undo {
+            self.undo_from_agent();
         }
     }
 
@@ -12586,6 +12736,11 @@ impl KlyntoneApp {
                                                 tr(TextKey::AppPaletteTitle),
                                                 "Ctrl+K",
                                             );
+                                            settings_shortcut_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsShortcutsAgentPanel),
+                                                "Ctrl+Shift+I",
+                                            );
                                             for command in
                                                 COMMANDS.iter().filter(|command| {
                                                     command.shortcut_label().is_some()
@@ -13292,6 +13447,7 @@ impl eframe::App for KlyntoneApp {
         crate::platform::hang_watchdog::beat();
         let ctx = ui.ctx().clone();
         self.handle_command_palette_shortcut(&ctx);
+        self.handle_agent_panel_shortcut(&ctx);
         if !self.command_palette.open
             && ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::E))
             && let Some(track_id) = self.timeline.selected_track
@@ -13308,6 +13464,8 @@ impl eframe::App for KlyntoneApp {
         self.poll_native_editors(&ctx);
         self.drain_analysis();
         self.drain_midi_events();
+        self.poll_live_bridge(&ctx);
+        self.agent.poll(&ctx);
         if self.history.revision() != self.last_snapshot_revision {
             self.automation_store
                 .store(Arc::new(self.history.project().automation.clone()));
@@ -13403,6 +13561,7 @@ impl eframe::App for KlyntoneApp {
         self.show_video_panel(ui);
         self.show_inspector(ui);
         self.show_timeline(ui);
+        self.show_agent_panel(&ctx);
 
         self.show_settings_window(&ctx);
         self.show_setup_check_window(&ctx);
@@ -13484,6 +13643,7 @@ impl eframe::App for KlyntoneApp {
     }
 
     fn on_exit(&mut self) {
+        self.live_bridge = None;
         self.set_computer_keyboard_enabled(false);
         if self.midi_recording {
             self.stop_midi_recording();
@@ -15990,6 +16150,8 @@ fn reopen_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin_instances::load_for_slot;
+    use klyntone_audio::{ClipMix, ProjectProcessor as _, TrackMix};
 
     fn track_clip(track: &klyntone_core::Track) -> Option<ClipId> {
         track.clips.first().map(|clip| clip.id)

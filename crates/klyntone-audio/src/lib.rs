@@ -106,8 +106,13 @@
 
 mod engine;
 mod input;
+pub mod master_fx;
 mod mix;
+pub mod offline;
+pub mod plugin_instances;
+pub mod plugin_state;
 mod processor;
+pub mod project_processor;
 mod tone;
 
 pub use engine::{
@@ -119,6 +124,14 @@ pub use input::{
 pub use mix::{
     ClipMix, EnvelopePoint, MAX_GAIN_DB, MIN_GAIN_DB, MixSnapshot, TrackMix, apply_master_stage,
     db_to_linear, linear_to_db, pan_gains, render_block, render_track_source,
+};
+pub use offline::{
+    DEFAULT_OFFLINE_BLOCK_FRAMES, DecodedAssets, ExportPluginState, OFFLINE_CHANNELS,
+    OfflineRenderError, OfflineRenderOptions, RenderRange, RenderedAudio, TrackSelection,
+    WavSampleFormat, build_filtered_mix_snapshot, build_mix_snapshot, plan_export_plugin_states,
+    plugin_state_sidecar, prepare_export_instances, render_plugin_slots, render_project_offline,
+    render_project_stems, render_project_to_wav, render_project_with_assets,
+    render_project_with_control, write_wav_hound,
 };
 pub use processor::{MasterProcessor, ProjectProcessor};
 

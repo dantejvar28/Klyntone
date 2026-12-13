@@ -442,4 +442,74 @@ mod tests {
             "Shift keeps the existing application shortcuts untouched"
         );
     }
+
+    #[test]
+    fn computer_keyboard_note_produces_audio_with_transport_stopped() {
+        use klyntone_audio::ProjectProcessor as _;
+        use klyntone_audio::project_processor::{
+            LiveMidiCommand, LiveMidiMessage, ProjectProcessor,
+        };
+        use klyntone_audio::{MixSnapshot, TrackMix};
+        use klyntone_core::{EffectSlot, PluginFormat, PluginSlotId, Project, TrackKind};
+
+        let path = std::path::Path::new("/usr/lib/vst/ZynAddSubFX.so");
+        if !path.is_file() {
+            return;
+        }
+        let Some(note) = note_for_key(Key::Z, 4) else {
+            panic!("Z must map to a note");
+        };
+        let mut project = Project::new("computer-keyboard-live", 48_000);
+        let track_id = project.add_track(TrackKind::Instrument, "Instrumento");
+        if let Some(track) = project.track_mut(track_id) {
+            track.instrument = Some(EffectSlot {
+                id: PluginSlotId::new(),
+                name: "ZynAddSubFX".to_string(),
+                format: PluginFormat::Vst2,
+                path: path.to_path_buf(),
+                bypassed: false,
+                state_path: None,
+                builtin: None,
+                params: std::collections::BTreeMap::new(),
+            });
+        }
+        let (mut processor, _param_producer) = ProjectProcessor::new(&project, 1024).unwrap();
+        let mut live_producer = processor
+            .take_live_midi_producer()
+            .expect("the processor exposes a live MIDI producer");
+        live_producer
+            .push(LiveMidiCommand {
+                track: track_id,
+                message: LiveMidiMessage::NoteOn {
+                    channel: 0,
+                    note,
+                    velocity: NOTE_VELOCITY,
+                },
+            })
+            .unwrap();
+
+        let snapshot = MixSnapshot {
+            sample_rate: 48_000,
+            master_gain_db: 0.0,
+            tracks: vec![TrackMix::default()],
+        };
+        let mut buffer = vec![0.0f32; 1024];
+        let mut peak = 0.0f32;
+        for _ in 0..8 {
+            processor
+                .process_live(&snapshot, 0, &mut buffer, 512)
+                .unwrap();
+            peak = buffer
+                .iter()
+                .fold(peak, |peak, sample| peak.max(sample.abs()));
+        }
+        assert!(
+            peak.is_finite(),
+            "the computer keyboard note produced non-finite audio"
+        );
+        assert!(
+            peak > 1e-5,
+            "a computer keyboard NoteOn with the transport stopped produced silence"
+        );
+    }
 }

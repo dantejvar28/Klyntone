@@ -1,0 +1,1374 @@
+//! Controller bridging `klyntone-agent::AgentRuntime` to `klyntone-ui::AgentPanel`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
+use klyntone_agent::{
+    AgentConfig, AgentError, AgentEvent, AgentRuntime, ApprovalMode, ApprovalSender,
+    CredentialStore, ModelInfo, MusicalPreset, ProviderConfig, ProviderKind,
+};
+use klyntone_agent_tools::SelectionContext;
+use klyntone_core::{Project, TrackKind};
+use klyntone_i18n::{Language, TextKey, tr, tr_fmt, tr_lang_fmt};
+use klyntone_mcp::{HeadlessExecutor, LiveIpcExecutor, LiveSessionInfo};
+use klyntone_ui::{AgentPanelAction, AgentPanelState, ProviderOption};
+use serde_json::Value;
+
+/// Side-effect flags returned by [`AgentController::handle_actions`] for `KlyntoneApp`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ControllerOutcome {
+    pub close_panel: bool,
+    pub request_undo: bool,
+}
+
+struct PendingModelRefresh {
+    provider_id: String,
+    rx: Receiver<klyntone_agent::AgentResult<Vec<ModelInfo>>>,
+    silent: bool,
+}
+
+/// Manages the lifecycle of `AgentRuntime`, streaming events, approval senders,
+/// DAW context extraction, and panel state.
+pub struct AgentController {
+    pub panel_open: bool,
+    pub state: AgentPanelState,
+    runtime: Option<AgentRuntime>,
+    runtime_rx: Option<Receiver<Result<(AgentRuntime, bool), String>>>,
+    pending_approvals: HashMap<String, ApprovalSender>,
+    model_refresh_rx: Option<PendingModelRefresh>,
+    auto_refreshed_on_first_open: bool,
+    persist_config: bool,
+    context_summary: String,
+}
+
+impl AgentController {
+    /// Initializes the agent controller, connecting asynchronously to `live_session`
+    /// when available (so `LiveIpcExecutor::connect_session`'s Ping never deadlocks
+    /// `KlyntoneApp::new` before the first frame drains `LiveBridge`).
+    pub fn new(live_session: Option<LiveSessionInfo>) -> Self {
+        let config = AgentConfig::load_default().unwrap_or_default();
+        let credentials = Arc::new(CredentialStore::new());
+        let mut state = AgentPanelState::default();
+        sync_state_from_config(&mut state, &config, &credentials, false, None);
+
+        let (runtime, runtime_rx) = match live_session {
+            Some(info) => {
+                let (tx, rx) = mpsc::channel();
+                let cfg = config.clone();
+                let creds = Arc::clone(&credentials);
+                std::thread::Builder::new()
+                    .name("klyntone-agent-init".to_string())
+                    .spawn(move || {
+                        let res = init_runtime_with_live_fallback(cfg, creds, Some(info));
+                        let _ = tx.send(res);
+                    })
+                    .ok();
+                (None, Some(rx))
+            }
+            None => match init_runtime_with_live_fallback(config, credentials, None) {
+                Ok((rt, live)) => {
+                    sync_state_from_config(
+                        &mut state,
+                        rt.config(),
+                        rt.credentials(),
+                        live,
+                        Some(&rt),
+                    );
+                    (Some(rt), None)
+                }
+                Err(err) => {
+                    let msg = tr_fmt(TextKey::AppAgentErrRuntimeUnavailable, &[("error", &err)]);
+                    state.set_notice(msg, true);
+                    (None, None)
+                }
+            },
+        };
+
+        let mut controller = Self {
+            panel_open: false,
+            state,
+            runtime,
+            runtime_rx,
+            pending_approvals: HashMap::new(),
+            model_refresh_rx: None,
+            auto_refreshed_on_first_open: false,
+            persist_config: true,
+            context_summary: String::new(),
+        };
+        controller.maybe_auto_refresh_active_provider();
+        controller
+    }
+
+    /// Creates a hermetic in-memory controller for UI/unit tests without touching
+    /// the OS keyring, disk config, or spawning background threads.
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        let config = AgentConfig::default();
+        let credentials = Arc::new(CredentialStore::with_in_memory());
+        let executor = HeadlessExecutor::from_options(None, None).expect("headless executor");
+        let runtime = AgentRuntime::new(config.clone(), credentials.clone(), executor).ok();
+        let mut state = AgentPanelState::default();
+        sync_state_from_config(&mut state, &config, &credentials, false, runtime.as_ref());
+        Self {
+            panel_open: false,
+            state,
+            runtime,
+            runtime_rx: None,
+            pending_approvals: HashMap::new(),
+            model_refresh_rx: None,
+            auto_refreshed_on_first_open: false,
+            persist_config: false,
+            context_summary: String::new(),
+        }
+    }
+
+    /// Opens or closes the floating agent window, triggering background model
+    /// discovery the first time the panel is opened with a `["default"]` provider.
+    pub fn set_panel_open(&mut self, open: bool) {
+        if open && !self.panel_open {
+            self.panel_open = true;
+            if !self.auto_refreshed_on_first_open {
+                self.auto_refreshed_on_first_open = true;
+                self.maybe_auto_refresh_if_default_only();
+            }
+        } else {
+            self.panel_open = open;
+        }
+    }
+
+    /// Toggles the floating agent window between bubble and expanded chat.
+    pub fn toggle_panel(&mut self) {
+        self.set_panel_open(!self.panel_open);
+    }
+
+    fn can_auto_refresh(rt: &AgentRuntime, provider: &ProviderConfig) -> bool {
+        match provider.kind {
+            ProviderKind::Acp => rt.probe_acp_binary(provider).is_some(),
+            _ => !provider.requires_api_key || rt.credentials().has_api_key(&provider.id),
+        }
+    }
+
+    fn maybe_auto_refresh_active_provider(&mut self) {
+        if self.model_refresh_rx.is_some() {
+            return;
+        }
+        let Some(rt) = &self.runtime else {
+            return;
+        };
+        let active_id = rt.config().active_provider_id.clone();
+        let Some(provider) = rt.config().provider_by_id(&active_id) else {
+            return;
+        };
+        if Self::can_auto_refresh(rt, provider) {
+            self.start_model_refresh(&active_id, true);
+        }
+    }
+
+    fn maybe_auto_refresh_if_default_only(&mut self) {
+        if self.model_refresh_rx.is_some() {
+            return;
+        }
+        let Some(rt) = &self.runtime else {
+            return;
+        };
+        let active_id = rt.config().active_provider_id.clone();
+        let Some(provider) = rt.config().provider_by_id(&active_id) else {
+            return;
+        };
+        let default_only = provider.models.is_empty() || provider.models == ["default"];
+        if default_only && Self::can_auto_refresh(rt, provider) {
+            self.start_model_refresh(&active_id, true);
+        }
+    }
+
+    fn start_model_refresh(&mut self, provider_id: &str, silent: bool) {
+        if let Some(rt) = &self.runtime
+            && rt.config().provider_by_id(provider_id).is_some()
+        {
+            let rx = rt.list_models_async_for(provider_id);
+            self.model_refresh_rx = Some(PendingModelRefresh {
+                provider_id: provider_id.to_string(),
+                rx,
+                silent,
+            });
+            self.state.is_loading_models = true;
+        } else {
+            self.state.is_loading_models = false;
+        }
+    }
+
+    /// Recomputes automatic DAW context chips and the prompt `context_summary`.
+    pub fn sync_context(
+        &mut self,
+        project: &Project,
+        selection: &SelectionContext,
+        can_undo: bool,
+    ) {
+        let (chips, summary) = build_daw_context(project, selection);
+        self.state.set_context_chips(chips);
+        self.state.can_undo = can_undo;
+        self.context_summary = summary;
+    }
+
+    /// Polls background initialization, model refresh, and streaming `AgentEvent`s.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = &self.runtime_rx {
+            match rx.try_recv() {
+                Ok(Ok((rt, live_connected))) => {
+                    self.runtime_rx = None;
+                    sync_state_from_config(
+                        &mut self.state,
+                        rt.config(),
+                        rt.credentials(),
+                        live_connected,
+                        Some(&rt),
+                    );
+                    if !live_connected {
+                        self.state
+                            .set_notice(tr(TextKey::AppAgentNoticeHeadlessFallback), false);
+                    }
+                    self.runtime = Some(rt);
+                    self.maybe_auto_refresh_active_provider();
+                    ctx.request_repaint();
+                }
+                Ok(Err(err)) => {
+                    self.runtime_rx = None;
+                    let msg = tr_fmt(TextKey::AppAgentErrInitFailed, &[("error", &err)]);
+                    self.state.set_notice(msg, true);
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.runtime_rx = None;
+                }
+            }
+        }
+
+        if let Some(pending) = &self.model_refresh_rx {
+            let silent = pending.silent;
+            let pid = pending.provider_id.clone();
+            match pending.rx.try_recv() {
+                Ok(Ok(models)) => {
+                    self.model_refresh_rx = None;
+                    if models.is_empty() {
+                        self.state.is_loading_models = false;
+                    } else {
+                        let ids: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
+                        let pairs: Vec<(String, String)> =
+                            models.into_iter().map(|m| (m.id, m.name)).collect();
+                        if let Some(rt) = &mut self.runtime {
+                            if let Some(provider) = rt.config_mut().provider_by_id_mut(&pid) {
+                                provider.models = ids.clone();
+                            }
+                            if rt.config().active_provider_id == pid {
+                                let current = rt
+                                    .config()
+                                    .active_model
+                                    .clone()
+                                    .or_else(|| {
+                                        rt.config()
+                                            .provider_by_id(&pid)
+                                            .map(|p| p.default_model.clone())
+                                    })
+                                    .unwrap_or_default();
+                                if current.trim().is_empty()
+                                    || current == "default"
+                                    || !ids.iter().any(|m| m == &current)
+                                {
+                                    let first_valid = ids
+                                        .iter()
+                                        .find(|m| m.as_str() != "default")
+                                        .cloned()
+                                        .unwrap_or_else(|| ids[0].clone());
+                                    rt.set_active_model(first_valid);
+                                }
+                            }
+                            if self.persist_config {
+                                let _ = rt.save_config();
+                            }
+                        }
+                        self.state.auth_required_message = None;
+                        self.state.login_status_message = None;
+                        self.state.set_models_with_names_for_provider(&pid, pairs);
+                        if !silent {
+                            self.state
+                                .set_notice(tr(TextKey::AppAgentNoticeModelsRefreshed), false);
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+                Ok(Err(AgentError::AuthRequired { message, .. })) => {
+                    self.model_refresh_rx = None;
+                    self.state.is_loading_models = false;
+                    self.state.auth_required_message = Some(message);
+                    ctx.request_repaint();
+                }
+                Ok(Err(err)) => {
+                    self.model_refresh_rx = None;
+                    self.state.is_loading_models = false;
+                    if !silent {
+                        let msg = tr_fmt(
+                            TextKey::AppAgentErrRefreshModels,
+                            &[("error", &err.to_string())],
+                        );
+                        self.state.set_notice(msg, true);
+                    } else {
+                        tracing::debug!(provider = %pid, %err, "background model refresh failed");
+                    }
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.model_refresh_rx = None;
+                    self.state.is_loading_models = false;
+                }
+            }
+        }
+
+        let Some(rt) = &self.runtime else {
+            return;
+        };
+
+        let events = rt.poll_events();
+        let had_events = !events.is_empty();
+        for event in events {
+            apply_agent_event(&mut self.state, &mut self.pending_approvals, event);
+        }
+
+        if self.state.is_busy || rt.is_busy() || had_events {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    /// Executes UI actions emitted by `klyntone_ui::AgentPanel`.
+    pub fn handle_actions(&mut self, actions: Vec<AgentPanelAction>) -> ControllerOutcome {
+        let mut outcome = ControllerOutcome::default();
+        for action in actions {
+            match action {
+                AgentPanelAction::ClosePanel => {
+                    self.panel_open = false;
+                    outcome.close_panel = true;
+                }
+                AgentPanelAction::UndoLastTurn => {
+                    outcome.request_undo = true;
+                }
+                AgentPanelAction::SendPrompt(prompt) => {
+                    let Some(rt) = &self.runtime else {
+                        self.state
+                            .on_error(tr(TextKey::AppAgentErrRuntimeInitializing).to_string());
+                        continue;
+                    };
+                    self.state.begin_user_turn(prompt.clone());
+                    let context =
+                        (!self.context_summary.is_empty()).then(|| self.context_summary.clone());
+                    if let Err(err) = rt.send_prompt(prompt, context) {
+                        self.state.on_error(err.to_string());
+                    }
+                }
+                AgentPanelAction::CancelTurn => {
+                    if let Some(rt) = &self.runtime {
+                        rt.cancel_turn();
+                    }
+                    for (_, tx) in self.pending_approvals.drain() {
+                        let _ = tx.send(false);
+                    }
+                    self.state.pending_approvals.clear();
+                    self.state
+                        .set_notice(tr(TextKey::AppAgentNoticeCancelRequested), false);
+                }
+                AgentPanelAction::NewChat => {
+                    if let Some(rt) = &self.runtime {
+                        rt.clear_session();
+                    }
+                    for (_, tx) in self.pending_approvals.drain() {
+                        let _ = tx.send(false);
+                    }
+                    self.state.clear_chat();
+                }
+                AgentPanelAction::SelectProvider(provider_id) => {
+                    self.model_refresh_rx = None;
+                    self.state.is_loading_models = false;
+                    self.state.auth_required_message = None;
+                    self.state.login_status_message = None;
+                    self.state.editing_custom_model = false;
+                    let mut should_refresh = false;
+                    if let Some(rt) = &mut self.runtime {
+                        if let Err(err) = rt.set_active_provider(&provider_id) {
+                            self.state.set_notice(err.to_string(), true);
+                        } else {
+                            if self.persist_config {
+                                let _ = rt.save_config();
+                            }
+                            let live = self.state.live_connected;
+                            sync_state_from_config(
+                                &mut self.state,
+                                rt.config(),
+                                rt.credentials(),
+                                live,
+                                Some(rt),
+                            );
+                            if let Some(provider) = rt.config().provider_by_id(&provider_id) {
+                                should_refresh = Self::can_auto_refresh(rt, provider);
+                            }
+                        }
+                    }
+                    if should_refresh {
+                        self.start_model_refresh(&provider_id, true);
+                    }
+                }
+                AgentPanelAction::SelectModel(model) => {
+                    if let Some(rt) = &mut self.runtime {
+                        rt.set_active_model(model.clone());
+                        if self.persist_config {
+                            let _ = rt.save_config();
+                        }
+                    }
+                    self.state.selected_model = model;
+                }
+                AgentPanelAction::SelectPreset(preset_key) => {
+                    let preset = parse_musical_preset(&preset_key);
+                    if let Some(rt) = &mut self.runtime {
+                        rt.set_musical_preset(preset);
+                        if self.persist_config {
+                            let _ = rt.save_config();
+                        }
+                    }
+                    self.state.selected_preset = preset_id(preset).to_string();
+                }
+                AgentPanelAction::SetApprovalMode(confirm_destructive) => {
+                    let mode = if confirm_destructive {
+                        ApprovalMode::ConfirmDestructive
+                    } else {
+                        ApprovalMode::Auto
+                    };
+                    if let Some(rt) = &mut self.runtime {
+                        rt.set_approval_mode(mode);
+                        if self.persist_config {
+                            let _ = rt.save_config();
+                        }
+                    }
+                    self.state.confirm_destructive = confirm_destructive;
+                }
+                AgentPanelAction::RespondApproval { call_id, approved } => {
+                    resolve_approval_request(
+                        &mut self.state,
+                        &mut self.pending_approvals,
+                        &call_id,
+                        approved,
+                    );
+                }
+                AgentPanelAction::SaveApiKey {
+                    provider_id,
+                    api_key,
+                } => {
+                    if let Some(rt) = &self.runtime {
+                        match rt.credentials().set_api_key(&provider_id, &api_key) {
+                            Ok(()) => {
+                                let live = self.state.live_connected;
+                                sync_state_from_config(
+                                    &mut self.state,
+                                    rt.config(),
+                                    rt.credentials(),
+                                    live,
+                                    Some(rt),
+                                );
+                                self.state.set_notice(
+                                    tr_fmt(
+                                        TextKey::AppAgentNoticeKeySaved,
+                                        &[("provider", &provider_id)],
+                                    ),
+                                    false,
+                                );
+                                if self.state.selected_provider_id == provider_id {
+                                    self.state.auth_required_message = None;
+                                    self.maybe_auto_refresh_active_provider();
+                                }
+                            }
+                            Err(err) => {
+                                self.state.set_notice(err.to_string(), true);
+                            }
+                        }
+                    }
+                }
+                AgentPanelAction::DeleteApiKey { provider_id } => {
+                    if let Some(rt) = &self.runtime {
+                        match rt.credentials().delete_api_key(&provider_id) {
+                            Ok(()) => {
+                                let live = self.state.live_connected;
+                                sync_state_from_config(
+                                    &mut self.state,
+                                    rt.config(),
+                                    rt.credentials(),
+                                    live,
+                                    Some(rt),
+                                );
+                                self.state.set_notice(
+                                    tr_fmt(
+                                        TextKey::AppAgentNoticeKeyDeleted,
+                                        &[("provider", &provider_id)],
+                                    ),
+                                    false,
+                                );
+                            }
+                            Err(err) => {
+                                self.state.set_notice(err.to_string(), true);
+                            }
+                        }
+                    }
+                }
+                AgentPanelAction::UpdateProviderConfig {
+                    provider_id,
+                    base_url,
+                    default_model,
+                    acp_command,
+                    acp_args,
+                } => {
+                    if let Some(rt) = &mut self.runtime {
+                        let is_active = rt.config().active_provider_id == provider_id;
+                        if let Some(provider) = rt.config_mut().provider_by_id_mut(&provider_id) {
+                            provider.base_url = base_url;
+                            if !default_model.is_empty() {
+                                provider.default_model = default_model.clone();
+                                if !provider.models.contains(&default_model) {
+                                    provider.models.insert(0, default_model.clone());
+                                }
+                            }
+                            provider.acp_command = acp_command;
+                            provider.acp_args = acp_args;
+                        }
+                        if is_active && !default_model.is_empty() {
+                            rt.set_active_model(default_model);
+                        }
+                        let save_res = if self.persist_config {
+                            rt.save_config().map(|_| ())
+                        } else {
+                            Ok(())
+                        };
+                        match save_res {
+                            Ok(_) => {
+                                let live = self.state.live_connected;
+                                sync_state_from_config(
+                                    &mut self.state,
+                                    rt.config(),
+                                    rt.credentials(),
+                                    live,
+                                    Some(rt),
+                                );
+                                self.state.sync_settings_draft_for(&provider_id);
+                                self.state
+                                    .set_notice(tr(TextKey::AppAgentNoticeSettingsSaved), false);
+                            }
+                            Err(err) => {
+                                self.state.set_notice(
+                                    tr_fmt(
+                                        TextKey::AppAgentErrSaveSettings,
+                                        &[("error", &err.to_string())],
+                                    ),
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+                AgentPanelAction::RefreshModels(provider_id) => {
+                    self.start_model_refresh(&provider_id, false);
+                }
+                AgentPanelAction::LaunchAcpLogin(provider_id) => {
+                    let Some(rt) = &self.runtime else {
+                        self.state.set_notice(
+                            tr(TextKey::AppAgentErrRuntimeInitializing).to_string(),
+                            true,
+                        );
+                        continue;
+                    };
+                    let Some(provider) = rt.config().provider_by_id(&provider_id) else {
+                        continue;
+                    };
+                    match rt.launch_acp_login(provider) {
+                        Ok(msg) => {
+                            self.state.login_status_message = Some(tr_fmt(
+                                TextKey::AppAgentNoticeLoginLaunched,
+                                &[("message", &msg)],
+                            ));
+                        }
+                        Err(err) => {
+                            self.state.set_notice(
+                                tr_fmt(
+                                    TextKey::AppAgentErrLoginLaunch,
+                                    &[("error", &err.to_string())],
+                                ),
+                                true,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        outcome
+    }
+}
+
+fn init_runtime_with_live_fallback(
+    config: AgentConfig,
+    credentials: Arc<CredentialStore>,
+    live_session: Option<LiveSessionInfo>,
+) -> Result<(AgentRuntime, bool), String> {
+    let has_saved_config = AgentConfig::default_config_path().exists();
+
+    let (mut runtime, live_connected) = if let Some(info) = live_session {
+        match LiveIpcExecutor::connect_session(info.clone()) {
+            Ok(live_exec) => {
+                let rt = AgentRuntime::new(config, credentials, live_exec)
+                    .map_err(|e| e.to_string())?
+                    .with_live_session(info);
+                (rt, true)
+            }
+            Err(err) => {
+                tracing::warn!(%err, "failed to connect AgentRuntime to LiveBridge; falling back to headless executor");
+                let headless =
+                    HeadlessExecutor::from_options(None, None).map_err(|e| e.to_string())?;
+                let rt = AgentRuntime::new(config, credentials, headless)
+                    .map_err(|e| e.to_string())?
+                    .with_live_session(info);
+                (rt, false)
+            }
+        }
+    } else {
+        let headless = HeadlessExecutor::from_options(None, None).map_err(|e| e.to_string())?;
+        let rt = AgentRuntime::new(config, credentials, headless).map_err(|e| e.to_string())?;
+        (rt, false)
+    };
+
+    if has_saved_config && let Err(err) = runtime.load_config() {
+        tracing::warn!(%err, "failed to reload saved agent_config.json");
+    }
+
+    Ok((runtime, live_connected))
+}
+
+/// Maps `AgentConfig` + `CredentialStore` into `AgentPanelState` without exposing secrets.
+pub fn sync_state_from_config(
+    state: &mut AgentPanelState,
+    config: &AgentConfig,
+    credentials: &CredentialStore,
+    live_connected: bool,
+    runtime: Option<&AgentRuntime>,
+) {
+    let options: Vec<ProviderOption> = config
+        .providers
+        .iter()
+        .map(|p| {
+            let binary_path = if p.kind == ProviderKind::Acp {
+                runtime
+                    .and_then(|rt| rt.probe_acp_binary(p))
+                    .map(|path| path.display().to_string())
+            } else {
+                None
+            };
+            provider_to_option(p, credentials.has_api_key(&p.id), binary_path)
+        })
+        .collect();
+
+    state.selected_provider_id = config.active_provider_id.clone();
+    state.selected_model = config
+        .active_model
+        .clone()
+        .or_else(|| {
+            config
+                .provider_by_id(&config.active_provider_id)
+                .map(|p| p.default_model.clone())
+        })
+        .unwrap_or_default();
+    state.selected_preset = preset_id(config.musical_preset).to_string();
+    state.confirm_destructive = config.approval_mode == ApprovalMode::ConfirmDestructive;
+    state.live_connected = live_connected;
+    state.set_providers(options);
+}
+
+fn provider_to_option(
+    provider: &ProviderConfig,
+    has_api_key: bool,
+    acp_binary_path: Option<String>,
+) -> ProviderOption {
+    let kind_label = match provider.kind {
+        ProviderKind::OpenAiCompatible => "OpenAI API",
+        ProviderKind::Anthropic => "Anthropic",
+        ProviderKind::Gemini => "Gemini",
+        ProviderKind::Ollama => "Ollama",
+        ProviderKind::Acp => "ACP",
+    }
+    .to_string();
+
+    ProviderOption {
+        id: provider.id.clone(),
+        name: provider.name.clone(),
+        kind_label,
+        is_acp: provider.kind == ProviderKind::Acp,
+        acp_binary_found: acp_binary_path.is_some(),
+        acp_binary_path,
+        base_url: provider.base_url.clone(),
+        default_model: provider.default_model.clone(),
+        models: provider.models.clone(),
+        model_names: BTreeMap::new(),
+        acp_command: provider.acp_command.clone(),
+        acp_args: provider.acp_args.clone(),
+        requires_api_key: provider.requires_api_key,
+        has_api_key,
+    }
+}
+
+fn preset_id(preset: MusicalPreset) -> &'static str {
+    match preset {
+        MusicalPreset::General => "general",
+        MusicalPreset::Compose => "compose",
+        MusicalPreset::SoundDesignFx => "sound_design_fx",
+        MusicalPreset::Mix => "mix",
+        MusicalPreset::Master => "master",
+    }
+}
+
+fn parse_musical_preset(key: &str) -> MusicalPreset {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "compose" => MusicalPreset::Compose,
+        "sound_design_fx" | "sound design / fx" => MusicalPreset::SoundDesignFx,
+        "mix" => MusicalPreset::Mix,
+        "master" => MusicalPreset::Master,
+        _ => MusicalPreset::General,
+    }
+}
+
+/// Applies a single [`AgentEvent`] to [`AgentPanelState`] and stores pending [`ApprovalSender`]s.
+pub fn apply_agent_event(
+    state: &mut AgentPanelState,
+    pending_approvals: &mut HashMap<String, ApprovalSender>,
+    event: AgentEvent,
+) {
+    match event {
+        AgentEvent::TurnStarted { turn_id } => {
+            state.on_turn_started(turn_id);
+        }
+        AgentEvent::TextDelta { text } => {
+            state.on_text_delta(&text);
+        }
+        AgentEvent::ToolCallStarted {
+            call_id,
+            name,
+            arguments,
+        } => {
+            let summary = summarize_json(&arguments);
+            let pretty = pretty_json(&arguments);
+            state.on_tool_call_started(call_id, name, summary, pretty);
+        }
+        AgentEvent::ToolApprovalRequested {
+            call_id,
+            name,
+            arguments,
+            respond_tx,
+        } => {
+            let summary = summarize_json(&arguments);
+            let pretty = pretty_json(&arguments);
+            pending_approvals.insert(call_id.clone(), respond_tx);
+            state.on_tool_approval_requested(call_id, name, summary, pretty);
+        }
+        AgentEvent::ToolCallFinished {
+            call_id,
+            name,
+            output,
+            is_error,
+        } => {
+            pending_approvals.remove(&call_id);
+            let pretty = pretty_json(&output);
+            state.on_tool_call_finished(&call_id, &name, pretty, is_error);
+        }
+        AgentEvent::TurnCompleted { turn_id, mutated } => {
+            pending_approvals.clear();
+            state.on_turn_completed(&turn_id, mutated);
+        }
+        AgentEvent::AuthRequired { provider, message } => {
+            pending_approvals.clear();
+            let formatted = tr_fmt(
+                TextKey::AppAgentErrAuthRequired,
+                &[("provider", &provider), ("message", &message)],
+            );
+            state.on_auth_required(formatted);
+        }
+        AgentEvent::Error { message } => {
+            pending_approvals.clear();
+            state.on_error(message);
+        }
+    }
+}
+
+/// Resolves a pending tool approval request, sending the user's decision over its oneshot channel.
+pub fn resolve_approval_request(
+    state: &mut AgentPanelState,
+    pending_approvals: &mut HashMap<String, ApprovalSender>,
+    call_id: &str,
+    approved: bool,
+) -> bool {
+    state.resolve_approval(call_id);
+    if let Some(tx) = pending_approvals.remove(call_id) {
+        let _ = tx.send(approved);
+        true
+    } else {
+        false
+    }
+}
+
+/// Builds visible UI chips and a detailed `context_summary` from the active DAW state.
+pub fn build_daw_context(project: &Project, selection: &SelectionContext) -> (Vec<String>, String) {
+    build_daw_context_for_lang(project, selection, klyntone_i18n::current_language())
+}
+
+fn build_daw_context_for_lang(
+    project: &Project,
+    selection: &SelectionContext,
+    lang: Language,
+) -> (Vec<String>, String) {
+    let mut chips = Vec::new();
+    let bpm = project.tempo.bpm;
+    let bpm_str = if (bpm - bpm.round()).abs() > 0.05 {
+        format!("{bpm:.1} BPM")
+    } else {
+        format!("{bpm:.0} BPM")
+    };
+    chips.push(format!(
+        "{bpm_str} · {}/{}",
+        project.tempo.time_sig_num, project.tempo.time_sig_den
+    ));
+
+    let track_count = project.tracks.len();
+    let count_str = track_count.to_string();
+    chips.push(if track_count == 1 {
+        tr_lang_fmt(
+            lang,
+            TextKey::AppAgentChipTrackCount,
+            &[("count", &count_str)],
+        )
+    } else {
+        tr_lang_fmt(
+            lang,
+            TextKey::AppAgentChipTracksCount,
+            &[("count", &count_str)],
+        )
+    });
+
+    let selected_track = selection.selected_track_id.and_then(|id| project.track(id));
+
+    if let Some(track) = selected_track {
+        chips.push(tr_lang_fmt(
+            lang,
+            TextKey::AppAgentChipTrack,
+            &[("name", &track.name)],
+        ));
+    }
+
+    let selected_clip_label = selection.selected_clip_id.and_then(|clip_id| {
+        for track in &project.tracks {
+            if let Some(clip) = track.clips.iter().find(|c| c.id == clip_id) {
+                return Some((false, clip.name.clone(), clip.id));
+            }
+            if let Some(midi) = track.midi_clips.iter().find(|c| c.id == clip_id) {
+                return Some((true, midi.name.clone(), midi.id));
+            }
+        }
+        None
+    });
+
+    if let Some((is_midi, ref name, _)) = selected_clip_label {
+        let key = if is_midi {
+            TextKey::AppAgentChipMidi
+        } else {
+            TextKey::AppAgentChipAudio
+        };
+        chips.push(tr_lang_fmt(lang, key, &[("name", name)]));
+    }
+
+    if !selection.selected_note_ids.is_empty() {
+        let notes_str = selection.selected_note_ids.len().to_string();
+        chips.push(tr_lang_fmt(
+            lang,
+            TextKey::AppAgentChipNotes,
+            &[("count", &notes_str)],
+        ));
+    }
+
+    let mut summary_lines = vec![format!(
+        "Project: {} ({bpm_str}, {}/{}, {} Hz, master {:+.1} dB, {track_count} tracks)",
+        project.name,
+        project.tempo.time_sig_num,
+        project.tempo.time_sig_den,
+        project.sample_rate,
+        project.master_gain_db,
+    )];
+
+    if let Some(track) = selected_track {
+        let kind_name = match track.kind {
+            TrackKind::Audio => "audio",
+            TrackKind::Instrument => "instrument",
+            TrackKind::Video => "video",
+            TrackKind::Bus => "bus",
+        };
+        summary_lines.push(format!(
+            "Selected track: '{}' (id={}, kind={kind_name}, gain={:+.1} dB, muted={}, solo={})",
+            track.name, track.id.0, track.gain_db, track.muted, track.solo
+        ));
+    }
+
+    if let Some((is_midi, name, clip_id)) = selected_clip_label {
+        let kind = if is_midi { "MIDI" } else { "Audio" };
+        summary_lines.push(format!("Selected {kind} clip: '{name}' (id={})", clip_id.0));
+    }
+
+    if !selection.selected_note_ids.is_empty() {
+        summary_lines.push(format!(
+            "Selected MIDI notes in Piano Roll: {}",
+            selection.selected_note_ids.len()
+        ));
+    }
+
+    if let (Some(start), Some(end)) = (selection.range_start_samples, selection.range_end_samples) {
+        summary_lines.push(format!("Selected audio sample range: {start}..{end}"));
+    }
+
+    if let Some(playhead) = selection.playhead_samples {
+        let secs = playhead as f64 / project.sample_rate.max(1) as f64;
+        summary_lines.push(format!("Playhead: {secs:.2} s ({playhead} samples)"));
+    }
+
+    (chips, summary_lines.join("\n"))
+}
+
+fn summarize_json(value: &Value) -> String {
+    match value {
+        Value::Object(map) if map.is_empty() => String::new(),
+        Value::Object(map) => {
+            let mut parts = Vec::new();
+            for (k, v) in map.iter().take(4) {
+                let short_val = match v {
+                    Value::String(s) => {
+                        if s.chars().count() > 24 {
+                            let prefix: String = s.chars().take(23).collect();
+                            format!("\"{prefix}…\"")
+                        } else {
+                            format!("\"{s}\"")
+                        }
+                    }
+                    Value::Array(arr) => format!("[{} items]", arr.len()),
+                    Value::Object(obj) => format!("{{{} keys}}", obj.len()),
+                    other => other.to_string(),
+                };
+                parts.push(format!("{k}={short_val}"));
+            }
+            if map.len() > 4 {
+                parts.push(format!("+{} more", map.len() - 4));
+            }
+            parts.join(", ")
+        }
+        Value::Null => String::new(),
+        other => {
+            let s = other.to_string();
+            if s.chars().count() > 64 {
+                let prefix: String = s.chars().take(63).collect();
+                format!("{prefix}…")
+            } else {
+                s
+            }
+        }
+    }
+}
+
+fn pretty_json(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use klyntone_core::{MidiClip, MidiNoteId};
+    use klyntone_ui::{AgentChatEntry, ToolCallStatus};
+    use serde_json::json;
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn maps_agent_events_to_panel_state() {
+        let mut state = AgentPanelState::default();
+        let mut approvals = HashMap::new();
+
+        state.begin_user_turn("Make a synth bass".to_string());
+        apply_agent_event(
+            &mut state,
+            &mut approvals,
+            AgentEvent::TurnStarted {
+                turn_id: "t1".to_string(),
+            },
+        );
+        apply_agent_event(
+            &mut state,
+            &mut approvals,
+            AgentEvent::TextDelta {
+                text: "Creating track...".to_string(),
+            },
+        );
+        apply_agent_event(
+            &mut state,
+            &mut approvals,
+            AgentEvent::ToolCallStarted {
+                call_id: "c1".to_string(),
+                name: "track_create".to_string(),
+                arguments: json!({"kind": "instrument", "name": "Bass"}),
+            },
+        );
+        apply_agent_event(
+            &mut state,
+            &mut approvals,
+            AgentEvent::ToolCallFinished {
+                call_id: "c1".to_string(),
+                name: "track_create".to_string(),
+                output: json!({"ok": true}),
+                is_error: false,
+            },
+        );
+        apply_agent_event(
+            &mut state,
+            &mut approvals,
+            AgentEvent::TurnCompleted {
+                turn_id: "t1".to_string(),
+                mutated: true,
+            },
+        );
+
+        assert!(!state.is_busy);
+        assert_eq!(state.entries.len(), 3);
+        assert!(matches!(
+            &state.entries[1],
+            AgentChatEntry::Assistant {
+                turn_id,
+                text,
+                mutated: true,
+                streaming: false,
+            } if turn_id == "t1" && text == "Creating track..."
+        ));
+        assert!(matches!(
+            &state.entries[2],
+            AgentChatEntry::ToolCall(card) if card.status == ToolCallStatus::Success && card.name == "track_create"
+        ));
+    }
+
+    #[test]
+    fn approval_request_and_response_sends_oneshot_decision() {
+        let mut state = AgentPanelState::default();
+        let mut approvals = HashMap::new();
+        let (tx, rx) = oneshot::channel();
+
+        apply_agent_event(
+            &mut state,
+            &mut approvals,
+            AgentEvent::ToolApprovalRequested {
+                call_id: "c-del".to_string(),
+                name: "track_delete".to_string(),
+                arguments: json!({"track_id": "123"}),
+                respond_tx: tx,
+            },
+        );
+
+        assert_eq!(state.pending_approvals.len(), 1);
+        assert!(approvals.contains_key("c-del"));
+
+        let sent = resolve_approval_request(&mut state, &mut approvals, "c-del", true);
+        assert!(sent);
+        assert!(state.pending_approvals.is_empty());
+        assert!(!approvals.contains_key("c-del"));
+        assert_eq!(rx.blocking_recv(), Ok(true));
+    }
+
+    #[test]
+    fn builds_context_chips_and_summary_from_project_and_selection() {
+        let mut project = Project::new("Demo Beat", 48_000);
+        project.tempo.bpm = 128.0;
+        project.tempo.time_sig_num = 4;
+        project.tempo.time_sig_den = 4;
+        let track_id = project.add_track(TrackKind::Instrument, "Lead Synth");
+        let clip = MidiClip::new("Hook", 0, 48_000 * 4);
+        let clip_id = clip.id;
+        project.track_mut(track_id).unwrap().midi_clips.push(clip);
+
+        let note_id = MidiNoteId::new();
+        let selection = SelectionContext {
+            selected_track_id: Some(track_id),
+            selected_clip_id: Some(clip_id),
+            selected_note_ids: vec![note_id],
+            range_start_samples: Some(0),
+            range_end_samples: Some(48_000),
+            playhead_samples: Some(96_000),
+        };
+
+        let (chips, summary) = build_daw_context_for_lang(&project, &selection, Language::En);
+        assert!(chips.contains(&"128 BPM · 4/4".to_string()));
+        assert!(chips.contains(&"1 track".to_string()));
+        assert!(chips.contains(&"Track: Lead Synth".to_string()));
+        assert!(chips.contains(&"MIDI: Hook".to_string()));
+        assert!(chips.contains(&"1 notes".to_string()));
+
+        assert!(summary.contains("Demo Beat"));
+        assert!(summary.contains("Lead Synth"));
+        assert!(summary.contains("Hook"));
+        assert!(summary.contains("Playhead: 2.00 s"));
+    }
+
+    #[test]
+    fn handle_actions_dispatches_approval_and_close() {
+        let mut ctrl = AgentController::for_test();
+        ctrl.panel_open = true;
+        let (tx, rx) = oneshot::channel();
+
+        apply_agent_event(
+            &mut ctrl.state,
+            &mut ctrl.pending_approvals,
+            AgentEvent::ToolApprovalRequested {
+                call_id: "c-99".to_string(),
+                name: "plugin_remove".to_string(),
+                arguments: json!({"slot": 0}),
+                respond_tx: tx,
+            },
+        );
+
+        let outcome = ctrl.handle_actions(vec![
+            AgentPanelAction::RespondApproval {
+                call_id: "c-99".to_string(),
+                approved: false,
+            },
+            AgentPanelAction::UndoLastTurn,
+            AgentPanelAction::ClosePanel,
+        ]);
+
+        assert!(!ctrl.panel_open);
+        assert!(outcome.close_panel);
+        assert!(outcome.request_undo);
+        assert_eq!(rx.blocking_recv(), Ok(false));
+    }
+
+    #[test]
+    fn auth_required_event_populates_banner_state_and_clears_busy() {
+        let mut state = AgentPanelState::default();
+        let mut approvals = HashMap::new();
+        let (tx, _rx) = oneshot::channel();
+        state.begin_user_turn("Compose intro".to_string());
+        apply_agent_event(
+            &mut state,
+            &mut approvals,
+            AgentEvent::ToolApprovalRequested {
+                call_id: "c-auth".to_string(),
+                name: "track_delete".to_string(),
+                arguments: json!({}),
+                respond_tx: tx,
+            },
+        );
+
+        apply_agent_event(
+            &mut state,
+            &mut approvals,
+            AgentEvent::AuthRequired {
+                provider: "Antigravity (ACP)".to_string(),
+                message: "Please sign in with agy login".to_string(),
+            },
+        );
+
+        assert!(!state.is_busy);
+        assert!(approvals.is_empty());
+        assert!(state.pending_approvals.is_empty());
+        let banner = state
+            .auth_required_message
+            .as_deref()
+            .expect("auth_required_message must be set");
+        assert!(banner.contains("Antigravity (ACP)"));
+        assert!(banner.contains("Please sign in with agy login"));
+    }
+
+    #[test]
+    fn launch_acp_login_reports_missing_binary_and_populates_probe_status() {
+        let mut ctrl = AgentController::for_test();
+        if let Some(rt) = &mut ctrl.runtime {
+            rt.config_mut().providers.push(ProviderConfig {
+                id: "missing-acp".to_string(),
+                name: "Missing ACP".to_string(),
+                kind: ProviderKind::Acp,
+                base_url: None,
+                default_model: "default".to_string(),
+                models: vec!["default".to_string()],
+                acp_command: Some("definitely-missing-klyntone-acp-bin".to_string()),
+                acp_args: vec!["acp".to_string()],
+                login_command: Some("definitely-missing-klyntone-acp-bin".to_string()),
+                login_args: vec!["login".to_string()],
+                requires_api_key: false,
+            });
+            rt.config_mut().providers.push(ProviderConfig {
+                id: "present-acp".to_string(),
+                name: "Present ACP".to_string(),
+                kind: ProviderKind::Acp,
+                base_url: None,
+                default_model: "default".to_string(),
+                models: vec!["default".to_string()],
+                acp_command: Some("python3".to_string()),
+                acp_args: Vec::new(),
+                login_command: None,
+                login_args: Vec::new(),
+                requires_api_key: false,
+            });
+            sync_state_from_config(
+                &mut ctrl.state,
+                rt.config(),
+                rt.credentials(),
+                false,
+                Some(rt),
+            );
+        }
+
+        let missing = ctrl
+            .state
+            .provider_by_id("missing-acp")
+            .expect("missing-acp provider");
+        assert!(missing.is_acp);
+        assert!(!missing.acp_binary_found);
+        assert!(missing.acp_binary_path.is_none());
+
+        let present = ctrl
+            .state
+            .provider_by_id("present-acp")
+            .expect("present-acp provider");
+        assert!(present.is_acp);
+        if cfg!(unix) {
+            assert!(present.acp_binary_found);
+            assert!(present.acp_binary_path.is_some());
+        }
+
+        ctrl.handle_actions(vec![AgentPanelAction::LaunchAcpLogin(
+            "missing-acp".to_string(),
+        )]);
+        assert!(matches!(ctrl.state.status_notice, Some((_, true))));
+    }
+
+    #[test]
+    fn refresh_models_handles_auth_required_and_discovers_models() {
+        let mut ctrl = AgentController::for_test();
+        let auth_py = r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"protocolVersion":1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({"jsonrpc":"2.0","id":req_id,"error":{"code":-32000,"message":"Please sign in"}}), flush=True)
+"#;
+        let models_py = r#"
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"protocolVersion":1}}), flush=True)
+    elif method == "session/new":
+        print(json.dumps({
+            "jsonrpc":"2.0",
+            "id":req_id,
+            "result":{
+                "sessionId":"s1",
+                "models":{
+                    "availableModels":[
+                        {"modelId":"gemini-2.5-pro","name":"Gemini 2.5 Pro"}
+                    ]
+                }
+            }
+        }), flush=True)
+"#;
+
+        if let Some(rt) = &mut ctrl.runtime {
+            rt.config_mut().providers.push(ProviderConfig {
+                id: "mock-auth-acp".to_string(),
+                name: "Mock Auth ACP".to_string(),
+                kind: ProviderKind::Acp,
+                base_url: None,
+                default_model: "default".to_string(),
+                models: vec!["default".to_string()],
+                acp_command: Some("python3".to_string()),
+                acp_args: vec!["-u".to_string(), "-c".to_string(), auth_py.to_string()],
+                login_command: None,
+                login_args: Vec::new(),
+                requires_api_key: false,
+            });
+            rt.config_mut().providers.push(ProviderConfig {
+                id: "mock-models-acp".to_string(),
+                name: "Mock Models ACP".to_string(),
+                kind: ProviderKind::Acp,
+                base_url: None,
+                default_model: "default".to_string(),
+                models: vec!["default".to_string()],
+                acp_command: Some("python3".to_string()),
+                acp_args: vec!["-u".to_string(), "-c".to_string(), models_py.to_string()],
+                login_command: None,
+                login_args: Vec::new(),
+                requires_api_key: false,
+            });
+            rt.set_active_provider("mock-auth-acp").unwrap();
+            sync_state_from_config(
+                &mut ctrl.state,
+                rt.config(),
+                rt.credentials(),
+                false,
+                Some(rt),
+            );
+        }
+
+        let ctx = egui::Context::default();
+
+        // Opening the panel with a ["default"] provider triggers background model refresh.
+        ctrl.set_panel_open(true);
+        assert!(ctrl.panel_open);
+        assert!(ctrl.state.is_loading_models);
+
+        for _ in 0..100 {
+            ctrl.poll(&ctx);
+            if !ctrl.state.is_loading_models {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!ctrl.state.is_loading_models);
+        assert!(
+            ctrl.state
+                .auth_required_message
+                .as_deref()
+                .is_some_and(|m| m.contains("sign in"))
+        );
+
+        // Selecting a provider with available models updates the list and picks the first model.
+        ctrl.handle_actions(vec![AgentPanelAction::SelectProvider(
+            "mock-models-acp".to_string(),
+        )]);
+        assert!(ctrl.state.auth_required_message.is_none());
+        assert!(ctrl.state.is_loading_models);
+
+        for _ in 0..100 {
+            ctrl.poll(&ctx);
+            if !ctrl.state.is_loading_models {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!ctrl.state.is_loading_models);
+        assert_eq!(ctrl.state.selected_model, "gemini-2.5-pro");
+        assert_eq!(
+            ctrl.state.model_display_label("gemini-2.5-pro"),
+            "Gemini 2.5 Pro (gemini-2.5-pro)"
+        );
+    }
+}
