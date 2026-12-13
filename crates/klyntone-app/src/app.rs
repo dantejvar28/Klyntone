@@ -23,6 +23,7 @@ use klyntone_core::{
 use klyntone_dsp::builtin::{
     EffectDescriptor, ParamDescriptor, catalog as builtin_catalog, descriptor as builtin_descriptor,
 };
+use klyntone_i18n::{Language, TextKey, tr, tr_fmt, tr_lang};
 use klyntone_media::{PeakPyramid, RgbaFrame, VideoFrameReader};
 use klyntone_plugin::{
     MidiNoteSpec, OfflineRenderOptions, PluginCache, PluginInfo, PluginScanner,
@@ -31,7 +32,7 @@ use klyntone_plugin::{
 use klyntone_ui::{
     EqBandValues, EqEditor, EqEditorState, IconSet, Knob, PianoRoll, PreviewEvent, SampleEditor,
     TimelineAction, TimelineState, TimelineWidget, VideoMonitor, VideoPanelPosition, apply_theme,
-    clamp_track_height, icon_button, icon_button_framed, icon_label, master_volume,
+    clamp_track_height, icon_button, icon_button_framed, icon_label, master_volume, paint_badge,
     paint_horizontal_gradient, paint_icon, paint_vertical_gradient, theme, ui_kit,
     zoom_slider_sized,
 };
@@ -92,25 +93,28 @@ enum SettingsSection {
     Video,
     Plugins,
     Appearance,
+    Language,
     Shortcuts,
 }
 
 impl SettingsSection {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Audio,
         Self::Video,
         Self::Plugins,
         Self::Appearance,
+        Self::Language,
         Self::Shortcuts,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            Self::Audio => "Audio",
-            Self::Video => "Video",
-            Self::Plugins => "Plugins",
-            Self::Appearance => "Apariencia",
-            Self::Shortcuts => "Atajos",
+            Self::Audio => tr(TextKey::AppSettingsSectionAudio),
+            Self::Video => tr(TextKey::AppSettingsSectionVideo),
+            Self::Plugins => tr(TextKey::AppSettingsSectionPlugins),
+            Self::Appearance => tr(TextKey::AppSettingsSectionAppearance),
+            Self::Language => tr(TextKey::LangSettingsSection),
+            Self::Shortcuts => tr(TextKey::AppSettingsSectionShortcuts),
         }
     }
 
@@ -120,6 +124,7 @@ impl SettingsSection {
             Self::Video => &icons.film_export,
             Self::Plugins => &icons.puzzle,
             Self::Appearance => &icons.settings,
+            Self::Language => &icons.globe,
             Self::Shortcuts => &icons.keyboard,
         }
     }
@@ -128,9 +133,9 @@ impl SettingsSection {
 impl InspectorTab {
     fn label(self) -> &'static str {
         match self {
-            Self::Inspector => "Inspector",
-            Self::Mixer => "Mezclador",
-            Self::Plugins => "Plugins",
+            Self::Inspector => tr(TextKey::PanelTabInspector),
+            Self::Mixer => tr(TextKey::PanelTabMixer),
+            Self::Plugins => tr(TextKey::AppSettingsSectionPlugins),
         }
     }
 }
@@ -162,6 +167,7 @@ enum MenuAction {
     WindowsBridge,
     SetupCheck,
     About,
+    SetLanguage(Language),
     Quit,
 }
 
@@ -173,18 +179,20 @@ enum CommandCategory {
     Edit,
     View,
     Plugins,
+    Language,
     Help,
 }
 
 impl CommandCategory {
     fn label(self) -> &'static str {
         match self {
-            Self::Project => "Proyecto",
-            Self::Track => "Pista",
-            Self::Edit => "Edición",
-            Self::View => "Ver",
-            Self::Plugins => "Plugins",
-            Self::Help => "Ayuda",
+            Self::Project => tr(TextKey::AppCmdCatProject),
+            Self::Track => tr(TextKey::MenuTrack),
+            Self::Edit => tr(TextKey::MenuEdit),
+            Self::View => tr(TextKey::MenuView),
+            Self::Plugins => tr(TextKey::AppCmdCatPlugins),
+            Self::Language => tr(TextKey::MenuLanguage),
+            Self::Help => tr(TextKey::MenuHelp),
         }
     }
 }
@@ -221,6 +229,7 @@ enum CommandIcon {
     PlugBridge,
     Info,
     Monitor,
+    Globe,
 }
 
 impl CommandIcon {
@@ -254,17 +263,24 @@ impl CommandIcon {
             Self::PlugBridge => &icons.plug_bridge,
             Self::Info => &icons.info,
             Self::Monitor => &icons.film_export,
+            Self::Globe => &icons.globe,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CommandShortcut {
+    Fixed(&'static str),
+    Key(TextKey),
 }
 
 /// One entry of the command palette. Each action appears exactly once; the menu
 /// bar and Ctrl+K both render from this table (§7.3).
 struct CommandSpec {
     action: MenuAction,
-    name: &'static str,
+    name_key: TextKey,
     category: CommandCategory,
-    shortcut: Option<&'static str>,
+    shortcut: Option<CommandShortcut>,
     icon: CommandIcon,
 }
 
@@ -274,205 +290,216 @@ impl CommandSpec {
     fn is_available(&self) -> bool {
         !matches!(self.action, MenuAction::WindowsBridge) || crate::platform::bridge_supported()
     }
+
+    fn name(&self) -> &'static str {
+        tr(self.name_key)
+    }
+
+    fn shortcut_label(&self) -> Option<&'static str> {
+        self.shortcut.as_ref().map(|shortcut| match shortcut {
+            CommandShortcut::Fixed(label) => *label,
+            CommandShortcut::Key(key) => tr(*key),
+        })
+    }
 }
 
 const COMMANDS: &[CommandSpec] = &[
-    // Proyecto.
+    // Project.
     CommandSpec {
         action: MenuAction::New,
-        name: "Nuevo proyecto",
+        name_key: TextKey::AppCmdNewProject,
         category: CommandCategory::Project,
         shortcut: None,
         icon: CommandIcon::FilePlus,
     },
     CommandSpec {
         action: MenuAction::Open,
-        name: "Abrir…",
+        name_key: TextKey::AppCmdOpen,
         category: CommandCategory::Project,
-        shortcut: Some("Ctrl+O"),
+        shortcut: Some(CommandShortcut::Fixed("Ctrl+O")),
         icon: CommandIcon::FolderOpen,
     },
     CommandSpec {
         action: MenuAction::Save,
-        name: "Guardar",
+        name_key: TextKey::AppCmdSave,
         category: CommandCategory::Project,
-        shortcut: Some("Ctrl+S"),
+        shortcut: Some(CommandShortcut::Fixed("Ctrl+S")),
         icon: CommandIcon::Save,
     },
     CommandSpec {
         action: MenuAction::SaveAs,
-        name: "Guardar como…",
+        name_key: TextKey::AppCmdSaveAs,
         category: CommandCategory::Project,
         shortcut: None,
         icon: CommandIcon::SaveAs,
     },
     CommandSpec {
         action: MenuAction::RecoverAutosave,
-        name: "Recuperar autosave",
+        name_key: TextKey::AppCmdRecoverAutosave,
         category: CommandCategory::Project,
         shortcut: None,
         icon: CommandIcon::HistoryRestore,
     },
     CommandSpec {
         action: MenuAction::ImportAudio,
-        name: "Importar audio…",
+        name_key: TextKey::AppCmdImportAudio,
         category: CommandCategory::Project,
         shortcut: None,
         icon: CommandIcon::AudioImport,
     },
     CommandSpec {
         action: MenuAction::ImportVideo,
-        name: "Importar video…",
+        name_key: TextKey::AppCmdImportVideo,
         category: CommandCategory::Project,
         shortcut: None,
         icon: CommandIcon::FilmImport,
     },
     CommandSpec {
         action: MenuAction::ExportAudio,
-        name: "Exportar audio…",
+        name_key: TextKey::AppCmdExportAudio,
         category: CommandCategory::Project,
         shortcut: None,
         icon: CommandIcon::AudioExport,
     },
     CommandSpec {
         action: MenuAction::ExportVideo,
-        name: "Exportar video…",
+        name_key: TextKey::AppCmdExportVideo,
         category: CommandCategory::Project,
         shortcut: None,
         icon: CommandIcon::FilmExport,
     },
     CommandSpec {
         action: MenuAction::Quit,
-        name: "Salir",
+        name_key: TextKey::AppCmdQuit,
         category: CommandCategory::Project,
         shortcut: None,
         icon: CommandIcon::LogOut,
     },
-    // Pista.
+    // Track.
     CommandSpec {
         action: MenuAction::AddTrack(TrackKind::Audio),
-        name: "Añadir pista de audio",
+        name_key: TextKey::AppCmdAddAudioTrack,
         category: CommandCategory::Track,
         shortcut: None,
         icon: CommandIcon::TrackAudio,
     },
     CommandSpec {
         action: MenuAction::AddTrack(TrackKind::Instrument),
-        name: "Añadir pista de instrumento",
+        name_key: TextKey::AppCmdAddInstrumentTrack,
         category: CommandCategory::Track,
         shortcut: None,
         icon: CommandIcon::TrackInstrument,
     },
     CommandSpec {
         action: MenuAction::AddTrack(TrackKind::Video),
-        name: "Añadir pista de video",
+        name_key: TextKey::AppCmdAddVideoTrack,
         category: CommandCategory::Track,
         shortcut: None,
         icon: CommandIcon::TrackVideo,
     },
     CommandSpec {
         action: MenuAction::AddTrack(TrackKind::Bus),
-        name: "Añadir pista de bus",
+        name_key: TextKey::AppCmdAddBusTrack,
         category: CommandCategory::Track,
         shortcut: None,
         icon: CommandIcon::TrackBus,
     },
     CommandSpec {
         action: MenuAction::AddMidiClip,
-        name: "Añadir clip MIDI",
+        name_key: TextKey::AppCmdAddMidiClip,
         category: CommandCategory::Track,
         shortcut: None,
         icon: CommandIcon::MidiClip,
     },
-    // Edición.
+    // Edit.
     CommandSpec {
         action: MenuAction::Undo,
-        name: "Deshacer",
+        name_key: TextKey::AppCmdUndo,
         category: CommandCategory::Edit,
-        shortcut: Some("Ctrl+Z"),
+        shortcut: Some(CommandShortcut::Fixed("Ctrl+Z")),
         icon: CommandIcon::Undo,
     },
     CommandSpec {
         action: MenuAction::Redo,
-        name: "Rehacer",
+        name_key: TextKey::AppCmdRedo,
         category: CommandCategory::Edit,
-        shortcut: Some("Ctrl+Shift+Z"),
+        shortcut: Some(CommandShortcut::Fixed("Ctrl+Shift+Z")),
         icon: CommandIcon::Redo,
     },
     CommandSpec {
         action: MenuAction::SplitAtPlayhead,
-        name: "Dividir en el playhead",
+        name_key: TextKey::AppCmdSplitAtPlayhead,
         category: CommandCategory::Edit,
-        shortcut: Some("Ctrl+E"),
+        shortcut: Some(CommandShortcut::Fixed("Ctrl+E")),
         icon: CommandIcon::Scissors,
     },
     CommandSpec {
         action: MenuAction::DeleteClip,
-        name: "Eliminar clip",
+        name_key: TextKey::AppCmdDeleteClip,
         category: CommandCategory::Edit,
-        shortcut: Some("Supr"),
+        shortcut: Some(CommandShortcut::Key(TextKey::AppShortcutDelete)),
         icon: CommandIcon::Trash,
     },
     CommandSpec {
         action: MenuAction::SampleEditor,
-        name: "Editor de muestra…",
+        name_key: TextKey::AppCmdSampleEditor,
         category: CommandCategory::Edit,
         shortcut: None,
         icon: CommandIcon::WaveformEdit,
     },
-    // Ver.
+    // View.
     CommandSpec {
         action: MenuAction::ZoomFit,
-        name: "Ajustar zoom a la ventana",
+        name_key: TextKey::AppCmdZoomFit,
         category: CommandCategory::View,
-        shortcut: Some("F"),
+        shortcut: Some(CommandShortcut::Fixed("F")),
         icon: CommandIcon::FitWidth,
     },
     CommandSpec {
         action: MenuAction::ShowKeyboardTab,
-        name: "Mostrar teclado en pantalla",
+        name_key: TextKey::AppCmdShowKeyboardTab,
         category: CommandCategory::View,
         shortcut: None,
         icon: CommandIcon::Keyboard,
     },
     CommandSpec {
         action: MenuAction::ToggleComputerKeyboard,
-        name: "Teclado MIDI de computadora",
+        name_key: TextKey::AppCmdComputerKeyboard,
         category: CommandCategory::View,
         shortcut: None,
         icon: CommandIcon::Keyboard,
     },
     CommandSpec {
         action: MenuAction::SetVideoPanel(VideoPanelPosition::Bottom),
-        name: "Monitor de video: abajo",
+        name_key: TextKey::AppCmdVideoBottom,
         category: CommandCategory::View,
         shortcut: None,
         icon: CommandIcon::Monitor,
     },
     CommandSpec {
         action: MenuAction::SetVideoPanel(VideoPanelPosition::Top),
-        name: "Monitor de video: arriba",
+        name_key: TextKey::AppCmdVideoTop,
         category: CommandCategory::View,
         shortcut: None,
         icon: CommandIcon::Monitor,
     },
     CommandSpec {
         action: MenuAction::SetVideoPanel(VideoPanelPosition::Right),
-        name: "Monitor de video: derecha",
+        name_key: TextKey::AppCmdVideoRight,
         category: CommandCategory::View,
         shortcut: None,
         icon: CommandIcon::Monitor,
     },
     CommandSpec {
         action: MenuAction::SetVideoPanel(VideoPanelPosition::Left),
-        name: "Monitor de video: izquierda",
+        name_key: TextKey::AppCmdVideoLeft,
         category: CommandCategory::View,
         shortcut: None,
         icon: CommandIcon::Monitor,
     },
     CommandSpec {
         action: MenuAction::SetVideoPanel(VideoPanelPosition::Hidden),
-        name: "Ocultar monitor de video",
+        name_key: TextKey::AppCmdVideoHidden,
         category: CommandCategory::View,
         shortcut: None,
         icon: CommandIcon::Monitor,
@@ -480,36 +507,65 @@ const COMMANDS: &[CommandSpec] = &[
     // Plugins.
     CommandSpec {
         action: MenuAction::Catalog,
-        name: "Plugins recomendados…",
+        name_key: TextKey::AppCmdRecommendedPlugins,
         category: CommandCategory::Plugins,
         shortcut: None,
         icon: CommandIcon::Puzzle,
     },
     CommandSpec {
         action: MenuAction::WindowsBridge,
-        name: "Puente Windows VST…",
+        name_key: TextKey::AppCmdWindowsBridge,
         category: CommandCategory::Plugins,
         shortcut: None,
         icon: CommandIcon::PlugBridge,
     },
-    // Ayuda.
+    // Language.
+    CommandSpec {
+        action: MenuAction::SetLanguage(Language::En),
+        name_key: TextKey::AppCmdLangEn,
+        category: CommandCategory::Language,
+        shortcut: None,
+        icon: CommandIcon::Globe,
+    },
+    CommandSpec {
+        action: MenuAction::SetLanguage(Language::Fr),
+        name_key: TextKey::AppCmdLangFr,
+        category: CommandCategory::Language,
+        shortcut: None,
+        icon: CommandIcon::Globe,
+    },
+    CommandSpec {
+        action: MenuAction::SetLanguage(Language::Es),
+        name_key: TextKey::AppCmdLangEs,
+        category: CommandCategory::Language,
+        shortcut: None,
+        icon: CommandIcon::Globe,
+    },
+    CommandSpec {
+        action: MenuAction::SetLanguage(Language::Zh),
+        name_key: TextKey::AppCmdLangZh,
+        category: CommandCategory::Language,
+        shortcut: None,
+        icon: CommandIcon::Globe,
+    },
+    // Help.
     CommandSpec {
         action: MenuAction::Settings,
-        name: "Ajustes…",
+        name_key: TextKey::AppCmdSettings,
         category: CommandCategory::Help,
         shortcut: None,
         icon: CommandIcon::Settings,
     },
     CommandSpec {
         action: MenuAction::SetupCheck,
-        name: "Comprobar dependencias…",
+        name_key: TextKey::AppCmdSetupCheck,
         category: CommandCategory::Help,
         shortcut: None,
         icon: CommandIcon::ShieldCheck,
     },
     CommandSpec {
         action: MenuAction::About,
-        name: "Acerca de Klyntone",
+        name_key: TextKey::AppCmdAbout,
         category: CommandCategory::Help,
         shortcut: None,
         icon: CommandIcon::Info,
@@ -549,8 +605,8 @@ impl ToastKind {
     fn title(self) -> &'static str {
         match self {
             Self::Info => "Klyntone",
-            Self::Warning => "Aviso",
-            Self::Error => "Error",
+            Self::Warning => tr(TextKey::AppToastWarning),
+            Self::Error => tr(TextKey::AppToastError),
         }
     }
 }
@@ -998,7 +1054,7 @@ fn render_project_mix_blocks_controlled(
     let mut position = 0i64;
     while position < render_samples {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-            return Err("exportación cancelada".to_string());
+            return Err(tr(TextKey::PanelCliExportCancelled).to_string());
         }
         let frames = ((render_samples - position) as usize).min(block_frames);
         let start = position as usize * channels;
@@ -1075,7 +1131,7 @@ pub fn export_audio_project(project_path: &Path, output: &Path) -> Result<(), St
         &HashMap::new(),
     )?;
     if samples.is_empty() {
-        return Err("el proyecto no tiene audio para exportar".to_string());
+        return Err(tr(TextKey::PanelCliNoAudioToExport).to_string());
     }
     klyntone_media::write_wav_pcm16(output, project.sample_rate, channels, &samples)
         .map_err(|error| error.to_string())
@@ -1086,7 +1142,7 @@ pub fn export_video_project(project_path: &Path, output: &Path) -> Result<(), St
     let video_asset = project
         .video_asset
         .and_then(|id| project.asset(id))
-        .ok_or_else(|| "el proyecto no tiene video".to_string())?;
+        .ok_or_else(|| tr(TextKey::PanelCliNoVideo).to_string())?;
     let video_path = video_asset.path.clone();
     let (audio_cache, asset_channels) = decode_project_assets(&project);
     let snapshot = build_mix_snapshot(&project, &audio_cache, &asset_channels);
@@ -1097,7 +1153,7 @@ pub fn export_video_project(project_path: &Path, output: &Path) -> Result<(), St
         &HashMap::new(),
     )?;
     if samples.is_empty() {
-        return Err("el proyecto no tiene audio para exportar".to_string());
+        return Err(tr(TextKey::PanelCliNoAudioToExport).to_string());
     }
     let temp_dir = std::env::temp_dir();
     let wav_path = temp_dir.join(format!("klyntone-export-{}.wav", std::process::id()));
@@ -1357,6 +1413,11 @@ pub struct KlyntoneApp {
     setup_dependencies: Vec<Dependency>,
     setup_has_pacman: bool,
     show_setup_check: bool,
+    pending_setup_check: bool,
+    show_first_run_language: bool,
+    first_run_selected_language: Language,
+    first_run_detected_language: Language,
+    persist_settings: bool,
     setup_busy: bool,
     setup_rx: Option<Receiver<SetupMessage>>,
     setup_current_step: Option<String>,
@@ -1416,6 +1477,21 @@ impl KlyntoneApp {
     pub fn new(cc: &eframe::CreationContext<'_>, initial_project: Option<PathBuf>) -> Self {
         apply_theme(&cc.egui_ctx);
         let settings = Settings::load();
+        let detected_language = Language::detect_system();
+        let (
+            show_first_run_language,
+            first_run_selected_language,
+            first_run_detected_language,
+        ) = match settings.language {
+            Some(lang) => {
+                klyntone_i18n::set_language(lang);
+                (false, lang, detected_language)
+            }
+            None => {
+                klyntone_i18n::set_language(detected_language);
+                (true, detected_language, detected_language)
+            }
+        };
         let wine_prefix = settings
             .windows_wine_prefix
             .clone()
@@ -1424,10 +1500,15 @@ impl KlyntoneApp {
         let windows_bridge_status = windows_bridge::detect(&wine_prefix);
         let setup_dependencies = setup_check::detect(&wine_prefix);
         let setup_has_pacman = setup_check::pacman_available();
-        let show_setup_check =
+        let auto_setup_check =
             setup_check::should_show_automatically(settings.setup_dismissed, &setup_dependencies);
-        let mut project = Project::new("Sin título", settings.sample_rate);
-        project.add_track(TrackKind::Audio, "Audio 1");
+        let (show_setup_check, pending_setup_check) = if show_first_run_language {
+            (false, auto_setup_check)
+        } else {
+            (auto_setup_check, false)
+        };
+        let mut project = Project::new(tr(TextKey::AppUntitledProject), settings.sample_rate);
+        project.add_track(TrackKind::Audio, tr(TextKey::PanelDefaultAudioTrackName));
         let automation_store =
             crate::project_processor::automation_store(project.automation.clone());
         let midi_clips_store = crate::project_processor::midi_clip_store(&project);
@@ -1532,6 +1613,11 @@ impl KlyntoneApp {
             setup_dependencies,
             setup_has_pacman,
             show_setup_check,
+            pending_setup_check,
+            show_first_run_language,
+            first_run_selected_language,
+            first_run_detected_language,
+            persist_settings: true,
             setup_busy: false,
             setup_rx: None,
             setup_current_step: None,
@@ -1561,7 +1647,7 @@ impl KlyntoneApp {
             rename_track: None,
             rename_track_needs_focus: false,
             confirm_delete_track: None,
-            status: "Listo. Importá audio o video para comenzar.".to_string(),
+            status: tr(TextKey::AppStatusReadyInitial).to_string(),
             status_time: Instant::now(),
             command_palette: CommandPaletteState::default(),
             command_recents: Vec::new(),
@@ -1604,6 +1690,227 @@ impl KlyntoneApp {
             app.open_project_path(path);
         }
         app
+    }
+
+    #[cfg(test)]
+    fn new_for_ui_test(
+        ctx: &egui::Context,
+        settings: Settings,
+        detected_language: Language,
+        auto_setup_check: bool,
+    ) -> Self {
+        apply_theme(ctx);
+        let (
+            show_first_run_language,
+            first_run_selected_language,
+            first_run_detected_language,
+        ) = match settings.language {
+            Some(lang) => {
+                klyntone_i18n::set_language(lang);
+                (false, lang, detected_language)
+            }
+            None => {
+                klyntone_i18n::set_language(detected_language);
+                (true, detected_language, detected_language)
+            }
+        };
+        let (show_setup_check, pending_setup_check) = if show_first_run_language {
+            (false, auto_setup_check)
+        } else {
+            (auto_setup_check, false)
+        };
+        let mut project = Project::new(tr(TextKey::AppUntitledProject), settings.sample_rate);
+        project.add_track(TrackKind::Audio, tr(TextKey::PanelDefaultAudioTrackName));
+        let automation_store =
+            crate::project_processor::automation_store(project.automation.clone());
+        let midi_clips_store = crate::project_processor::midi_clip_store(&project);
+        let mut timeline = TimelineState::default();
+        timeline.pixels_per_second = settings.timeline_zoom.clamp(2.0, 6000.0);
+        let monitor = VideoMonitor {
+            position: settings.video_panel,
+            ..Default::default()
+        };
+        Self {
+            history: ProjectHistory::new(project),
+            engine: None,
+            handle: None,
+            input_engine: None,
+            input_handle: None,
+            audio_error: None,
+            master_fx_error: None,
+            timeline,
+            icons: IconSet::load(ctx),
+            monitor,
+            video_texture: None,
+            video_worker: None,
+            import_job: None,
+            project_load_job: None,
+            project_load_purpose: None,
+            export_dialog: None,
+            export_job: None,
+            ffmpeg_encoders: klyntone_media::EncoderSupport::default(),
+            recover_after_open: false,
+            audio_cache: HashMap::new(),
+            asset_channels: HashMap::new(),
+            peaks: HashMap::new(),
+            video_thumbnails: HashMap::new(),
+            video_thumbnail_attempts: HashSet::new(),
+            plugins: Vec::new(),
+            plugins_error: None,
+            selected_plugin: None,
+            catalog_filter: CatalogFilter::All,
+            catalog_include_orchestras: false,
+            catalog_busy: false,
+            catalog_status: String::new(),
+            catalog_install_rx: None,
+            catalog_sfizz_present: false,
+            catalog_sampler_checked: false,
+            processor_params: None,
+            track_peaks: None,
+            analysis_consumer: None,
+            analysis_frames: HashMap::new(),
+            plugin_instances: PluginInstances::default(),
+            pending_plugin_states: HashMap::new(),
+            native_editors: HashMap::new(),
+            native_parent_x11: None,
+            pending_native_editors: HashMap::new(),
+            native_editors_to_reopen: Vec::new(),
+            native_editors_reopen_hidden: HashSet::new(),
+            missing_uhe_data: None,
+            midi_engine: None,
+            midi_handle: None,
+            midi_events: None,
+            midi_ports: Vec::new(),
+            midi_ports_error: None,
+            midi_recording: false,
+            midi_record_track: None,
+            midi_record_start: None,
+            midi_pending_notes: HashMap::new(),
+            midi_recorded_notes: Vec::new(),
+            automation_store,
+            midi_clips_store,
+            automation_editor_lane: None,
+            automation_editor_state: AutomationEditorState::default(),
+            automation_choice: None,
+            live_midi_producer: None,
+            computer_keyboard: crate::computer_keyboard::KeyboardState::default(),
+            computer_keyboard_track: None,
+            screen_keyboard: ScreenKeyboard::default(),
+            screen_keyboard_track: None,
+            show_windows_bridge: false,
+            windows_bridge_status: BridgeStatus::default(),
+            windows_bridge_busy: false,
+            windows_bridge_rx: None,
+            windows_bridge_log: String::new(),
+            installer_rx: None,
+            installer_busy: false,
+            installer_cancel: None,
+            installer_stage: None,
+            installer_outcome: None,
+            installer_new_plugins: None,
+            fonts_rx: None,
+            fonts_busy: false,
+            fonts_result: None,
+            windows_fonts_count: 0,
+            installed_windows_apps: Vec::new(),
+            app_launch_rx: None,
+            launching_app: None,
+            running_apps: Vec::new(),
+            sync_rescan_pending: false,
+            sync_plugins_before: 0,
+            sync_new_plugins: None,
+            setup_dependencies: Vec::new(),
+            setup_has_pacman: false,
+            show_setup_check,
+            pending_setup_check,
+            show_first_run_language,
+            first_run_selected_language,
+            first_run_detected_language,
+            persist_settings: false,
+            setup_busy: false,
+            setup_rx: None,
+            setup_current_step: None,
+            setup_results: Vec::new(),
+            setup_output: String::new(),
+            preset_name: String::new(),
+            preset_choice: None,
+            plugin_picker: None,
+            effect_editor: None,
+            eq_editor_state: EqEditorState::default(),
+            plugin_render_rx: None,
+            plugin_render_in_flight: false,
+            vsti_render_rx: None,
+            vsti_render_in_flight: false,
+            vsti_program: 0,
+            vsti_send_program: true,
+            sample_editor: SampleEditor::default(),
+            piano_roll: PianoRoll::default(),
+            dock_resize_dragging: false,
+            project_path: None,
+            inspector_tab: InspectorTab::Inspector,
+            show_settings: false,
+            settings_section: SettingsSection::Audio,
+            show_catalog_window: false,
+            show_about: false,
+            confirm_new: false,
+            rename_track: None,
+            rename_track_needs_focus: false,
+            confirm_delete_track: None,
+            status: tr(TextKey::AppStatusReadyInitial).to_string(),
+            status_time: Instant::now(),
+            command_palette: CommandPaletteState::default(),
+            command_recents: Vec::new(),
+            toasts: Vec::new(),
+            next_toast_id: 0,
+            last_snapshot_revision: u64::MAX,
+            processor_track_ids: Vec::new(),
+            recording: false,
+            record_track: None,
+            record_start_sample: None,
+            auto_record_deadline: None,
+            last_autosave: Instant::now(),
+            autosave_interval: Duration::from_secs(30),
+            recovery_available: None,
+            last_window_title: String::new(),
+            was_playing: false,
+            play_after_open: false,
+            settings,
+        }
+    }
+
+    fn apply_language(&mut self, lang: Language, announce_status: bool) {
+        klyntone_i18n::set_language(lang);
+        self.settings.language = Some(lang);
+        if self.persist_settings {
+            self.settings.save();
+        }
+        if announce_status {
+            self.set_status(tr_fmt(
+                TextKey::StatusLanguageChanged,
+                &[("lang", lang.native_name())],
+            ));
+        }
+    }
+
+    fn confirm_first_run_language(&mut self) {
+        self.apply_language(self.first_run_selected_language, false);
+        self.show_first_run_language = false;
+        if self.pending_setup_check {
+            self.show_setup_check = true;
+            self.pending_setup_check = false;
+        }
+        if self.toasts.is_empty() {
+            self.status = tr(TextKey::AppStatusReadyInitial).to_owned();
+        }
+    }
+
+    fn language_badge(&self, lang: Language) -> &egui::TextureHandle {
+        match lang {
+            Language::En => &self.icons.lang_en,
+            Language::Fr => &self.icons.lang_fr,
+            Language::Es => &self.icons.lang_es,
+            Language::Zh => &self.icons.lang_zh,
+        }
     }
 
     // ------------------------------------------------------------------ audio
@@ -1649,7 +1956,10 @@ impl KlyntoneApp {
             }
             Err(error) => {
                 self.master_fx_error = Some(error.clone());
-                self.set_status(format!("Cadena de plugins no cargada: {error}"));
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusPluginChainFailed,
+                    &[("error", error.as_str())],
+                ));
                 self.processor_params = None;
                 None
             }
@@ -1669,13 +1979,17 @@ impl KlyntoneApp {
                 self.engine = Some(engine);
                 self.handle = Some(handle);
                 self.audio_error = None;
-                self.set_status("Motor de audio iniciado");
+                self.set_status(tr(TextKey::PanelStatusAudioEngineStarted));
                 self.rebuild_snapshot();
                 self.reopen_native_editors();
             }
             Err(error) => {
-                self.audio_error = Some(error.to_string());
-                self.set_status(format!("Audio deshabilitado: {error}"));
+                let err_text = error.to_string();
+                self.audio_error = Some(err_text.clone());
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusAudioDisabled,
+                    &[("error", err_text.as_str())],
+                ));
                 tracing::warn!(%error, "could not start audio engine");
             }
         }
@@ -1772,16 +2086,19 @@ impl KlyntoneApp {
         });
         let result = if let Some(track_id) = selected_instrument {
             self.history
-                .edit("Añadir clip MIDI", move |project| {
+                .edit(tr(TextKey::AppCmdAddMidiClip), move |project| {
                     project.add_midi_clip(track_id, clip)?;
                     Ok(())
                 })
                 .map(|_| track_id)
         } else {
-            let track = klyntone_core::Track::new(TrackKind::Instrument, "Instrumento MIDI");
+            let track = klyntone_core::Track::new(
+                TrackKind::Instrument,
+                tr(TextKey::PanelDefaultMidiInstrumentTrackName),
+            );
             let track_id = track.id;
             self.history
-                .edit("Añadir pista y clip MIDI", move |project| {
+                .edit(tr(TextKey::PanelHistoryAddMidiTrackAndClip), move |project| {
                     project.tracks.push(track);
                     project.add_midi_clip(track_id, clip)?;
                     Ok(())
@@ -1795,7 +2112,13 @@ impl KlyntoneApp {
                 self.timeline.selected_clip = None;
                 self.open_piano_roll();
             }
-            Err(error) => self.set_status(format!("No se pudo crear el clip MIDI: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusCreateMidiClipError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -1803,7 +2126,7 @@ impl KlyntoneApp {
         let sample_rate = self.history.project().sample_rate;
         let samples_per_beat = self.history.project().tempo.samples_per_beat(sample_rate);
         let duration = (samples_per_beat * 16.0) as i64;
-        let mut clip = MidiClip::new("Demo MIDI", 0, duration);
+        let mut clip = MidiClip::new(tr(TextKey::PanelDefaultMidiDemoClip), 0, duration);
         for (index, pitch) in [60u8, 64, 67, 72].into_iter().enumerate() {
             clip.notes.push(klyntone_core::MidiNote::new(
                 pitch,
@@ -1812,9 +2135,12 @@ impl KlyntoneApp {
                 1.0,
             ));
         }
-        let track = klyntone_core::Track::new(TrackKind::Instrument, "Instrumento MIDI");
+        let track = klyntone_core::Track::new(
+            TrackKind::Instrument,
+            tr(TextKey::PanelDefaultMidiInstrumentTrackName),
+        );
         let track_id = track.id;
-        let result = self.history.edit("Crear demo MIDI", move |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistoryCreateMidiDemo), move |project| {
             project.tracks.push(track);
             project.add_midi_clip(track_id, clip)?;
             Ok(())
@@ -1839,11 +2165,11 @@ impl KlyntoneApp {
         let (existing_clip, samples_per_beat) = {
             let project = self.history.project();
             let Some(track) = project.track(track_id) else {
-                self.set_status("La pista no existe");
+                self.set_status(tr(TextKey::PanelStatusTrackNotFound));
                 return;
             };
             if !matches!(track.kind, TrackKind::Instrument) {
-                self.set_status("El piano roll es para pistas de instrumento");
+                self.set_status(tr(TextKey::PanelStatusPianoRollInstrumentOnly));
                 return;
             }
             let selected_clip = self
@@ -1870,16 +2196,20 @@ impl KlyntoneApp {
                     .project()
                     .track(track_id)
                     .map(|track| track.name.as_str())
-                    .unwrap_or("Instrumento")
+                    .unwrap_or(tr(TextKey::PanelDefaultInstrumentFallback))
             );
-            let result = self.history.edit("Crear clip MIDI", move |project| {
+            let result = self.history.edit(tr(TextKey::PanelHistoryCreateMidiClip), move |project| {
                 project.add_midi_clip(track_id, clip)?;
                 Ok(())
             });
             match result {
                 Ok(()) => clip_id,
                 Err(error) => {
-                    self.set_status(format!("No se pudo crear el clip MIDI: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusCreateMidiClipError,
+                        &[("error", err_text.as_str())],
+                    ));
                     return;
                 }
             }
@@ -1892,13 +2222,13 @@ impl KlyntoneApp {
 
     pub fn open_piano_roll(&mut self) {
         let Some((track_id, clip_id)) = self.timeline.selected_midi else {
-            self.set_status("Seleccioná un clip MIDI");
+            self.set_status(tr(TextKey::PanelStatusSelectMidiClip));
             return;
         };
         let (clip, sample_rate, bpm) = {
             let project = self.history.project();
             let Some(clip) = project.midi_clip(track_id, clip_id).cloned() else {
-                self.set_status("El clip MIDI no existe");
+                self.set_status(tr(TextKey::PanelStatusMidiClipNotFound));
                 return;
             };
             (clip, project.sample_rate, project.tempo.bpm)
@@ -1972,7 +2302,10 @@ impl KlyntoneApp {
                 .position(|candidate| candidate.id == plugin.id);
             self.apply_plugin_to_selected_clip(plugin);
         } else {
-            self.set_status(format!("No se encontró el plugin {name}"));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusPluginNotFound,
+                &[("name", name)],
+            ));
         }
     }
 
@@ -1992,7 +2325,10 @@ impl KlyntoneApp {
             })
             .cloned();
         let Some(plugin) = plugin else {
-            self.set_status(format!("No se encontró el plugin {name}"));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusPluginNotFound,
+                &[("name", name)],
+            ));
             return;
         };
         self.selected_plugin = self
@@ -2017,7 +2353,10 @@ impl KlyntoneApp {
             })
             .cloned();
         let Some(plugin) = plugin else {
-            self.set_status(format!("No se encontró un efecto compatible {name}"));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusCompatibleEffectNotFound,
+                &[("name", name)],
+            ));
             return;
         };
         self.inspector_tab = InspectorTab::Plugins;
@@ -2031,13 +2370,16 @@ impl KlyntoneApp {
             builtin: None,
             params: std::collections::BTreeMap::new(),
         };
-        let result = self.history.edit("Añadir master FX", move |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistoryAddMasterFx), move |project| {
             project.master_effects.push(slot);
             Ok(())
         });
         if result.is_ok() {
             self.restart_audio_preserving_transport();
-            self.set_status(format!("{} añadido al master", plugin.name));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusAddedToMaster,
+                &[("name", plugin.name.as_str())],
+            ));
         }
     }
 
@@ -2073,7 +2415,7 @@ impl KlyntoneApp {
             self.stop_recording();
         }
         let Some(playing) = self.handle.as_ref().map(EngineHandle::is_playing) else {
-            self.set_status("No hay dispositivo de audio disponible");
+            self.set_status(tr(TextKey::PanelStatusNoAudioDevice));
             return;
         };
         if playing {
@@ -2153,7 +2495,7 @@ impl KlyntoneApp {
             return;
         }
         let Some(track_id) = self.target_record_track() else {
-            self.set_status("Armá o seleccioná una pista de audio para grabar");
+            self.set_status(tr(TextKey::PanelStatusArmOrSelectAudioTrack));
             return;
         };
         let sample_rate = self.history.project().sample_rate;
@@ -2198,8 +2540,9 @@ impl KlyntoneApp {
                             Some(Box::new(processor) as Box<dyn klyntone_audio::ProjectProcessor>)
                         }
                         Err(error) => {
-                            self.set_status(format!(
-                                "Cadena de plugins no cargada al grabar: {error}"
+                            self.set_status(tr_fmt(
+                                TextKey::PanelStatusPluginChainRecordFailed,
+                                &[("error", error.as_str())],
                             ));
                             None
                         }
@@ -2235,14 +2578,18 @@ impl KlyntoneApp {
                     self.input_handle = Some(input_handle);
                 }
                 Err(error) => {
-                    self.set_status(format!("No se pudo abrir la entrada: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusOpenInputError,
+                        &[("error", err_text.as_str())],
+                    ));
                     return;
                 }
             }
         }
 
         let Some(input_rate) = self.input_handle.as_ref().map(InputHandle::sample_rate) else {
-            self.set_status("La entrada de audio no está disponible");
+            self.set_status(tr(TextKey::PanelStatusInputUnavailable));
             return;
         };
         let rates_match = input_rate == sample_rate;
@@ -2251,13 +2598,15 @@ impl KlyntoneApp {
             input_handle.set_monitoring(monitoring);
         }
         if self.settings.input_monitoring && !rates_match {
-            self.set_status("Monitoreo desactivado: la entrada y la salida usan tasas distintas");
+            self.set_status(tr(TextKey::PanelStatusMonitoringRateMismatch));
         }
 
         let dir = self.recording_dir();
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.set_status(format!(
-                "No se pudo crear el directorio de grabación: {error}"
+            let err_text = error.to_string();
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusCreateRecDirError,
+                &[("error", err_text.as_str())],
             ));
             return;
         }
@@ -2267,11 +2616,15 @@ impl KlyntoneApp {
             .unwrap_or(0);
         let path = dir.join(format!("recording-{stamp}.wav"));
         let Some(input_handle) = self.input_handle.as_ref() else {
-            self.set_status("La entrada de audio no está disponible");
+            self.set_status(tr(TextKey::PanelStatusInputUnavailable));
             return;
         };
         if let Err(error) = input_handle.start_recording(path) {
-            self.set_status(format!("No se pudo iniciar la grabación: {error}"));
+            let err_text = error.to_string();
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusStartRecordingError,
+                &[("error", err_text.as_str())],
+            ));
             return;
         }
         self.record_track = Some(track_id);
@@ -2280,7 +2633,7 @@ impl KlyntoneApp {
         if let Some(handle) = &self.handle {
             handle.play();
         }
-        self.set_status("Grabando…");
+        self.set_status(tr(TextKey::PanelStatusRecording));
     }
 
     fn stop_recording(&mut self) {
@@ -2304,7 +2657,11 @@ impl KlyntoneApp {
                 }
             }
             Err(error) => {
-                self.set_status(format!("No se pudo detener la grabación: {error}"));
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusStopRecordingError,
+                    &[("error", err_text.as_str())],
+                ));
             }
         }
     }
@@ -2319,25 +2676,29 @@ impl KlyntoneApp {
         let audio = match klyntone_media::decode_audio(&recording.path, project_rate) {
             Ok(audio) if !audio.samples.is_empty() => audio,
             Ok(_) => {
-                self.set_status("La grabación está vacía");
+                self.set_status(tr(TextKey::PanelStatusRecordingEmpty));
                 return;
             }
             Err(error) => {
-                self.set_status(format!("No se pudo decodificar la grabación: {error}"));
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusDecodeRecordingError,
+                    &[("error", err_text.as_str())],
+                ));
                 return;
             }
         };
         let channels = audio.channels.max(1);
         let frames = audio.samples.len() / channels as usize;
         if frames == 0 {
-            self.set_status("La grabación está vacía");
+            self.set_status(tr(TextKey::PanelStatusRecordingEmpty));
             return;
         }
         let name = recording
             .path
             .file_stem()
             .and_then(|name| name.to_str())
-            .unwrap_or("Grabación")
+            .unwrap_or(tr(TextKey::PanelDefaultRecordingName))
             .to_string();
         let latency_samples =
             (self.settings.input_latency_ms * project_rate as f32 / 1000.0).round() as i64;
@@ -2354,7 +2715,7 @@ impl KlyntoneApp {
             video: None,
         };
         let peaks = Arc::new(klyntone_media::compute_peaks(&audio.samples, channels));
-        let result = self.history.edit("Grabar audio", move |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistoryRecordAudio), move |project| {
             project.add_asset(asset);
             project.add_clip(track_id, Clip::new(asset_id, name, start, frames as i64))?;
             Ok(())
@@ -2372,9 +2733,15 @@ impl KlyntoneApp {
                     .and_then(|track| track.clips.iter().find(|clip| clip.asset_id == asset_id))
                     .map(|clip| (track_id, clip.id));
                 self.restart_audio_preserving_transport();
-                self.set_status("Grabación añadida a la timeline");
+                self.set_status(tr(TextKey::PanelStatusRecordingAdded));
             }
-            Err(error) => self.set_status(format!("No se pudo añadir la grabación: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusAddRecordingError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -2565,8 +2932,9 @@ impl KlyntoneApp {
 
     fn import_audio_dialog(&mut self) {
         let Some(path) = rfd::FileDialog::new()
+            .set_title(tr(TextKey::PanelFileDialogImportAudio))
             .add_filter(
-                "Audio",
+                tr(TextKey::UiTimelineTrackKindAudio),
                 &[
                     "wav", "flac", "mp3", "ogg", "oga", "m4a", "aac", "opus", "aiff",
                 ],
@@ -2585,17 +2953,27 @@ impl KlyntoneApp {
     fn start_import(&mut self, kind: ImportKind, path: PathBuf) {
         if let Some(job) = &self.project_load_job {
             let name = job.name.clone();
-            self.set_status(format!("Esperá: se está abriendo «{name}»"));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusWaitOpeningNamed,
+                &[("name", name.as_str())],
+            ));
             return;
         }
         if let Some(job) = &self.import_job {
             let name = job.name.clone();
-            self.set_status(format!("Esperá: se está importando «{name}»"));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusWaitImportingNamed,
+                &[("name", name.as_str())],
+            ));
             return;
         }
         let sample_rate = self.history.project().sample_rate;
         let job = ImportJob::start(kind, path, sample_rate);
-        self.set_status(format!("Importando {} «{}»…", kind.label(), job.name));
+        let key = match kind {
+            ImportKind::Audio => TextKey::PanelStatusImportingAudio,
+            ImportKind::Video => TextKey::PanelStatusImportingVideo,
+        };
+        self.set_status(tr_fmt(key, &[("name", job.name.as_str())]));
         self.import_job = Some(job);
     }
 
@@ -2624,7 +3002,7 @@ impl KlyntoneApp {
 
         if disconnected {
             self.import_job = None;
-            self.set_status("La importación se interrumpió inesperadamente");
+            self.set_status(tr(TextKey::PanelStatusImportCrashed));
             return;
         }
 
@@ -2639,7 +3017,7 @@ impl KlyntoneApp {
                 ImportKind::Audio => self.apply_audio_import(media),
                 ImportKind::Video => self.apply_video_import(ctx, media),
             },
-            Err(ImportFailure::Cancelled) => self.set_status("Importación cancelada"),
+            Err(ImportFailure::Cancelled) => self.set_status(tr(TextKey::PanelStatusImportCancelled)),
             Err(ImportFailure::Failed(message)) => self.set_status(message),
         }
         ctx.request_repaint();
@@ -2654,12 +3032,12 @@ impl KlyntoneApp {
             ..
         } = media
         else {
-            self.set_status("El archivo no contiene audio");
+            self.set_status(tr(TextKey::PanelStatusFileNoAudio));
             return;
         };
         let asset_id = AssetId::new();
         let start = self.snap_import_position();
-        let result: ProjectResult<()> = self.history.edit("Importar audio", |project| {
+        let result: ProjectResult<()> = self.history.edit(tr(TextKey::PanelHistoryImportAudio), |project| {
             crate::import::insert_audio_import(project, asset_id, path, &probe, &audio, start)?;
             Ok(())
         });
@@ -2672,9 +3050,15 @@ impl KlyntoneApp {
                 }
                 self.timeline.selected_track = self.history.project().tracks.last().map(|t| t.id);
                 self.rebuild_snapshot();
-                self.set_status("Audio importado");
+                self.set_status(tr(TextKey::PanelStatusAudioImported));
             }
-            Err(error) => self.set_status(format!("No se pudo importar: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusImportError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -2689,17 +3073,17 @@ impl KlyntoneApp {
             ..
         } = media;
         let Some(video) = probe.video.as_ref() else {
-            self.set_status("El archivo no contiene una pista de video");
+            self.set_status(tr(TextKey::PanelStatusFileNoVideo));
             return;
         };
         let sample_rate = self.history.project().sample_rate;
         let duration_samples = (probe.duration_seconds * sample_rate as f64).round() as i64;
         if duration_samples <= 0 {
-            self.set_status("El video tiene una duración inválida");
+            self.set_status(tr(TextKey::PanelStatusInvalidVideoDuration));
             return;
         }
         let asset_id = AssetId::new();
-        let result: ProjectResult<()> = self.history.edit("Importar video", |project| {
+        let result: ProjectResult<()> = self.history.edit(tr(TextKey::PanelHistoryImportVideo), |project| {
             crate::import::insert_video_import(
                 project,
                 asset_id,
@@ -2739,16 +3123,25 @@ impl KlyntoneApp {
                     self.video_thumbnail_attempts.insert(asset_id);
                 }
                 self.rebuild_snapshot();
-                self.set_status(warning.unwrap_or_else(|| "Video importado".to_string()));
+                self.set_status(
+                    warning.unwrap_or_else(|| tr(TextKey::PanelStatusVideoImported).to_string()),
+                );
             }
-            Err(error) => self.set_status(format!("No se pudo importar el video: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusImportVideoError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
     fn import_video_dialog(&mut self) {
         let Some(path) = rfd::FileDialog::new()
+            .set_title(tr(TextKey::PanelFileDialogImportVideo))
             .add_filter(
-                "Video",
+                tr(TextKey::UiTimelineTrackKindVideo),
                 &["mp4", "mkv", "mov", "avi", "webm", "m4v", "ts", "mts"],
             )
             .pick_file()
@@ -2780,14 +3173,14 @@ impl KlyntoneApp {
 
     fn new_project(&mut self) {
         if self.project_load_job.is_some() {
-            self.set_status("Esperá: se está abriendo un proyecto");
+            self.set_status(tr(TextKey::AppStatusWaitProjectOpening));
             return;
         }
         if self.recording {
             self.stop_recording();
         }
-        let mut project = Project::new("Sin título", self.settings.sample_rate);
-        project.add_track(TrackKind::Audio, "Audio 1");
+        let mut project = Project::new(tr(TextKey::AppUntitledProject), self.settings.sample_rate);
+        project.add_track(TrackKind::Audio, tr(TextKey::PanelDefaultAudioTrackName));
         // Persist the open editors against the old project before its slots go away.
         self.close_native_editors();
         self.history.replace(project);
@@ -2802,11 +3195,12 @@ impl KlyntoneApp {
         self.timeline = TimelineState::default();
         self.timeline.pixels_per_second = self.settings.timeline_zoom;
         self.start_audio();
-        self.set_status("Proyecto nuevo");
+        self.set_status(tr(TextKey::AppStatusNewProject));
     }
 
     fn open_project_dialog(&mut self) {
         let Some(path) = rfd::FileDialog::new()
+            .set_title(tr(TextKey::PanelFileDialogOpenProject))
             .add_filter("Klyntone", &["klyntone"])
             .pick_file()
         else {
@@ -2827,19 +3221,28 @@ impl KlyntoneApp {
     fn start_project_load(&mut self, path: PathBuf, purpose: ProjectLoadPurpose) {
         if let Some(job) = &self.project_load_job {
             let name = job.name.clone();
-            self.set_status(format!("Esperá: se está abriendo «{name}»"));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusWaitOpeningNamed,
+                &[("name", name.as_str())],
+            ));
             return;
         }
         if let Some(job) = &self.import_job {
             let name = job.name.clone();
-            self.set_status(format!("Esperá: se está importando «{name}»"));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusWaitImportingNamed,
+                &[("name", name.as_str())],
+            ));
             return;
         }
         if self.recording {
             self.stop_recording();
         }
         let job = ProjectLoadJob::start(path);
-        self.set_status(format!("Abriendo «{}»…", job.name));
+        self.set_status(tr_fmt(
+            TextKey::PanelStatusOpeningProject,
+            &[("name", job.name.as_str())],
+        ));
         self.project_load_job = Some(job);
         self.project_load_purpose = Some(purpose);
     }
@@ -2875,7 +3278,7 @@ impl KlyntoneApp {
             self.project_load_purpose = None;
             self.recover_after_open = false;
             self.play_after_open = false;
-            self.set_status("La apertura del proyecto se interrumpió inesperadamente");
+            self.set_status(tr(TextKey::PanelStatusProjectLoadCrashed));
             return;
         }
 
@@ -2896,7 +3299,7 @@ impl KlyntoneApp {
                 // Nothing was applied: the current project is still intact.
                 self.recover_after_open = false;
                 self.play_after_open = false;
-                self.set_status("Apertura cancelada");
+                self.set_status(tr(TextKey::PanelStatusProjectLoadCancelled));
             }
             Err(ProjectLoadFailure::Failed(message)) => {
                 self.recover_after_open = false;
@@ -2998,7 +3401,13 @@ impl KlyntoneApp {
         let warnings_suffix = match warnings.len() {
             0 => String::new(),
             1 => format!("; {}", warnings[0]),
-            count => format!("; {count} medios no se pudieron cargar"),
+            count => {
+                let count_text = count.to_string();
+                tr_fmt(
+                    TextKey::PanelStatusMediaLoadWarningsSuffix,
+                    &[("count", count_text.as_str())],
+                )
+            }
         };
 
         match purpose {
@@ -3011,7 +3420,10 @@ impl KlyntoneApp {
                 self.settings.save();
                 self.history.mark_saved();
                 self.start_audio();
-                self.set_status(format!("Proyecto abierto{warnings_suffix}"));
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusProjectOpened,
+                    &[("suffix", warnings_suffix.as_str())],
+                ));
             }
             ProjectLoadPurpose::RecoverAutosave { original } => {
                 self.project_path = original;
@@ -3022,8 +3434,9 @@ impl KlyntoneApp {
                 }
                 self.history.mark_dirty();
                 self.start_audio();
-                self.set_status(format!(
-                    "Autosave recuperado; guardá el proyecto{warnings_suffix}"
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusAutosaveRecovered,
+                    &[("suffix", warnings_suffix.as_str())],
                 ));
             }
         }
@@ -3086,8 +3499,9 @@ impl KlyntoneApp {
     fn save_project(&mut self, save_as: bool) {
         let path = if save_as || self.project_path.is_none() {
             let Some(path) = rfd::FileDialog::new()
+                .set_title(tr(TextKey::PanelFileDialogSaveProject))
                 .add_filter("Klyntone", &["klyntone"])
-                .set_file_name("proyecto.klyntone")
+                .set_file_name(tr(TextKey::PanelDefaultProjectFilename))
                 .save_file()
             else {
                 return;
@@ -3109,9 +3523,15 @@ impl KlyntoneApp {
                 self.settings.save();
                 self.history.mark_saved();
                 self.pending_plugin_states.clear();
-                self.set_status("Proyecto guardado");
+                self.set_status(tr(TextKey::PanelStatusProjectSaved));
             }
-            Err(error) => self.set_status(format!("No se pudo guardar: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusSaveError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -3119,7 +3539,7 @@ impl KlyntoneApp {
 
     fn open_export_dialog(&mut self) {
         if self.export_job.is_some() {
-            self.set_status("Ya hay una exportación en curso");
+            self.set_status(tr(TextKey::PanelStatusExportAlreadyRunning));
             return;
         }
         self.export_dialog = Some(self.settings.export.sanitized());
@@ -3130,13 +3550,14 @@ impl KlyntoneApp {
     fn start_export(&mut self, settings: ExportSettings) {
         let format = settings.format;
         if !format.is_available(self.ffmpeg_encoders) {
-            self.set_status(format!(
-                "El codificador para {} no está disponible en el ffmpeg del sistema",
-                format.filter_name()
+            self.set_status(tr_fmt(
+                TextKey::AppExportEncoderUnavailable,
+                &[("format", format.filter_name())],
             ));
             return;
         }
         let Some(path) = rfd::FileDialog::new()
+            .set_title(tr(TextKey::AppExportTitle))
             .add_filter(format.filter_name(), &[format.extension()])
             .set_file_name(settings.file_name("klyntone-export"))
             .save_file()
@@ -3147,7 +3568,7 @@ impl KlyntoneApp {
 
         let project = self.history.project().clone();
         if project.duration_samples().max(0) == 0 {
-            self.set_status("No hay audio para exportar");
+            self.set_status(tr(TextKey::PanelStatusNoAudioToExport));
             return;
         }
 
@@ -3165,7 +3586,7 @@ impl KlyntoneApp {
             settings,
             path,
         ));
-        self.set_status("Exportando…");
+        self.set_status(tr(TextKey::PanelStatusExporting));
     }
 
     fn poll_export_job(&mut self, ctx: &egui::Context) {
@@ -3196,7 +3617,7 @@ impl KlyntoneApp {
 
         if disconnected {
             self.export_job = None;
-            self.set_status("La exportación se interrumpió inesperadamente");
+            self.set_status(tr(TextKey::PanelStatusExportCrashed));
             return;
         }
 
@@ -3205,10 +3626,19 @@ impl KlyntoneApp {
         };
         self.export_job = None;
         match result {
-            Ok(path) => self.set_status(format!("Audio exportado: {}", path.display())),
-            Err(ExportFailure::Cancelled) => self.set_status("Exportación cancelada"),
+            Ok(path) => {
+                let path_text = path.display().to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusAudioExported,
+                    &[("path", path_text.as_str())],
+                ));
+            }
+            Err(ExportFailure::Cancelled) => self.set_status(tr(TextKey::PanelStatusExportCancelled)),
             Err(ExportFailure::Failed(message)) => {
-                self.set_status(format!("No se pudo exportar: {message}"));
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusExportError,
+                    &[("error", message.as_str())],
+                ));
             }
         }
         ctx.request_repaint();
@@ -3218,7 +3648,7 @@ impl KlyntoneApp {
         let video_path = {
             let project = self.history.project();
             let Some(video_id) = project.video_asset else {
-                self.set_status("El proyecto no tiene video");
+                self.set_status(tr(TextKey::PanelStatusProjectNoVideo));
                 return;
             };
             let Some(video_asset) = project.asset(video_id) else {
@@ -3228,6 +3658,7 @@ impl KlyntoneApp {
         };
 
         let Some(path) = rfd::FileDialog::new()
+            .set_title(tr(TextKey::PanelFileDialogExportVideo))
             .add_filter("MP4", &["mp4"])
             .set_file_name("klyntone-export.mp4")
             .save_file()
@@ -3243,12 +3674,15 @@ impl KlyntoneApp {
         let (samples, channels) = match self.render_project_audio() {
             Ok(rendered) => rendered,
             Err(error) => {
-                self.set_status(format!("No se pudo renderizar el audio: {error}"));
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusRenderAudioError,
+                    &[("error", error.as_str())],
+                ));
                 return;
             }
         };
         if samples.is_empty() {
-            self.set_status("No hay audio para exportar");
+            self.set_status(tr(TextKey::PanelStatusNoAudioToExport));
             return;
         }
         let project_rate = self.history.project().sample_rate;
@@ -3261,7 +3695,11 @@ impl KlyntoneApp {
             match klyntone_media::resample_audio(&samples, channels, project_rate, sample_rate) {
                 Ok(resampled) => resampled,
                 Err(error) => {
-                    self.set_status(format!("No se pudo remuestrear el audio: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusResampleAudioError,
+                        &[("error", err_text.as_str())],
+                    ));
                     return;
                 }
             }
@@ -3269,12 +3707,28 @@ impl KlyntoneApp {
         if let Err(error) =
             klyntone_media::write_wav_pcm16(&wav_path, sample_rate, channels, &samples)
         {
-            self.set_status(format!("No se pudo renderizar el audio: {error}"));
+            let err_text = error.to_string();
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusRenderAudioError,
+                &[("error", err_text.as_str())],
+            ));
             return;
         }
         match klyntone_media::mux_video_with_audio(&video_path, &wav_path, &path, 256) {
-            Ok(()) => self.set_status(format!("Video exportado: {}", path.display())),
-            Err(error) => self.set_status(format!("No se pudo exportar el video: {error}")),
+            Ok(()) => {
+                let path_text = path.display().to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusVideoExported,
+                    &[("path", path_text.as_str())],
+                ));
+            }
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusExportVideoError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
         let _ = std::fs::remove_file(&wav_path);
     }
@@ -3302,11 +3756,15 @@ impl KlyntoneApp {
                 Ok(plugins) => {
                     self.plugins = plugins;
                     self.plugins_error = None;
-                    self.set_status("Plugins escaneados");
+                    self.set_status(tr(TextKey::PanelStatusPluginsScanned));
                 }
                 Err(error) => {
-                    self.plugins_error = Some(error.to_string());
-                    self.set_status(format!("No se pudo guardar el cache: {error}"));
+                    let err_text = error.to_string();
+                    self.plugins_error = Some(err_text.clone());
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusSaveCacheError,
+                        &[("error", err_text.as_str())],
+                    ));
                 }
             },
             Err(error) => {
@@ -3338,7 +3796,7 @@ impl KlyntoneApp {
             Err(TryRecvError::Disconnected) => {
                 self.catalog_install_rx = None;
                 self.catalog_busy = false;
-                self.catalog_status = "El instalador terminó inesperadamente".to_string();
+                self.catalog_status = tr(TextKey::PanelCatalogInstallerCrashed).to_string();
             }
         }
     }
@@ -3354,9 +3812,13 @@ impl KlyntoneApp {
         self.catalog_install_rx = Some(rx);
         self.catalog_busy = true;
         self.catalog_status = if include_orchestras {
-            "Instalando plugins y descargando orquestas…".to_string()
+            tr(TextKey::PanelCatalogInstallingAll).to_string()
         } else {
-            format!("Instalando {}…", packages.join(", "))
+            let joined = packages.join(", ");
+            tr_fmt(
+                TextKey::PanelCatalogInstallingPackages,
+                &[("packages", joined.as_str())],
+            )
         };
         std::thread::spawn(move || {
             let result = (|| -> Result<String, String> {
@@ -3382,7 +3844,7 @@ impl KlyntoneApp {
         let (tx, rx) = mpsc::channel();
         self.catalog_install_rx = Some(rx);
         self.catalog_busy = true;
-        self.catalog_status = format!("Preparando descarga de orquesta ({id})…");
+        self.catalog_status = tr_fmt(TextKey::PanelCatalogPreparingOrchestra, &[("id", id)]);
         std::thread::spawn(move || {
             let _ = tx.send(catalog::install_orchestra(ORCHESTRA_SCRIPT, id));
         });
@@ -3410,7 +3872,7 @@ impl KlyntoneApp {
         }
 
         ui.label(
-            RichText::new("Plugins y librerías open source recomendados. No se empaquetan binarios de terceros.")
+            RichText::new(tr(TextKey::PanelCatalogSubtitle))
                 .small()
                 .color(theme::TEXT_DIM),
         );
@@ -3426,7 +3888,14 @@ impl KlyntoneApp {
         });
         ui.horizontal_wrapped(|ui| {
             let enabled = !self.catalog_busy;
-            if icon_text_button(ui, &self.icons.download, "Instalar todos", enabled).clicked() {
+            if icon_text_button(
+                ui,
+                &self.icons.download,
+                tr(TextKey::PanelCatalogInstallAll),
+                enabled,
+            )
+            .clicked()
+            {
                 let packages = catalog::ENTRIES
                     .iter()
                     .filter_map(|entry| entry.package.map(str::to_string))
@@ -3437,7 +3906,7 @@ impl KlyntoneApp {
                 enabled,
                 egui::Checkbox::new(
                     &mut self.catalog_include_orchestras,
-                    "Incluir orquestas (VSCO + Sonatina)",
+                    tr(TextKey::PanelCatalogIncludeOrchestras),
                 ),
             );
             if self.catalog_busy {
@@ -3465,16 +3934,14 @@ impl KlyntoneApp {
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new("Falta el sampler SFZ (sfizz)")
+                        RichText::new(tr(TextKey::PanelCatalogMissingSfizzTitle))
                             .font(theme::font_ui_medium(12.5))
                             .color(theme::palette::WARNING),
                     );
                     ui.label(
-                        RichText::new(
-                            "Tenés una librería de orquesta instalada, pero sfizz no está detectado. Sin él no se pueden cargar los archivos SFZ.",
-                        )
-                        .small()
-                        .color(theme::palette::N7),
+                        RichText::new(tr(TextKey::PanelCatalogMissingSfizzBody))
+                            .small()
+                            .color(theme::palette::N7),
                     );
                     let sfizz_package = catalog::ENTRIES
                         .iter()
@@ -3484,7 +3951,7 @@ impl KlyntoneApp {
                         && icon_text_button(
                             ui,
                             &self.icons.download,
-                            "Instalar sfizz",
+                            tr(TextKey::PanelCatalogInstallSfizz),
                             !self.catalog_busy,
                         )
                         .clicked()
@@ -3538,9 +4005,12 @@ impl KlyntoneApp {
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let (label, tone) = if installed {
-                                            ("OK", ui_kit::ChipTone::Success)
+                                            (tr(TextKey::ModSetupStatusOk), ui_kit::ChipTone::Success)
                                         } else {
-                                            ("Falta", ui_kit::ChipTone::Warning)
+                                            (
+                                                tr(TextKey::ModSetupStatusMissing),
+                                                ui_kit::ChipTone::Warning,
+                                            )
                                         };
                                         ui_kit::chip(ui, label, tone);
                                         ui.label(
@@ -3549,7 +4019,7 @@ impl KlyntoneApp {
                                                 entry.vendor,
                                                 entry.category.label(),
                                                 entry.format,
-                                                entry.license
+                                                entry.localized_license()
                                             ))
                                             .font(theme::font_ui(11.0))
                                             .color(theme::palette::N7),
@@ -3558,7 +4028,7 @@ impl KlyntoneApp {
                                 },
                             );
                             ui.label(
-                                RichText::new(entry.description)
+                                RichText::new(entry.localized_description())
                                     .font(theme::font_ui(11.5))
                                     .color(theme::palette::N7),
                             );
@@ -3568,7 +4038,7 @@ impl KlyntoneApp {
                                         && icon_text_button(
                                             ui,
                                             &self.icons.folder,
-                                            "Abrir carpeta",
+                                            tr(TextKey::PanelCatalogOpenFolder),
                                             true,
                                         )
                                         .clicked()
@@ -3581,7 +4051,7 @@ impl KlyntoneApp {
                                     if icon_text_button(
                                         ui,
                                         &self.icons.download,
-                                        "Instalar",
+                                        tr(TextKey::PanelCatalogInstallBtn),
                                         !self.catalog_busy,
                                     )
                                     .clicked()
@@ -3594,7 +4064,7 @@ impl KlyntoneApp {
                                     && icon_text_button(
                                         ui,
                                         &self.icons.download,
-                                        "Descargar",
+                                        tr(TextKey::PanelCatalogDownloadBtn),
                                         !self.catalog_busy,
                                     )
                                     .clicked()
@@ -3605,7 +4075,7 @@ impl KlyntoneApp {
                                     && icon_text_button(
                                         ui,
                                         &self.icons.external_link,
-                                        "Página",
+                                        tr(TextKey::PanelCatalogHomepageBtn),
                                         true,
                                     )
                                     .clicked()
@@ -3616,7 +4086,7 @@ impl KlyntoneApp {
                                     && icon_text_button(
                                         ui,
                                         &self.icons.copy,
-                                        "Copiar comando",
+                                        tr(TextKey::PanelCatalogCopyCmdBtn),
                                         true,
                                     )
                                     .clicked()
@@ -3647,7 +4117,10 @@ impl KlyntoneApp {
             Some(CatalogAction::CopyCommand(package)) => {
                 let command = catalog::pacman_command(&[package]);
                 ui.ctx().copy_text(command.clone());
-                self.catalog_status = format!("Comando copiado: {command}");
+                self.catalog_status = tr_fmt(
+                    TextKey::PanelCatalogCmdCopied,
+                    &[("command", command.as_str())],
+                );
             }
             None => {}
         }
@@ -3706,15 +4179,15 @@ impl KlyntoneApp {
     /// palette and used to dim the row (§7.3).
     fn command_unavailable(&self, action: MenuAction) -> Option<&'static str> {
         match action {
-            MenuAction::Undo if !self.history.can_undo() => Some("No hay cambios para deshacer"),
-            MenuAction::Redo if !self.history.can_redo() => Some("No hay cambios para rehacer"),
+            MenuAction::Undo if !self.history.can_undo() => Some(tr(TextKey::AppCmdUnavailUndo)),
+            MenuAction::Redo if !self.history.can_redo() => Some(tr(TextKey::AppCmdUnavailRedo)),
             MenuAction::RecoverAutosave if self.recovery_available.is_none() => {
-                Some("No hay autosave disponible")
+                Some(tr(TextKey::AppCmdUnavailAutosave))
             }
             MenuAction::SplitAtPlayhead | MenuAction::DeleteClip | MenuAction::SampleEditor
                 if self.timeline.selected_clip.is_none() =>
             {
-                Some("Requiere un clip seleccionado")
+                Some(tr(TextKey::AppCmdUnavailClipRequired))
             }
             _ => None,
         }
@@ -3747,6 +4220,9 @@ impl KlyntoneApp {
     /// Ctrl+K is global: it is handled before the regular shortcuts so it also
     /// works while a text field has focus.
     fn handle_command_palette_shortcut(&mut self, ctx: &egui::Context) {
+        if self.show_first_run_language {
+            return;
+        }
         let pressed = ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::K));
         if pressed {
             self.open_command_palette(ctx);
@@ -3757,13 +4233,16 @@ impl KlyntoneApp {
         if self.status_time.elapsed() < STATUS_DURATION {
             &self.status
         } else if self.history.is_dirty() {
-            "Cambios sin guardar"
+            tr(TextKey::AppStatusUnsavedChanges)
         } else {
-            "Listo"
+            tr(TextKey::AppStatusReady)
         }
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.show_first_run_language {
+            return;
+        }
         // The palette owns the keyboard while it is open (arrows, Enter, Esc).
         if self.command_palette.open {
             return;
@@ -3829,7 +4308,7 @@ impl KlyntoneApp {
         if self.history.undo() {
             self.publish_midi_clips();
             self.rebuild_snapshot();
-            self.set_status("Deshacer");
+            self.set_status(tr(TextKey::AppCmdUndo));
         }
     }
 
@@ -3837,7 +4316,7 @@ impl KlyntoneApp {
         if self.history.redo() {
             self.publish_midi_clips();
             self.rebuild_snapshot();
-            self.set_status("Rehacer");
+            self.set_status(tr(TextKey::AppCmdRedo));
         }
     }
 
@@ -3852,7 +4331,7 @@ impl KlyntoneApp {
         let Some((track_id, clip_id)) = self.timeline.selected_clip else {
             return;
         };
-        let result = self.history.edit("Eliminar clip", |project| {
+        let result = self.history.edit(tr(TextKey::AppCmdDeleteClip), |project| {
             project.remove_clip(track_id, clip_id)?;
             Ok(())
         });
@@ -3860,9 +4339,15 @@ impl KlyntoneApp {
             Ok(()) => {
                 self.timeline.selected_clip = None;
                 self.rebuild_snapshot();
-                self.set_status("Clip eliminado");
+                self.set_status(tr(TextKey::PanelStatusClipDeleted));
             }
-            Err(error) => self.set_status(format!("No se pudo eliminar: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusDeleteError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -3871,22 +4356,30 @@ impl KlyntoneApp {
             return;
         };
         let at = self.playhead_samples();
-        let result = self.history.edit("Dividir clip", |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistorySplitClip), |project| {
             project.split_clip(track_id, clip_id, at)?;
             Ok(())
         });
         match result {
             Ok(()) => {
                 self.rebuild_snapshot();
-                self.set_status("Clip dividido");
+                self.set_status(tr(TextKey::PanelStatusClipSplit));
             }
-            Err(error) => self.set_status(format!("No se pudo dividir: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusSplitError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
     fn show_menu_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut action = None;
+        let mut chosen_language = None;
+        let current_lang = klyntone_i18n::current_language();
         let can_undo = self.history.can_undo();
         let can_redo = self.history.can_redo();
         let has_recovery = self.recovery_available.is_some();
@@ -3904,14 +4397,22 @@ impl KlyntoneApp {
             )
         });
         let (engine_tone, engine_label, engine_tooltip) = if let Some(error) = &audio_error {
-            (theme::palette::WARNING, "Audio con error", error.clone())
+            (
+                theme::palette::WARNING,
+                tr(TextKey::AppMenuAudioError),
+                error.clone(),
+            )
         } else if let Some(info) = &engine_info {
-            (theme::palette::SUCCESS, "Audio activo", info.clone())
+            (
+                theme::palette::SUCCESS,
+                tr(TextKey::AppMenuAudioActive),
+                info.clone(),
+            )
         } else {
             (
                 theme::palette::N7,
-                "Audio inactivo",
-                "Sin motor de audio".to_owned(),
+                tr(TextKey::AppMenuAudioInactive),
+                tr(TextKey::AppMenuNoAudioEngine).to_owned(),
             )
         };
 
@@ -3929,13 +4430,28 @@ impl KlyntoneApp {
                     .insert(TextStyle::Body, theme::font_ui(12.5));
                 ui.horizontal_centered(|ui| {
                     ui.add_space(6.0);
-                    chrome_menu_button(ui, "Archivo", |ui| {
-                        let width = 248.0;
+                    chrome_menu_button(ui, tr(TextKey::MenuFile), |ui| {
+                        let width = menu_width_for(
+                            ui,
+                            248.0,
+                            &[
+                                (tr(TextKey::AppCmdNewProject), None),
+                                (tr(TextKey::AppCmdOpen), Some("Ctrl+O")),
+                                (tr(TextKey::AppCmdSave), Some("Ctrl+S")),
+                                (tr(TextKey::AppCmdSaveAs), None),
+                                (tr(TextKey::AppCmdRecoverAutosave), None),
+                                (tr(TextKey::AppCmdImportAudio), None),
+                                (tr(TextKey::AppCmdImportVideo), None),
+                                (tr(TextKey::AppCmdExportAudio), None),
+                                (tr(TextKey::AppCmdExportVideo), None),
+                                (tr(TextKey::AppCmdQuit), None),
+                            ],
+                        );
                         menu_begin(ui, width);
                         if menu_entry(
                             ui,
                             width,
-                            "Nuevo proyecto",
+                            tr(TextKey::AppCmdNewProject),
                             Some(&self.icons.file_plus),
                             None,
                             true,
@@ -3949,7 +4465,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Abrir…",
+                            tr(TextKey::AppCmdOpen),
                             Some(&self.icons.folder_open),
                             Some("Ctrl+O"),
                             true,
@@ -3963,7 +4479,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Guardar",
+                            tr(TextKey::AppCmdSave),
                             Some(&self.icons.save),
                             Some("Ctrl+S"),
                             true,
@@ -3977,7 +4493,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Guardar como…",
+                            tr(TextKey::AppCmdSaveAs),
                             Some(&self.icons.save_as),
                             None,
                             true,
@@ -3992,7 +4508,7 @@ impl KlyntoneApp {
                             && menu_entry(
                                 ui,
                                 width,
-                                "Recuperar autosave",
+                                tr(TextKey::AppCmdRecoverAutosave),
                                 Some(&self.icons.history_restore),
                                 None,
                                 true,
@@ -4007,7 +4523,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Importar audio…",
+                            tr(TextKey::AppCmdImportAudio),
                             Some(&self.icons.audio_import),
                             None,
                             true,
@@ -4021,7 +4537,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Importar video…",
+                            tr(TextKey::AppCmdImportVideo),
                             Some(&self.icons.film_import),
                             None,
                             true,
@@ -4036,7 +4552,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Exportar audio…",
+                            tr(TextKey::AppCmdExportAudio),
                             Some(&self.icons.audio_export),
                             None,
                             true,
@@ -4050,7 +4566,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Exportar video…",
+                            tr(TextKey::AppCmdExportVideo),
                             Some(&self.icons.film_export),
                             None,
                             true,
@@ -4065,7 +4581,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Salir",
+                            tr(TextKey::AppCmdQuit),
                             Some(&self.icons.log_out),
                             None,
                             true,
@@ -4077,13 +4593,24 @@ impl KlyntoneApp {
                             ui.close();
                         }
                     });
-                    chrome_menu_button(ui, "Editar", |ui| {
-                        let width = 240.0;
+                    chrome_menu_button(ui, tr(TextKey::MenuEdit), |ui| {
+                        let del_shortcut = tr(TextKey::AppShortcutDelete);
+                        let width = menu_width_for(
+                            ui,
+                            240.0,
+                            &[
+                                (tr(TextKey::AppCmdUndo), Some("Ctrl+Z")),
+                                (tr(TextKey::AppCmdRedo), Some("Ctrl+Shift+Z")),
+                                (tr(TextKey::AppCmdSplitAtPlayhead), Some("Ctrl+E")),
+                                (tr(TextKey::AppCmdDeleteClip), Some(del_shortcut)),
+                                (tr(TextKey::AppCmdSampleEditor), None),
+                            ],
+                        );
                         menu_begin(ui, width);
                         if menu_entry(
                             ui,
                             width,
-                            "Deshacer",
+                            tr(TextKey::AppCmdUndo),
                             Some(&self.icons.undo),
                             Some("Ctrl+Z"),
                             can_undo,
@@ -4097,7 +4624,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Rehacer",
+                            tr(TextKey::AppCmdRedo),
                             Some(&self.icons.redo),
                             Some("Ctrl+Shift+Z"),
                             can_redo,
@@ -4112,7 +4639,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Dividir en el playhead",
+                            tr(TextKey::AppCmdSplitAtPlayhead),
                             Some(&self.icons.scissors),
                             Some("Ctrl+E"),
                             true,
@@ -4126,9 +4653,9 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Eliminar clip",
+                            tr(TextKey::AppCmdDeleteClip),
                             Some(&self.icons.trash),
-                            Some("Supr"),
+                            Some(del_shortcut),
                             true,
                             None,
                         )
@@ -4141,7 +4668,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Editor de muestra…",
+                            tr(TextKey::AppCmdSampleEditor),
                             Some(&self.icons.waveform_edit),
                             None,
                             true,
@@ -4153,13 +4680,23 @@ impl KlyntoneApp {
                             ui.close();
                         }
                     });
-                    chrome_menu_button(ui, "Pista", |ui| {
-                        let width = 252.0;
+                    chrome_menu_button(ui, tr(TextKey::MenuTrack), |ui| {
+                        let width = menu_width_for(
+                            ui,
+                            252.0,
+                            &[
+                                (tr(TextKey::AppCmdAddAudioTrack), None),
+                                (tr(TextKey::AppCmdAddInstrumentTrack), None),
+                                (tr(TextKey::AppCmdAddVideoTrack), None),
+                                (tr(TextKey::AppCmdAddBusTrack), None),
+                                (tr(TextKey::AppCmdAddMidiClip), None),
+                            ],
+                        );
                         menu_begin(ui, width);
                         if menu_entry(
                             ui,
                             width,
-                            "Añadir pista de audio",
+                            tr(TextKey::AppCmdAddAudioTrack),
                             Some(&self.icons.track_add_audio),
                             None,
                             true,
@@ -4173,7 +4710,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Añadir pista de instrumento",
+                            tr(TextKey::AppCmdAddInstrumentTrack),
                             Some(&self.icons.track_add_instrument),
                             None,
                             true,
@@ -4187,7 +4724,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Añadir pista de video",
+                            tr(TextKey::AppCmdAddVideoTrack),
                             Some(&self.icons.track_add_video),
                             None,
                             true,
@@ -4201,7 +4738,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Añadir pista de bus",
+                            tr(TextKey::AppCmdAddBusTrack),
                             Some(&self.icons.track_add_bus),
                             None,
                             true,
@@ -4216,7 +4753,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Añadir clip MIDI",
+                            tr(TextKey::AppCmdAddMidiClip),
                             Some(&self.icons.midi_clip),
                             None,
                             true,
@@ -4228,13 +4765,23 @@ impl KlyntoneApp {
                             ui.close();
                         }
                     });
-                    chrome_menu_button(ui, "Ver", |ui| {
-                        let width = 268.0;
+                    chrome_menu_button(ui, tr(TextKey::MenuView), |ui| {
+                        let width = menu_width_for(
+                            ui,
+                            268.0,
+                            &[
+                                (tr(TextKey::AppCmdZoomFit), Some("F")),
+                                (tr(TextKey::AppMenuTestTone), None),
+                                (tr(TextKey::AppCmdComputerKeyboard), None),
+                                (tr(TextKey::AppCmdShowKeyboardTab), None),
+                                (tr(TextKey::AppCmdSettings), None),
+                            ],
+                        );
                         menu_begin(ui, width);
                         if menu_entry(
                             ui,
                             width,
-                            "Ajustar zoom a la ventana",
+                            tr(TextKey::AppCmdZoomFit),
                             Some(&self.icons.fit_width),
                             Some("F"),
                             true,
@@ -4246,12 +4793,12 @@ impl KlyntoneApp {
                             ui.close();
                         }
                         menu_separator(ui, width);
-                        menu_heading(ui, width, "Monitor de video");
+                        menu_heading(ui, width, tr(TextKey::AppMenuVideoMonitor));
                         for position in VideoPanelPosition::all() {
                             if menu_entry(
                                 ui,
                                 width,
-                                position.label(),
+                                video_panel_label(position),
                                 None,
                                 None,
                                 true,
@@ -4267,7 +4814,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Tono de prueba 440 Hz",
+                            tr(TextKey::AppMenuTestTone),
                             Some(&self.icons.volume),
                             None,
                             true,
@@ -4281,16 +4828,13 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Teclado MIDI de computadora",
+                            tr(TextKey::AppCmdComputerKeyboard),
                             Some(&self.icons.keyboard),
                             None,
                             true,
                             Some(computer_keyboard),
                         )
-                        .on_hover_text(
-                            "Toca el instrumento seleccionado con Z/S/X… y Q/2/W…; \
-                             octava con [ y ]. El piano aparece en la pestaña Teclado.",
-                        )
+                        .on_hover_text(tr(TextKey::AppMenuComputerKeyboardTooltip))
                         .clicked()
                         {
                             computer_keyboard = !computer_keyboard;
@@ -4298,7 +4842,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Mostrar teclado en pantalla",
+                            tr(TextKey::AppCmdShowKeyboardTab),
                             Some(&self.icons.keyboard),
                             None,
                             true,
@@ -4313,7 +4857,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Ajustes…",
+                            tr(TextKey::AppCmdSettings),
                             Some(&self.icons.settings),
                             None,
                             true,
@@ -4325,13 +4869,48 @@ impl KlyntoneApp {
                             ui.close();
                         }
                     });
-                    chrome_menu_button(ui, "Ayuda", |ui| {
-                        let width = 248.0;
+                    chrome_menu_button_with_icon(
+                        ui,
+                        &self.icons.globe,
+                        tr(TextKey::MenuLanguage),
+                        Some(tr(TextKey::LangMenuTooltip)),
+                        |ui| {
+                            let heading = tr(TextKey::LangSelectorHeading);
+                            let width = language_menu_width(ui, 236.0, heading);
+                            menu_begin(ui, width);
+                            menu_heading(ui, width, heading);
+                            for lang in Language::ALL {
+                                if language_menu_entry(
+                                    ui,
+                                    width,
+                                    lang,
+                                    self.language_badge(lang),
+                                    lang == current_lang,
+                                )
+                                .clicked()
+                                {
+                                    chosen_language = Some(lang);
+                                    ui.close();
+                                }
+                            }
+                        },
+                    );
+                    chrome_menu_button(ui, tr(TextKey::MenuHelp), |ui| {
+                        let width = menu_width_for(
+                            ui,
+                            248.0,
+                            &[
+                                (tr(TextKey::AppCmdSetupCheck), None),
+                                (tr(TextKey::AppCmdRecommendedPlugins), None),
+                                (tr(TextKey::AppCmdWindowsBridge), None),
+                                (tr(TextKey::AppCmdAbout), None),
+                            ],
+                        );
                         menu_begin(ui, width);
                         if menu_entry(
                             ui,
                             width,
-                            "Comprobar dependencias…",
+                            tr(TextKey::AppCmdSetupCheck),
                             Some(&self.icons.shield_check),
                             None,
                             true,
@@ -4345,7 +4924,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Plugins recomendados…",
+                            tr(TextKey::AppCmdRecommendedPlugins),
                             Some(&self.icons.puzzle),
                             None,
                             true,
@@ -4360,7 +4939,7 @@ impl KlyntoneApp {
                             && menu_entry(
                                 ui,
                                 width,
-                                "Puente Windows VST…",
+                                tr(TextKey::AppCmdWindowsBridge),
                                 Some(&self.icons.plug_bridge),
                                 None,
                                 true,
@@ -4375,7 +4954,7 @@ impl KlyntoneApp {
                         if menu_entry(
                             ui,
                             width,
-                            "Acerca de Klyntone",
+                            tr(TextKey::AppCmdAbout),
                             Some(&self.icons.info),
                             None,
                             true,
@@ -4417,10 +4996,15 @@ impl KlyntoneApp {
             if let Some(handle) = &self.handle {
                 handle.set_test_tone(test_tone);
             }
-            self.settings.save();
+            if self.persist_settings {
+                self.settings.save();
+            }
         }
         if computer_keyboard != self.computer_keyboard.enabled() {
             action = Some(MenuAction::ToggleComputerKeyboard);
+        }
+        if let Some(lang) = chosen_language {
+            self.apply_language(lang, true);
         }
         if let Some(action) = action {
             self.handle_menu_action(&ctx, action);
@@ -4531,7 +5115,14 @@ impl KlyntoneApp {
                     ui.add_space(4.0);
 
                     // 4. Herramientas.
-                    if chrome_toggle(ui, &self.icons.snap, snap, "Snap al grid").clicked() {
+                    if chrome_toggle(
+                        ui,
+                        &self.icons.snap,
+                        snap,
+                        tr(TextKey::AppControlSnapToGrid),
+                    )
+                    .clicked()
+                    {
                         snap = !snap;
                     }
                     ui.add_space(2.0);
@@ -4567,7 +5158,7 @@ impl KlyntoneApp {
                             playing,
                             theme::palette::A500,
                             theme::palette::N0,
-                            "Reproducir / pausar (Espacio)",
+                            tr(TextKey::AppControlPlayPause),
                             false,
                         )
                         .clicked()
@@ -4580,7 +5171,7 @@ impl KlyntoneApp {
                             false,
                             theme::palette::A500,
                             theme::palette::N0,
-                            "Detener y volver al inicio",
+                            tr(TextKey::AppControlStop),
                             false,
                         )
                         .clicked()
@@ -4593,7 +5184,7 @@ impl KlyntoneApp {
                             false,
                             theme::palette::A500,
                             theme::palette::N0,
-                            "Ir al inicio",
+                            tr(TextKey::AppControlHome),
                             false,
                         )
                         .clicked()
@@ -4608,9 +5199,9 @@ impl KlyntoneApp {
                             theme::palette::REC,
                             theme::palette::N9,
                             if record_active {
-                                "Detener grabación"
+                                tr(TextKey::AppControlStopRecord)
                             } else {
-                                "Grabar en la pista armada o seleccionada"
+                                tr(TextKey::AppControlRecord)
                             },
                             self.recording,
                         )
@@ -4630,7 +5221,7 @@ impl KlyntoneApp {
             });
 
         if bpm != self.history.project().tempo.bpm {
-            let _ = self.history.edit("Cambiar tempo", |project| {
+            let _ = self.history.edit(tr(TextKey::AppHistoryChangeTempo), |project| {
                 project.tempo.bpm = bpm;
                 Ok(())
             });
@@ -4646,7 +5237,7 @@ impl KlyntoneApp {
             let value = master_db.clamp(-60.0, 6.0);
             if self
                 .history
-                .edit("Ajustar volumen master", |project| {
+                .edit(tr(TextKey::AppHistoryAdjustMasterVolume), |project| {
                     project.master_gain_db = value;
                     Ok(())
                 })
@@ -4687,11 +5278,16 @@ impl KlyntoneApp {
         } else {
             None
         };
+        let kind_label = track_kind_label(kind);
+        let kind_lower = kind_label.to_lowercase();
         let mut created = None;
         let result = self.history.edit(
-            format!("Añadir pista de {}", kind.label().to_lowercase()),
+            tr_fmt(
+                TextKey::PanelHistoryAddTrack,
+                &[("kind", kind_lower.as_str())],
+            ),
             |project| {
-                let id = project.add_track(kind, kind.label());
+                let id = project.add_track(kind, kind_label);
                 if let Some(selected) = selected
                     && let Some(index) = project.track_index(selected)
                 {
@@ -4705,9 +5301,18 @@ impl KlyntoneApp {
             Ok(()) => {
                 self.timeline.selected_track = created;
                 self.rebuild_snapshot();
-                self.set_status(format!("Pista de {} añadida", kind.label().to_lowercase()));
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusTrackAdded,
+                    &[("kind", kind_lower.as_str())],
+                ));
             }
-            Err(error) => self.set_status(format!("No se pudo añadir la pista: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusAddTrackError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -4731,7 +5336,7 @@ impl KlyntoneApp {
         };
         let had_plugins = !source.effects.is_empty() || source.instrument.is_some();
         let mut created = None;
-        let result = self.history.edit("Duplicar pista", |project| {
+        let result = self.history.edit(tr(TextKey::UiTimelineMenuDuplicateTrack), |project| {
             created = Some(duplicate_track_in_project(project, track)?);
             Ok(())
         });
@@ -4745,9 +5350,15 @@ impl KlyntoneApp {
                 } else {
                     self.rebuild_snapshot();
                 }
-                self.set_status("Pista duplicada");
+                self.set_status(tr(TextKey::PanelStatusTrackDuplicated));
             }
-            Err(error) => self.set_status(format!("No se pudo duplicar la pista: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusDuplicateTrackError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -4768,7 +5379,7 @@ impl KlyntoneApp {
             return;
         };
         let had_plugins = !track_ref.effects.is_empty() || track_ref.instrument.is_some();
-        let result = self.history.edit("Eliminar pista", |project| {
+        let result = self.history.edit(tr(TextKey::UiTimelineMenuDeleteTrack), |project| {
             remove_track_in_project(project, track)
         });
         match result {
@@ -4796,24 +5407,36 @@ impl KlyntoneApp {
                 } else {
                     self.rebuild_snapshot();
                 }
-                self.set_status("Pista eliminada");
+                self.set_status(tr(TextKey::PanelStatusTrackDeleted));
             }
-            Err(error) => self.set_status(format!("No se pudo eliminar la pista: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusDeleteTrackError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
     fn move_track(&mut self, track: TrackId, delta: i32) {
-        let result = self.history.edit("Mover pista", |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistoryMoveTrack), |project| {
             move_track_in_project(project, track, delta)
         });
         match result {
             Ok(()) => self.rebuild_snapshot(),
-            Err(error) => self.set_status(format!("No se pudo mover la pista: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusMoveTrackError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
     fn set_track_color(&mut self, track: TrackId, color: [u8; 3]) {
-        let _ = self.history.edit("Color de pista", |project| {
+        let _ = self.history.edit(tr(TextKey::PanelHistoryTrackColor), |project| {
             if let Some(track) = project.track_mut(track) {
                 track.color = color;
             }
@@ -4852,13 +5475,17 @@ impl KlyntoneApp {
             }
             MenuAction::ShowKeyboardTab => {
                 self.settings.bottom_dock_tab = BottomDockTab::Keyboard;
-                self.settings.save();
-                self.set_status("Piano en pantalla: pestaña Teclado");
+                if self.persist_settings {
+                    self.settings.save();
+                }
+                self.set_status(tr(TextKey::AppStatusKeyboardTabShown));
             }
             MenuAction::SetVideoPanel(position) => {
                 self.monitor.position = position;
                 self.settings.video_panel = position;
-                self.settings.save();
+                if self.persist_settings {
+                    self.settings.save();
+                }
             }
             MenuAction::Settings => self.show_settings = true,
             MenuAction::Catalog => self.show_catalog_window = true,
@@ -4868,6 +5495,7 @@ impl KlyntoneApp {
             }
             MenuAction::SetupCheck => self.open_setup_check(),
             MenuAction::About => self.show_about = true,
+            MenuAction::SetLanguage(lang) => self.apply_language(lang, true),
             MenuAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -4892,14 +5520,19 @@ impl KlyntoneApp {
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let mut tabs: Vec<(BottomDockTab, &str)> =
-                        vec![(BottomDockTab::Video, "Video")];
+                    let mut tabs: Vec<(BottomDockTab, &str)> = vec![(
+                        BottomDockTab::Video,
+                        tr(TextKey::UiTimelineTrackKindVideo),
+                    )];
                     if self.piano_roll.is_open()
                         && self.settings.piano_roll_mode == PianoRollMode::Dock
                     {
-                        tabs.push((BottomDockTab::PianoRoll, "Piano roll"));
+                        tabs.push((BottomDockTab::PianoRoll, tr(TextKey::UiPianoRollTitle)));
                     }
-                    tabs.push((BottomDockTab::Keyboard, "Teclado"));
+                    tabs.push((
+                        BottomDockTab::Keyboard,
+                        tr(TextKey::PanelDockTabKeyboard),
+                    ));
                     let names: Vec<&str> = tabs.iter().map(|(_, name)| *name).collect();
                     let active = tabs
                         .iter()
@@ -4916,15 +5549,15 @@ impl KlyntoneApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.settings.bottom_dock_tab != BottomDockTab::Keyboard
                             && ui
-                                .button("Flotar")
-                                .on_hover_text("Abrir el piano roll en una ventana flotante")
+                                .button(tr(TextKey::PanelDockFloatBtn))
+                                .on_hover_text(tr(TextKey::PanelDockFloatTooltip))
                                 .clicked()
                         {
                             self.settings.piano_roll_mode = PianoRollMode::Floating;
                             self.settings.save();
                         }
                         ui.label(
-                            RichText::new("Dock inferior")
+                            RichText::new(tr(TextKey::PanelDockTitle))
                                 .small()
                                 .color(theme::TEXT_DIM),
                         );
@@ -4980,19 +5613,23 @@ impl KlyntoneApp {
         let mut enabled = self.computer_keyboard.enabled();
         let mut octave_delta = 0i8;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut enabled, "Teclado MIDI activo")
-                .on_hover_text("También en Ver → Teclado MIDI de computadora");
+            ui.checkbox(&mut enabled, tr(TextKey::PanelKeyboardActive))
+                .on_hover_text(tr(TextKey::PanelKeyboardActiveTooltip));
             if ui
                 .small_button("−")
-                .on_hover_text("Bajar octava ([)")
+                .on_hover_text(tr(TextKey::AppStatusOctaveDown))
                 .clicked()
             {
                 octave_delta = -1;
             }
-            ui.label(format!("Octava {}", self.computer_keyboard.octave()));
+            let octave_text = self.computer_keyboard.octave().to_string();
+            ui.label(tr_fmt(
+                TextKey::PanelKeyboardOctave,
+                &[("octave", octave_text.as_str())],
+            ));
             if ui
                 .small_button("+")
-                .on_hover_text("Subir octava (])")
+                .on_hover_text(tr(TextKey::AppStatusOctaveUp))
                 .clicked()
             {
                 octave_delta = 1;
@@ -5000,27 +5637,38 @@ impl KlyntoneApp {
             ui.separator();
             match &target_info {
                 Some((name, true, false)) => {
-                    ui.label(RichText::new(format!("Pista: {name}")).small());
+                    ui.label(
+                        RichText::new(tr_fmt(
+                            TextKey::PanelKeyboardTargetTrack,
+                            &[("name", name.as_str())],
+                        ))
+                        .small(),
+                    );
                 }
                 Some((name, false, _)) => {
                     ui.colored_label(
                         theme::ACCENT_WARM,
-                        RichText::new(format!("«{name}» no tiene instrumento")).small(),
+                        RichText::new(tr_fmt(
+                            TextKey::PanelKeyboardNoInstrument,
+                            &[("name", name.as_str())],
+                        ))
+                        .small(),
                     );
                 }
                 Some((name, _, true)) => {
                     ui.colored_label(
                         theme::ACCENT_WARM,
-                        RichText::new(format!("«{name}» está silenciada")).small(),
+                        RichText::new(tr_fmt(
+                            TextKey::PanelKeyboardTrackMuted,
+                            &[("name", name.as_str())],
+                        ))
+                        .small(),
                     );
                 }
                 None => {
                     ui.colored_label(
                         theme::ACCENT_WARM,
-                        RichText::new(
-                            "Sin pista de instrumento: agregá o seleccioná una para sonar",
-                        )
-                        .small(),
+                        RichText::new(tr(TextKey::PanelKeyboardNoTargetTrack)).small(),
                     );
                 }
             }
@@ -5032,9 +5680,9 @@ impl KlyntoneApp {
             self.shift_computer_keyboard_octave(octave_delta);
         }
         ui.label(
-            RichText::new(format!(
-                "Teclas: {}  ·  octava con [ ]  ·  click en el piano para tocar",
-                crate::screen_keyboard::shortcut_hint()
+            RichText::new(tr_fmt(
+                TextKey::PanelKeyboardHelpHint,
+                &[("keys", &crate::screen_keyboard::shortcut_hint())],
             ))
             .small()
             .color(theme::TEXT_DIM),
@@ -5170,20 +5818,20 @@ impl KlyntoneApp {
                         return;
                     };
                     let mut track = original.clone();
-                    ui_kit::section_header(ui, "Pista");
-                    inspector_row(ui, "Nombre", |ui| {
+                    ui_kit::section_header(ui, tr(TextKey::MenuTrack));
+                    inspector_row(ui, tr(TextKey::PanelInspectorName), |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut track.name)
                                 .desired_width(ui.available_width()),
                         );
                     });
-                    inspector_row(ui, "Ganancia", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorGain), |ui| {
                         panel_slider(ui, &mut track.gain_db, -60.0..=12.0, " dB", 1, 0.0);
                     });
-                    inspector_row(ui, "Pan", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorPan), |ui| {
                         panel_slider(ui, &mut track.pan, -1.0..=1.0, "", 2, 0.0);
                     });
-                    field_caption(ui, "Estado");
+                    field_caption(ui, tr(TextKey::PanelInspectorStatus));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         if icon_button_framed(
@@ -5191,7 +5839,7 @@ impl KlyntoneApp {
                             &self.icons.mute,
                             15.0,
                             theme::palette::N7,
-                            "Mute",
+                            tr(TextKey::UiTimelineMenuMute),
                             track.muted,
                             theme::palette::MUTE,
                         )
@@ -5204,7 +5852,7 @@ impl KlyntoneApp {
                             &self.icons.solo,
                             15.0,
                             theme::palette::N7,
-                            "Solo",
+                            tr(TextKey::UiTimelineMenuSolo),
                             track.solo,
                             theme::palette::SOLO,
                         )
@@ -5217,7 +5865,7 @@ impl KlyntoneApp {
                             &self.icons.arm,
                             15.0,
                             theme::palette::N7,
-                            "Armar para grabar",
+                            tr(TextKey::PanelInspectorArmRecord),
                             track.armed,
                             theme::palette::REC,
                         )
@@ -5226,7 +5874,7 @@ impl KlyntoneApp {
                             track.armed = !track.armed;
                         }
                     });
-                    inspector_row(ui, "Entrada", |ui| {
+                    inspector_row(ui, tr(TextKey::AppSettingsAudioInput), |ui| {
                         field_scope(ui);
                         let width = ui.available_width();
                         let selected = elide_text(
@@ -5256,7 +5904,7 @@ impl KlyntoneApp {
 
                     if track.kind == TrackKind::Instrument {
                         ui.add_space(8.0);
-                        ui_kit::section_header(ui, "Instrumento");
+                        ui_kit::section_header(ui, tr(TextKey::UiTimelineTrackKindInstrument));
                         if let Some(instrument) = &track.instrument {
                             if panel_button(ui, ui_kit::ButtonKind::Secondary, &instrument.name)
                                 .clicked()
@@ -5267,9 +5915,14 @@ impl KlyntoneApp {
                                 });
                             }
                             ui.horizontal_wrapped(|ui| {
-                                if icon_text_button(ui, &self.icons.waveform_edit, "Editor", true)
-                                    .on_hover_text("Abrir el editor nativo del VSTi")
-                                    .clicked()
+                                if icon_text_button(
+                                    ui,
+                                    &self.icons.waveform_edit,
+                                    tr(TextKey::PanelInspectorEditorBtn),
+                                    true,
+                                )
+                                .on_hover_text(tr(TextKey::PanelInspectorEditorTooltip))
+                                .clicked()
                                 {
                                     self.open_native_editor(instrument.id);
                                 }
@@ -5278,56 +5931,71 @@ impl KlyntoneApp {
                                     &self.icons.close,
                                     10.0,
                                     theme::palette::N7,
-                                    "Quitar instrumento",
+                                    tr(TextKey::PanelInspectorRemoveInstrument),
                                 )
                                 .clicked()
                                 {
                                     let track_id = track.id;
-                                    let _ = self.history.edit("Quitar instrumento", |project| {
-                                        if let Some(track) = project.track_mut(track_id) {
-                                            track.instrument = None;
-                                        }
-                                        Ok(())
-                                    });
+                                    let _ = self.history.edit(
+                                        tr(TextKey::PanelInspectorRemoveInstrument),
+                                        |project| {
+                                            if let Some(track) = project.track_mut(track_id) {
+                                                track.instrument = None;
+                                            }
+                                            Ok(())
+                                        },
+                                    );
                                     self.restart_audio_preserving_transport();
                                 }
                             });
-                        } else if panel_icon_text_button(ui, &self.icons.plus, "Agregar VSTi", true)
-                            .clicked()
+                        } else if panel_icon_text_button(
+                            ui,
+                            &self.icons.plus,
+                            tr(TextKey::PanelInspectorAddVsti),
+                            true,
+                        )
+                        .clicked()
                         {
                             self.open_plugin_picker(PluginPickerTarget::Instrument(track.id));
                         }
-                        if panel_icon_text_button(ui, &self.icons.piano, "Abrir piano roll", true)
-                            .on_hover_text(
-                                "Abre el clip MIDI de esta pista; si no hay clip, crea uno",
-                            )
-                            .clicked()
+                        if panel_icon_text_button(
+                            ui,
+                            &self.icons.piano,
+                            tr(TextKey::UiTimelineMenuOpenPianoRoll),
+                            true,
+                        )
+                        .on_hover_text(tr(TextKey::PanelInspectorOpenPianoRollTooltip))
+                        .clicked()
                         {
                             self.open_piano_roll_for_track(track.id);
                         }
                     }
 
                     ui.add_space(8.0);
-                    ui_kit::section_header(ui, "Insertos");
+                    ui_kit::section_header(ui, tr(TextKey::PanelInspectorInsertsSection));
                     self.show_effect_rows(
                         ui,
                         EffectTarget::Track(track.id),
                         track.effects.clone(),
-                        "+ Añadir efecto",
+                        tr(TextKey::PanelInspectorAddEffectBtn),
                     );
                     self.track_output_selector(ui, track.id, track.output);
                     ui.add_space(4.0);
+                    let clips_count = track.clips.len().to_string();
+                    let effects_count = track.effects.len().to_string();
                     ui.label(
-                        RichText::new(format!(
-                            "{} clips · {} efectos",
-                            track.clips.len(),
-                            track.effects.len()
+                        RichText::new(tr_fmt(
+                            TextKey::PanelInspectorTrackStats,
+                            &[
+                                ("clips", clips_count.as_str()),
+                                ("effects", effects_count.as_str()),
+                            ],
                         ))
                         .font(theme::font_data(10.5))
                         .color(theme::palette::N7),
                     );
                     if track != original {
-                        let _ = self.history.edit("Editar pista", |project| {
+                        let _ = self.history.edit(tr(TextKey::PanelHistoryEditTrack), |project| {
                             if let Some(slot) = project.track_mut(track_id) {
                                 slot.name = track.name;
                                 slot.gain_db = track.gain_db;
@@ -5344,19 +6012,19 @@ impl KlyntoneApp {
                 } else if empty_state(
                     ui,
                     Some(&self.icons.gain),
-                    "Sin selección",
-                    "Seleccioná una pista o un clip en la timeline para editarlo.",
-                    Some("Agregar pista"),
+                    tr(TextKey::PanelInspectorNoSelectionTitle),
+                    tr(TextKey::PanelInspectorNoSelectionHelp),
+                    Some(tr(TextKey::UiTimelineAddTrackLabel)),
                 ) {
                     add_audio_track = true;
                 }
 
                 ui.add_space(12.0);
-                ui_kit::section_header(ui, "Automatización");
+                ui_kit::section_header(ui, tr(TextKey::PanelInspectorAutomationSection));
                 let lanes = self.history.project().automation.clone();
                 if lanes.is_empty() {
                     ui.label(
-                        RichText::new("Sin lanes. Usá el botón A en un parámetro.")
+                        RichText::new(tr(TextKey::PanelInspectorNoAutomationLanes))
                             .font(theme::font_ui(11.0))
                             .color(theme::palette::N7),
                     );
@@ -5378,17 +6046,21 @@ impl KlyntoneApp {
                             {
                                 open_lane = Some(lane.id);
                             }
+                            let count_text = lane.points.len().to_string();
                             ui.label(
-                                RichText::new(format!("{} puntos", lane.points.len()))
-                                    .font(theme::font_data(10.0))
-                                    .color(theme::palette::N7),
+                                RichText::new(tr_fmt(
+                                    TextKey::ModAutomationPointCount,
+                                    &[("count", count_text.as_str())],
+                                ))
+                                .font(theme::font_data(10.0))
+                                .color(theme::palette::N7),
                             );
                             if icon_button(
                                 ui,
                                 &self.icons.close,
                                 10.0,
                                 theme::palette::N7,
-                                "Eliminar automatización",
+                                tr(TextKey::PanelInspectorDeleteAutomation),
                             )
                             .clicked()
                             {
@@ -5400,10 +6072,13 @@ impl KlyntoneApp {
                         self.automation_editor_lane = Some(id);
                     }
                     if let Some(id) = delete_lane {
-                        let _ = self.history.edit("Eliminar automatización", |project| {
-                            project.automation.retain(|lane| lane.id != id);
-                            Ok(())
-                        });
+                        let _ = self.history.edit(
+                            tr(TextKey::PanelInspectorDeleteAutomation),
+                            |project| {
+                                project.automation.retain(|lane| lane.id != id);
+                                Ok(())
+                            },
+                        );
                         self.automation_store
                             .store(Arc::new(self.history.project().automation.clone()));
                         if self.automation_editor_lane == Some(id) {
@@ -5420,28 +6095,28 @@ impl KlyntoneApp {
                     };
                     let mut clip = original.clone();
                     let sample_rate = self.history.project().sample_rate;
-                    ui_kit::section_header(ui, "Clip");
-                    inspector_row(ui, "Nombre", |ui| {
+                    ui_kit::section_header(ui, tr(TextKey::PanelInspectorClipSection));
+                    inspector_row(ui, tr(TextKey::PanelInspectorName), |ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut clip.name)
                                 .desired_width(ui.available_width()),
                         );
                     });
-                    inspector_row(ui, "Inicio", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorStart), |ui| {
                         ui.label(
                             RichText::new(format_timecode(clip.start, sample_rate))
                                 .font(theme::font_data(11.5))
                                 .color(theme::palette::N8),
                         );
                     });
-                    inspector_row(ui, "Duración", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorDuration), |ui| {
                         ui.label(
                             RichText::new(format_timecode(clip.duration, sample_rate))
                                 .font(theme::font_data(11.5))
                                 .color(theme::palette::N8),
                         );
                     });
-                    inspector_row(ui, "Fade in", |ui| {
+                    inspector_row(ui, tr(TextKey::UiSampleBtnFadeIn), |ui| {
                         mono_scope(ui, |ui| {
                             let mut fade_in = samples_to_seconds(clip.fade_in, sample_rate);
                             if ui
@@ -5459,7 +6134,7 @@ impl KlyntoneApp {
                             }
                         });
                     });
-                    inspector_row(ui, "Fade out", |ui| {
+                    inspector_row(ui, tr(TextKey::UiSampleBtnFadeOut), |ui| {
                         mono_scope(ui, |ui| {
                             let mut fade_out = samples_to_seconds(clip.fade_out, sample_rate);
                             if ui
@@ -5477,26 +6152,32 @@ impl KlyntoneApp {
                             }
                         });
                     });
-                    inspector_row(ui, "Ganancia", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorGain), |ui| {
                         panel_slider(ui, &mut clip.gain_db, -60.0..=24.0, " dB", 1, 0.0);
                     });
                     ui.horizontal_wrapped(|ui| {
                         if panel_icon_text_button(
                             ui,
                             &self.icons.scissors,
-                            "Dividir en playhead",
+                            tr(TextKey::AppCmdSplitAtPlayhead),
                             true,
                         )
                         .clicked()
                         {
                             self.split_selected_at_playhead();
                         }
-                        if panel_button(ui, ui_kit::ButtonKind::Danger, "Eliminar").clicked() {
+                        if panel_button(
+                            ui,
+                            ui_kit::ButtonKind::Danger,
+                            tr(TextKey::AppCommonDelete),
+                        )
+                        .clicked()
+                        {
                             self.delete_selected_clip();
                         }
                     });
                     if clip != original {
-                        let _ = self.history.edit("Editar clip", |project| {
+                        let _ = self.history.edit(tr(TextKey::PanelHistoryEditClip), |project| {
                             if let Some(slot) = project.clip_mut(track_id, clip_id) {
                                 slot.name = clip.name;
                                 slot.fade_in = clip.fade_in;
@@ -5513,8 +6194,8 @@ impl KlyntoneApp {
                     && let Some(clip) = self.history.project().midi_clip(track_id, clip_id).cloned()
                 {
                     ui.add_space(12.0);
-                    ui_kit::section_header(ui, "Clip MIDI");
-                    inspector_row(ui, "Nombre", |ui| {
+                    ui_kit::section_header(ui, tr(TextKey::PanelInspectorMidiClipSection));
+                    inspector_row(ui, tr(TextKey::PanelInspectorName), |ui| {
                         let name =
                             elide_text(ui, &clip.name, theme::font_ui(12.0), ui.available_width());
                         ui.label(
@@ -5524,21 +6205,21 @@ impl KlyntoneApp {
                         )
                         .on_hover_text(&clip.name);
                     });
-                    inspector_row(ui, "Inicio", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorStart), |ui| {
                         ui.label(
                             RichText::new(format_timecode(clip.start, sample_rate))
                                 .font(theme::font_data(11.5))
                                 .color(theme::palette::N8),
                         );
                     });
-                    inspector_row(ui, "Duración", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorDuration), |ui| {
                         ui.label(
                             RichText::new(format_timecode(clip.duration, sample_rate))
                                 .font(theme::font_data(11.5))
                                 .color(theme::palette::N8),
                         );
                     });
-                    inspector_row(ui, "Notas", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorNotes), |ui| {
                         ui.label(
                             RichText::new(format!("{}", clip.notes.len()))
                                 .font(theme::font_data(11.5))
@@ -5546,21 +6227,30 @@ impl KlyntoneApp {
                         );
                     });
                     ui.horizontal_wrapped(|ui| {
-                        if panel_icon_text_button(ui, &self.icons.piano, "Abrir piano roll", true)
-                            .clicked()
+                        if panel_icon_text_button(
+                            ui,
+                            &self.icons.piano,
+                            tr(TextKey::UiTimelineMenuOpenPianoRoll),
+                            true,
+                        )
+                        .clicked()
                         {
                             open_piano = true;
                         }
-                        if panel_button(ui, ui_kit::ButtonKind::Danger, "Eliminar clip MIDI")
-                            .clicked()
+                        if panel_button(
+                            ui,
+                            ui_kit::ButtonKind::Danger,
+                            tr(TextKey::PanelInspectorDeleteMidiClip),
+                        )
+                        .clicked()
                         {
                             delete_midi = true;
                         }
                     });
-                    inspector_row(ui, "Program change", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorProgramChange), |ui| {
                         let _ = toggle_switch(ui, &mut self.vsti_send_program);
                     });
-                    inspector_row(ui, "Programa", |ui| {
+                    inspector_row(ui, tr(TextKey::PanelInspectorProgram), |ui| {
                         mono_scope(ui, |ui| {
                             ui.add_sized(
                                 [ui.available_width(), 22.0],
@@ -5578,7 +6268,7 @@ impl KlyntoneApp {
                             panel_button(
                                 ui,
                                 ui_kit::ButtonKind::Secondary,
-                                "Renderizar VSTi a audio",
+                                tr(TextKey::PanelInspectorRenderVsti),
                             )
                         })
                         .inner
@@ -5594,7 +6284,7 @@ impl KlyntoneApp {
                         );
                     } else {
                         ui.label(
-                            RichText::new("Seleccioná un VST2 en Plugins o instalá ZynAddSubFX")
+                            RichText::new(tr(TextKey::PanelInspectorVstiHint))
                                 .font(theme::font_ui(11.0))
                                 .color(theme::palette::N7),
                         );
@@ -5608,12 +6298,12 @@ impl KlyntoneApp {
             self.open_piano_roll();
         }
         if delete_midi && let Some((track_id, clip_id)) = self.timeline.selected_midi {
-            let _ = self.history.edit("Eliminar MIDI", |project| {
+            let _ = self.history.edit(tr(TextKey::PanelHistoryDeleteMidi), |project| {
                 project.remove_midi_clip(track_id, clip_id)?;
                 Ok(())
             });
             self.timeline.selected_midi = None;
-            self.set_status("Clip MIDI eliminado");
+            self.set_status(tr(TextKey::PanelStatusMidiClipDeleted));
         }
         if let Some(plugin) = render_vsti {
             self.render_selected_midi_to_audio(plugin);
@@ -5639,9 +6329,9 @@ impl KlyntoneApp {
                     && empty_state(
                         ui,
                         Some(&self.icons.volume),
-                        "Sin pistas",
-                        "Agregá una pista de audio para empezar a mezclar.",
-                        Some("Agregar pista"),
+                        tr(TextKey::PanelMixerNoTracksTitle),
+                        tr(TextKey::PanelMixerNoTracksHelp),
+                        Some(tr(TextKey::UiTimelineAddTrackLabel)),
                     )
                 {
                     add_audio_track = true;
@@ -5674,7 +6364,7 @@ impl KlyntoneApp {
                                     )
                                     .on_hover_text(&track.name);
                                     ui.label(
-                                        RichText::new(track.kind.label())
+                                        RichText::new(track_kind_label(track.kind))
                                             .font(theme::font_ui(10.0))
                                             .color(theme::palette::N7),
                                     );
@@ -5685,7 +6375,7 @@ impl KlyntoneApp {
                                         &self.icons.solo,
                                         15.0,
                                         theme::palette::N7,
-                                        "Solo",
+                                        tr(TextKey::UiTimelineMenuSolo),
                                         track.solo,
                                         theme::palette::SOLO,
                                     )
@@ -5698,7 +6388,7 @@ impl KlyntoneApp {
                                         &self.icons.mute,
                                         15.0,
                                         theme::palette::N7,
-                                        "Mute",
+                                        tr(TextKey::UiTimelineMenuMute),
                                         track.muted,
                                         theme::palette::MUTE,
                                     )
@@ -5731,14 +6421,19 @@ impl KlyntoneApp {
                                                         }),
                                                 );
                                                 if chrome_text_button(ui, "A")
-                                                    .on_hover_text("Automatizar ganancia")
+                                                    .on_hover_text(tr(
+                                                        TextKey::PanelMixerAutomateGain,
+                                                    ))
                                                     .clicked()
                                                 {
                                                     self.create_automation_lane(
                                                         AutomationTarget::TrackGain {
                                                             track: track.id,
                                                         },
-                                                        format!("{} · Volumen", track.name),
+                                                        tr_fmt(
+                                                            TextKey::PanelMixerTrackVolumeLane,
+                                                            &[("track", track.name.as_str())],
+                                                        ),
                                                         -60.0,
                                                         24.0,
                                                         0.0,
@@ -5774,7 +6469,7 @@ impl KlyntoneApp {
                             track.gain_db = gain;
 
                             if track.kind == TrackKind::Instrument {
-                                field_caption(ui, "Instrumento");
+                                field_caption(ui, tr(TextKey::UiTimelineTrackKindInstrument));
                                 if let Some(instrument) = &track.instrument {
                                     if panel_button(
                                         ui,
@@ -5792,10 +6487,10 @@ impl KlyntoneApp {
                                         if icon_text_button(
                                             ui,
                                             &self.icons.waveform_edit,
-                                            "Editor",
+                                            tr(TextKey::PanelInspectorEditorBtn),
                                             true,
                                         )
-                                        .on_hover_text("Abrir el editor nativo del VSTi")
+                                        .on_hover_text(tr(TextKey::PanelInspectorEditorTooltip))
                                         .clicked()
                                         {
                                             self.open_native_editor(instrument.id);
@@ -5805,13 +6500,13 @@ impl KlyntoneApp {
                                             &self.icons.close,
                                             10.0,
                                             theme::palette::N7,
-                                            "Quitar instrumento",
+                                            tr(TextKey::PanelInspectorRemoveInstrument),
                                         )
                                         .clicked()
                                         {
                                             let track_id = track.id;
                                             let _ = self.history.edit(
-                                                "Quitar instrumento",
+                                                tr(TextKey::PanelInspectorRemoveInstrument),
                                                 |project| {
                                                     if let Some(track) = project.track_mut(track_id)
                                                     {
@@ -5826,7 +6521,7 @@ impl KlyntoneApp {
                                 } else if panel_icon_text_button(
                                     ui,
                                     &self.icons.plus,
-                                    "Agregar VSTi",
+                                    tr(TextKey::PanelInspectorAddVsti),
                                     true,
                                 )
                                 .clicked()
@@ -5835,27 +6530,32 @@ impl KlyntoneApp {
                                         track.id,
                                     ));
                                 }
-                                if panel_icon_text_button(ui, &self.icons.piano, "Piano roll", true)
-                                    .on_hover_text("Abre o crea el clip MIDI de esta pista")
-                                    .clicked()
+                                if panel_icon_text_button(
+                                    ui,
+                                    &self.icons.piano,
+                                    tr(TextKey::UiPianoRollTitle),
+                                    true,
+                                )
+                                .on_hover_text(tr(TextKey::PanelMixerOpenPianoRollTooltip))
+                                .clicked()
                                 {
                                     self.open_piano_roll_for_track(track.id);
                                 }
                             }
 
-                            field_caption(ui, "Insertos");
+                            field_caption(ui, tr(TextKey::PanelInspectorInsertsSection));
                             self.show_effect_rows(
                                 ui,
                                 EffectTarget::Track(track.id),
                                 track.effects.clone(),
-                                "+ Añadir efecto",
+                                tr(TextKey::PanelInspectorAddEffectBtn),
                             );
 
                             self.track_output_selector(ui, track.id, track.output);
 
                             ui.horizontal(|ui| {
                                 icon_label(ui, &self.icons.pan_center, 15.0, theme::palette::N7)
-                                    .on_hover_text("Pan");
+                                    .on_hover_text(tr(TextKey::PanelInspectorPan));
                                 // Leave room for the automation button so the
                                 // slider never pushes the panel wider.
                                 let reserved = ui.spacing().item_spacing.x * 2.0 + 24.0;
@@ -5870,12 +6570,15 @@ impl KlyntoneApp {
                                     width,
                                 );
                                 if chrome_text_button(ui, "A")
-                                    .on_hover_text("Automatizar pan")
+                                    .on_hover_text(tr(TextKey::PanelMixerAutomatePan))
                                     .clicked()
                                 {
                                     self.create_automation_lane(
                                         AutomationTarget::TrackPan { track: track.id },
-                                        format!("{} · Pan", track.name),
+                                        tr_fmt(
+                                            TextKey::PanelMixerTrackPanLane,
+                                            &[("track", track.name.as_str())],
+                                        ),
                                         -1.0,
                                         1.0,
                                         0.0,
@@ -5895,7 +6598,7 @@ impl KlyntoneApp {
                         let pan = track.pan;
                         let muted = track.muted;
                         let solo = track.solo;
-                        let _ = self.history.edit("Mezclar", |project| {
+                        let _ = self.history.edit(tr(TextKey::PanelHistoryMix), |project| {
                             if let Some(slot) = project.track_mut(id) {
                                 slot.gain_db = gain;
                                 slot.pan = pan;
@@ -5909,7 +6612,7 @@ impl KlyntoneApp {
                 }
 
                 ui.add_space(8.0);
-                ui_kit::section_header(ui, "Master");
+                ui_kit::section_header(ui, tr(TextKey::PanelMixerMasterSection));
                 let master_peaks = self
                     .handle
                     .as_ref()
@@ -5920,12 +6623,12 @@ impl KlyntoneApp {
                 let master_response = ui
                     .horizontal(|ui| {
                         icon_label(ui, &self.icons.gain, 15.0, theme::palette::N7)
-                            .on_hover_text("Ganancia master");
+                            .on_hover_text(tr(TextKey::PanelMixerMasterGain));
                         panel_slider(ui, &mut master_gain, -60.0..=6.0, " dB", 1, 0.0)
                     })
                     .inner;
                 if master_response.changed() {
-                    let _ = self.history.edit("Ganancia master", |project| {
+                    let _ = self.history.edit(tr(TextKey::PanelHistoryMasterGain), |project| {
                         project.master_gain_db = master_gain;
                         Ok(())
                     });
@@ -5937,7 +6640,7 @@ impl KlyntoneApp {
                     ui,
                     EffectTarget::Master,
                     self.history.project().master_effects.clone(),
-                    "+ Añadir efecto al master",
+                    tr(TextKey::PanelMixerAddMasterEffect),
                 );
             });
         if add_audio_track {
@@ -6023,7 +6726,10 @@ impl KlyntoneApp {
 
     fn add_builtin_effect(&mut self, target: PluginPickerTarget, id: &str) {
         let Some(info) = builtin_descriptor(id) else {
-            self.set_status(format!("No se encontró el efecto integrado {id}"));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusBuiltinEffectNotFound,
+                &[("id", id)],
+            ));
             return;
         };
         let mut params = BTreeMap::new();
@@ -6059,7 +6765,7 @@ impl KlyntoneApp {
 
     fn add_effect_slot(&mut self, target: PluginPickerTarget, slot: EffectSlot) {
         let slot_id = slot.id;
-        let result = self.history.edit("Añadir plugin", |project| match target {
+        let result = self.history.edit(tr(TextKey::PanelHistoryAddPlugin), |project| match target {
             PluginPickerTarget::Instrument(track_id) => {
                 let track = project
                     .track_mut(track_id)
@@ -6106,17 +6812,26 @@ impl KlyntoneApp {
                         PluginPickerTarget::MasterInserts => EffectTarget::Master,
                     };
                     self.remove_effect_slot(effect_target, slot_id);
-                    self.set_status(format!("No se pudo cargar el plugin: {error}"));
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusLoadPluginError,
+                        &[("error", error.as_str())],
+                    ));
                 } else {
-                    self.set_status("Plugin añadido");
+                    self.set_status(tr(TextKey::PanelStatusPluginAdded));
                 }
             }
-            Err(error) => self.set_status(format!("No se pudo añadir el plugin: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusAddPluginError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
     fn remove_effect_slot(&mut self, target: EffectTarget, slot_id: PluginSlotId) {
-        let result = self.history.edit("Quitar plugin", |project| match target {
+        let result = self.history.edit(tr(TextKey::PanelHistoryRemovePlugin), |project| match target {
             EffectTarget::Track(track_id) => {
                 if let Some(track) = project.track_mut(track_id) {
                     track.effects.retain(|slot| slot.id != slot_id);
@@ -6151,7 +6866,7 @@ impl KlyntoneApp {
     }
 
     fn set_effect_bypassed(&mut self, target: EffectTarget, slot_id: PluginSlotId, bypassed: bool) {
-        let result = self.history.edit("Bypass plugin", |project| match target {
+        let result = self.history.edit(tr(TextKey::PanelHistoryBypassPlugin), |project| match target {
             EffectTarget::Track(track_id) => {
                 if let Some(slot) = project
                     .track_mut(track_id)
@@ -6188,7 +6903,7 @@ impl KlyntoneApp {
     }
 
     fn move_effect_slot(&mut self, target: EffectTarget, slot_id: PluginSlotId, delta: isize) {
-        let result = self.history.edit("Reordenar plugins", |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistoryReorderPlugins), |project| {
             let slots = match target {
                 EffectTarget::Track(track_id) => project
                     .track_mut(track_id)
@@ -6233,7 +6948,7 @@ impl KlyntoneApp {
                 value,
             });
         }
-        let _ = self.history.edit("Ajustar plugin", |project| {
+        let _ = self.history.edit(tr(TextKey::PanelHistoryAdjustPlugin), |project| {
             let slots = match target {
                 EffectTarget::Track(track_id) => project
                     .track_mut(track_id)
@@ -6284,7 +6999,7 @@ impl KlyntoneApp {
         slot_id: PluginSlotId,
         values: &[(u32, f32)],
     ) {
-        let _ = self.history.edit("Ajustar EQ", |project| {
+        let _ = self.history.edit(tr(TextKey::PanelHistoryAdjustEq), |project| {
             let slots = match target {
                 EffectTarget::Track(track_id) => project
                     .track_mut(track_id)
@@ -6314,7 +7029,7 @@ impl KlyntoneApp {
         {
             tracing::debug!(%error, "external plugin parameter update failed");
         }
-        let _ = self.history.edit("Ajustar plugin", |project| {
+        let _ = self.history.edit(tr(TextKey::PanelHistoryAdjustPlugin), |project| {
             if let Some(slot) = match target {
                 EffectTarget::Track(track_id) => project
                     .track_mut(track_id)
@@ -6365,7 +7080,7 @@ impl KlyntoneApp {
             ui.horizontal_wrapped(|ui| {
                 let mut bypassed = slot.bypassed;
                 if toggle_switch(ui, &mut bypassed)
-                    .on_hover_text("Bypass")
+                    .on_hover_text(tr(TextKey::PanelEffectsBypass))
                     .changed()
                 {
                     action = Some(Action::Toggle(slot.id, bypassed));
@@ -6399,7 +7114,7 @@ impl KlyntoneApp {
                     &self.icons.chevron_up,
                     10.0,
                     theme::palette::N7,
-                    "Subir",
+                    tr(TextKey::UiTimelineMenuMoveUp),
                 )
                 .clicked()
                 {
@@ -6410,7 +7125,7 @@ impl KlyntoneApp {
                     &self.icons.chevron_down,
                     10.0,
                     theme::palette::N7,
-                    "Bajar",
+                    tr(TextKey::UiTimelineMenuMoveDown),
                 )
                 .clicked()
                 {
@@ -6421,7 +7136,7 @@ impl KlyntoneApp {
                     &self.icons.close,
                     10.0,
                     theme::palette::N7,
-                    "Quitar efecto",
+                    tr(TextKey::PanelEffectsRemove),
                 )
                 .clicked()
                 {
@@ -6431,7 +7146,7 @@ impl KlyntoneApp {
         }
         if slots.is_empty() {
             ui.label(
-                RichText::new("Sin efectos")
+                RichText::new(tr(TextKey::PanelEffectsNone))
                     .font(theme::font_ui(11.0))
                     .color(theme::palette::N7),
             );
@@ -6474,18 +7189,18 @@ impl KlyntoneApp {
         let mut external_choice = None;
         let instrument_picker = matches!(picker.target, PluginPickerTarget::Instrument(_));
         let external_plugins = self.plugins.clone();
-        dialog_window("Agregar plugin")
+        dialog_window_with_id("plugin_picker", tr(TextKey::PanelPluginPickerTitle))
             .open(&mut open)
             .default_size(egui::vec2(560.0, 520.0))
             .min_size(egui::vec2(420.0, 320.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Buscar");
+                    ui.label(tr(TextKey::PanelPluginPickerSearch));
                     ui.text_edit_singleline(&mut search);
                 });
                 ui.separator();
                 if !instrument_picker {
-                    ui.heading("Efectos Klyntone");
+                    ui.heading(tr(TextKey::PanelPluginPickerBuiltinHeading));
                     let query = search.to_lowercase();
                     let mut effects: Vec<&EffectDescriptor> = builtin_catalog()
                         .iter()
@@ -6523,9 +7238,9 @@ impl KlyntoneApp {
                     ui.separator();
                 }
                 ui.heading(if instrument_picker {
-                    "Instrumentos externos"
+                    tr(TextKey::PanelPluginPickerExternalInstruments)
                 } else {
-                    "Plugins externos"
+                    tr(TextKey::PanelPluginPickerExternalPlugins)
                 });
                 let query = search.to_lowercase();
                 egui::ScrollArea::vertical()
@@ -6657,14 +7372,16 @@ impl KlyntoneApp {
 
     fn save_preset(&mut self, _target: EffectTarget, slot: &EffectSlot) {
         let name = if self.preset_name.trim().is_empty() {
-            "preset".to_string()
+            tr(TextKey::PanelDefaultPresetFallback).to_string()
         } else {
             self.preset_name.trim().to_string()
         };
         let directory = self.preset_directory(slot);
         if let Err(error) = std::fs::create_dir_all(&directory) {
-            self.set_status(format!(
-                "No se pudo crear el directorio de presets: {error}"
+            let err_text = error.to_string();
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusPresetDirError,
+                &[("error", err_text.as_str())],
             ));
             return;
         }
@@ -6681,13 +7398,19 @@ impl KlyntoneApp {
             {
                 Ok(()) => {
                     self.preset_choice = Some(path);
-                    self.set_status(format!("Preset «{name}» guardado"));
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusPresetSaved,
+                        &[("name", name.as_str())],
+                    ));
                 }
-                Err(error) => self.set_status(format!("No se pudo guardar el preset: {error}")),
+                Err(error) => self.set_status(tr_fmt(
+                    TextKey::PanelStatusSavePresetError,
+                    &[("error", error.as_str())],
+                )),
             }
         } else {
             let Some(plugin) = self.plugin_instances.get(slot.id) else {
-                self.set_status("El plugin no está cargado; no se puede guardar su preset");
+                self.set_status(tr(TextKey::PanelStatusPluginNotLoadedSavePreset));
                 return;
             };
             let path = directory.join(format!("{name}.bin"));
@@ -6697,9 +7420,15 @@ impl KlyntoneApp {
             {
                 Ok(()) => {
                     self.preset_choice = Some(path);
-                    self.set_status(format!("Preset «{name}» guardado"));
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusPresetSaved,
+                        &[("name", name.as_str())],
+                    ));
                 }
-                Err(error) => self.set_status(format!("No se pudo guardar el preset: {error}")),
+                Err(error) => self.set_status(tr_fmt(
+                    TextKey::PanelStatusSavePresetError,
+                    &[("error", error.as_str())],
+                )),
             }
         }
     }
@@ -6713,7 +7442,7 @@ impl KlyntoneApp {
                         serde_json::from_slice(&data).map_err(|error| error.to_string())
                     })?;
                 if slot.builtin.as_deref() != Some(preset.builtin.as_str()) {
-                    return Err("El preset pertenece a otro efecto".to_string());
+                    return Err(tr(TextKey::PanelStatusPresetWrongEffect).to_string());
                 }
                 for (param, value) in preset.params {
                     self.update_builtin_param(target, slot.id, param, value);
@@ -6721,7 +7450,7 @@ impl KlyntoneApp {
             } else {
                 let data = crate::plugin_state::load_state_file(path)?;
                 let plugin = self.plugin_instances.get(slot.id).ok_or_else(|| {
-                    "El plugin no está cargado; no se puede cargar su preset".to_string()
+                    tr(TextKey::PanelStatusPluginNotLoadedLoadPreset).to_string()
                 })?;
                 plugin.load_state(&data)?;
                 // The preset is newer than any state captured from a closed editor.
@@ -6731,8 +7460,11 @@ impl KlyntoneApp {
             Ok(())
         })();
         match result {
-            Ok(()) => self.set_status("Preset cargado"),
-            Err(error) => self.set_status(format!("No se pudo cargar el preset: {error}")),
+            Ok(()) => self.set_status(tr(TextKey::PanelStatusPresetLoaded)),
+            Err(error) => self.set_status(tr_fmt(
+                TextKey::PanelStatusLoadPresetError,
+                &[("error", error.as_str())],
+            )),
         }
     }
 
@@ -6749,7 +7481,7 @@ impl KlyntoneApp {
     ) {
         let unit = unit.to_string();
         let mut created = None;
-        let result = self.history.edit("Crear automatización", |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistoryCreateAutomation), |project| {
             let id = project.ensure_automation_lane(target, name, min, max, default, unit);
             let samples_per_beat = project.sample_rate as f64 * 60.0 / project.tempo.bpm.max(1.0);
             let end = (project.duration_samples() as f64 / samples_per_beat).max(4.0);
@@ -6794,7 +7526,7 @@ impl KlyntoneApp {
         if !changed {
             return;
         }
-        let _ = self.history.edit("Sincronizar plugin", |project| {
+        let _ = self.history.edit(tr(TextKey::PanelHistorySyncPlugin), |project| {
             let slot = match target {
                 EffectTarget::Track(track_id) => project
                     .track_mut(track_id)
@@ -6909,9 +7641,9 @@ impl KlyntoneApp {
                         editor.hide();
                     }
                     self.set_status(if hidden {
-                        "Editor nativo reabierto (minimizado)"
+                        tr(TextKey::PanelStatusNativeEditorReopenedMin)
                     } else {
-                        "Editor nativo abierto"
+                        tr(TextKey::PanelStatusNativeEditorOpened)
                     });
                 }
                 Some(Ok(Err(error))) => {
@@ -6922,7 +7654,7 @@ impl KlyntoneApp {
                 Some(Err(TryRecvError::Disconnected)) => {
                     self.pending_native_editors.remove(&slot_id);
                     self.native_editors_reopen_hidden.remove(&slot_id);
-                    self.set_status("El editor nativo terminó inesperadamente");
+                    self.set_status(tr(TextKey::PanelStatusNativeEditorCrashed));
                 }
                 Some(Err(TryRecvError::Empty)) | None => {
                     ctx.request_repaint_after(Duration::from_millis(60));
@@ -6960,7 +7692,7 @@ impl KlyntoneApp {
                 let name = self
                     .effect_slot_by_id(slot_id)
                     .map(|slot| slot.name)
-                    .unwrap_or_else(|| "Plugin".to_string());
+                    .unwrap_or_else(|| tr(TextKey::PanelDefaultPluginFallback).to_string());
                 (slot_id, name)
             })
             .collect();
@@ -6990,13 +7722,13 @@ impl KlyntoneApp {
                     if let Some(editor) = self.native_editors.get_mut(&slot_id) {
                         editor.hide();
                     }
-                    self.set_status("Editor nativo minimizado");
+                    self.set_status(tr(TextKey::PanelStatusNativeEditorMinimized));
                 }
                 BarAction::Show => {
                     if let Some(editor) = self.native_editors.get_mut(&slot_id) {
                         editor.show();
                     }
-                    self.set_status("Editor nativo restaurado");
+                    self.set_status(tr(TextKey::PanelStatusNativeEditorRestored));
                 }
                 BarAction::Close => self.close_native_editor(slot_id),
             }
@@ -7133,7 +7865,7 @@ impl KlyntoneApp {
                 self.screen_keyboard_track = target;
                 if target.is_none() {
                     self.set_status(self.keyboard_target_problem().unwrap_or_else(|| {
-                        "Piano: no hay pista de instrumento para reproducir la nota".to_string()
+                        tr(TextKey::PanelStatusPianoNoInstrumentTrack).to_string()
                     }));
                 }
             }
@@ -7165,19 +7897,20 @@ impl KlyntoneApp {
     fn keyboard_target_problem(&self) -> Option<String> {
         let project = self.history.project();
         let Some(track_id) = self.computer_keyboard_target() else {
-            return Some(
-                "Teclado MIDI: agregá una pista de instrumento para escuchar las notas".to_string(),
-            );
+            return Some(tr(TextKey::PanelStatusKeyboardAddInstrumentHint).to_string());
         };
         let track = project.track(track_id)?;
         if track.instrument.is_none() {
-            return Some(format!(
-                "Teclado MIDI: «{}» no tiene un instrumento cargado",
-                track.name
+            return Some(tr_fmt(
+                TextKey::PanelStatusKeyboardTrackNoInstrument,
+                &[("name", track.name.as_str())],
             ));
         }
         if track.muted {
-            return Some(format!("Teclado MIDI: «{}» está silenciada", track.name));
+            return Some(tr_fmt(
+                TextKey::PanelStatusKeyboardTrackMuted,
+                &[("name", track.name.as_str())],
+            ));
         }
         None
     }
@@ -7192,7 +7925,10 @@ impl KlyntoneApp {
             .and_then(|id| self.history.project().track(id))
             .map(|track| track.name.clone());
         if let Some(name) = name {
-            self.set_status(format!("Teclado MIDI → {name}"));
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusKeyboardTarget,
+                &[("name", name.as_str())],
+            ));
         }
     }
 
@@ -7251,17 +7987,18 @@ impl KlyntoneApp {
             if let Some(problem) = self.keyboard_target_problem() {
                 self.set_status(problem);
             } else if self.live_midi_producer.is_none() {
-                self.set_status("Teclado MIDI activado, pero el motor de audio no está disponible");
+                self.set_status(tr(TextKey::PanelStatusKeyboardEnabledNoAudio));
             } else {
-                self.set_status(format!(
-                    "Teclado MIDI activado (octava {}). Tocá Z/S/X… o el piano de la pestaña Teclado.",
-                    self.computer_keyboard.octave()
+                let octave_text = self.computer_keyboard.octave().to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusKeyboardEnabledOctave,
+                    &[("octave", octave_text.as_str())],
                 ));
             }
         } else {
             self.computer_keyboard_track = None;
             self.release_screen_keyboard_note();
-            self.set_status("Teclado MIDI desactivado");
+            self.set_status(tr(TextKey::PanelStatusKeyboardDisabled));
         }
     }
 
@@ -7272,9 +8009,10 @@ impl KlyntoneApp {
             .or_else(|| self.computer_keyboard_target());
         self.send_computer_keyboard_commands(track, commands);
         if self.computer_keyboard.enabled() {
-            self.set_status(format!(
-                "Octava del teclado MIDI: {}",
-                self.computer_keyboard.octave()
+            let octave_text = self.computer_keyboard.octave().to_string();
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusKeyboardOctaveChanged,
+                &[("octave", octave_text.as_str())],
             ));
         }
     }
@@ -7334,7 +8072,7 @@ impl KlyntoneApp {
             self.start_midi_input();
         }
         if self.midi_engine.is_none() {
-            self.set_status("Conectá una entrada MIDI en Ajustes");
+            self.set_status(tr(TextKey::PanelStatusConnectMidiInSettings));
             return;
         }
         self.midi_recording = true;
@@ -7345,7 +8083,7 @@ impl KlyntoneApp {
         if let Some(handle) = &self.handle {
             handle.play();
         }
-        self.set_status("Grabando MIDI…");
+        self.set_status(tr(TextKey::PanelStatusRecordingMidi));
     }
 
     fn stop_midi_recording(&mut self) {
@@ -7366,7 +8104,7 @@ impl KlyntoneApp {
             return;
         };
         if notes.is_empty() {
-            self.set_status("No se recibieron notas MIDI");
+            self.set_status(tr(TextKey::PanelStatusNoMidiNotesReceived));
             return;
         }
         let project = self.history.project();
@@ -7400,10 +8138,14 @@ impl KlyntoneApp {
         let duration = (clip_end - record_start)
             .max((samples_per_beat * 4.0).round() as i64)
             .max(1);
-        let mut clip = klyntone_core::MidiClip::new("Grabación MIDI", record_start, duration);
+        let mut clip = klyntone_core::MidiClip::new(
+            tr(TextKey::PanelDefaultMidiRecordingClip),
+            record_start,
+            duration,
+        );
         clip.notes = clip_notes;
         let clip_id = clip.id;
-        let result = self.history.edit("Grabar MIDI", move |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistoryRecordMidi), move |project| {
             project.add_midi_clip(track_id, clip)?;
             Ok(())
         });
@@ -7414,9 +8156,15 @@ impl KlyntoneApp {
                 self.timeline.selected_clip = None;
                 self.restart_audio_preserving_transport();
                 self.open_piano_roll();
-                self.set_status("Clip MIDI grabado");
+                self.set_status(tr(TextKey::PanelStatusMidiClipRecorded));
             }
-            Err(error) => self.set_status(format!("No se pudo crear el clip MIDI: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusCreateMidiClipError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -7431,15 +8179,15 @@ impl KlyntoneApp {
                 editor.show();
             }
             self.set_status(if hidden {
-                "Editor nativo restaurado"
+                tr(TextKey::PanelStatusNativeEditorRestored)
             } else {
-                "El editor nativo ya está abierto"
+                tr(TextKey::PanelStatusNativeEditorAlreadyOpen)
             });
             return;
         }
         self.native_editors.remove(&slot_id);
         let Some(plugin) = self.plugin_instances.get(slot_id) else {
-            self.set_status("El plugin no está cargado en el motor de audio");
+            self.set_status(tr(TextKey::PanelStatusPluginNotLoadedAudio));
             return;
         };
         let slot = self.effect_slot_by_id(slot_id);
@@ -7448,16 +8196,16 @@ impl KlyntoneApp {
             && !uhe_data_available(slot, self.native_parent_x11)
         {
             self.missing_uhe_data = Some(slot_id);
-            self.set_status(
-                "Zebralette/Zebra2 necesita la carpeta Zebra2.data. Instalala o elegí su ubicación.",
-            );
+            self.set_status(tr(TextKey::PanelUheStatusMissing));
             return;
         }
-        let title = format!(
-            "{} · editor",
-            slot.as_ref()
-                .map(|slot| slot.name.clone())
-                .unwrap_or_else(|| "Plugin".to_string())
+        let plugin_name = slot
+            .as_ref()
+            .map(|slot| slot.name.clone())
+            .unwrap_or_else(|| tr(TextKey::PanelDefaultPluginFallback).to_string());
+        let title = tr_fmt(
+            TextKey::PanelNativeEditorWindowTitle,
+            &[("name", plugin_name.as_str())],
         );
         let async_vst2 = slot.as_ref().is_some_and(|slot| {
             matches!(slot.format, PluginFormat::Vst2)
@@ -7465,7 +8213,7 @@ impl KlyntoneApp {
         });
         if async_vst2 {
             let SharedPlugin::Vst2(shared) = plugin else {
-                self.set_status("Formato de plugin inesperado");
+                self.set_status(tr(TextKey::PanelStatusUnexpectedPluginFormat));
                 return;
             };
             self.pending_native_editors.insert(
@@ -7478,7 +8226,7 @@ impl KlyntoneApp {
                     self.settings.native_plugin_windows_float,
                 ),
             );
-            self.set_status("Abriendo editor nativo…");
+            self.set_status(tr(TextKey::PanelStatusNativeEditorOpening));
             return;
         }
         match NativeEditor::open(
@@ -7490,7 +8238,7 @@ impl KlyntoneApp {
         ) {
             Ok(editor) => {
                 self.native_editors.insert(slot_id, editor);
-                self.set_status("Editor nativo abierto");
+                self.set_status(tr(TextKey::PanelStatusNativeEditorOpened));
             }
             Err(error) => self.set_status(error),
         }
@@ -7510,22 +8258,28 @@ impl KlyntoneApp {
             (self.history.project().duration_samples() as f64 / samples_per_beat).max(4.0);
         let mut open = true;
         let mut action = AutomationEditorAction::None;
-        dialog_window(&format!("Automatización · {}", lane.name))
-            .open(&mut open)
-            .default_size(egui::vec2(760.0, 380.0))
-            .min_size(egui::vec2(480.0, 260.0))
-            .show(ctx, |ui| {
-                action = show_automation_curve(
-                    ui,
-                    &mut lane,
-                    duration_beats,
-                    &mut self.automation_editor_state,
-                );
-            });
+        dialog_window_with_id(
+            "automation_editor",
+            &tr_fmt(
+                TextKey::PanelAutomationEditorTitle,
+                &[("name", lane.name.as_str())],
+            ),
+        )
+        .open(&mut open)
+        .default_size(egui::vec2(760.0, 380.0))
+        .min_size(egui::vec2(480.0, 260.0))
+        .show(ctx, |ui| {
+            action = show_automation_curve(
+                ui,
+                &mut lane,
+                duration_beats,
+                &mut self.automation_editor_state,
+            );
+        });
         match action {
             AutomationEditorAction::Changed => {
                 let updated = lane.clone();
-                let _ = self.history.edit("Editar automatización", |project| {
+                let _ = self.history.edit(tr(TextKey::PanelHistoryEditAutomation), |project| {
                     if let Some(lane) = project.automation_lane_mut(lane_id) {
                         *lane = updated;
                     }
@@ -7535,10 +8289,12 @@ impl KlyntoneApp {
                     .store(Arc::new(self.history.project().automation.clone()));
             }
             AutomationEditorAction::Delete => {
-                let _ = self.history.edit("Eliminar automatización", |project| {
-                    project.automation.retain(|lane| lane.id != lane_id);
-                    Ok(())
-                });
+                let _ = self
+                    .history
+                    .edit(tr(TextKey::PanelInspectorDeleteAutomation), |project| {
+                        project.automation.retain(|lane| lane.id != lane_id);
+                        Ok(())
+                    });
                 self.automation_store
                     .store(Arc::new(self.history.project().automation.clone()));
                 self.automation_editor_lane = None;
@@ -7623,45 +8379,65 @@ impl KlyntoneApp {
             param,
         };
         let mut open = true;
-        dialog_window(&format!("{} · configuración", slot.name))
-            .open(&mut open)
-            .default_size(egui::vec2(580.0, 420.0))
-            .min_size(egui::vec2(360.0, 260.0))
-            .show(ctx, |ui| {
+        dialog_window_with_id(
+            "effect_editor",
+            &tr_fmt(
+                TextKey::PanelEffectEditorTitle,
+                &[("name", slot.name.as_str())],
+            ),
+        )
+        .open(&mut open)
+        .default_size(egui::vec2(580.0, 420.0))
+        .min_size(egui::vec2(360.0, 260.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let mut bypassed = slot.bypassed;
+                if ui.checkbox(&mut bypassed, tr(TextKey::PanelEffectsBypass)).changed() {
+                    self.set_effect_bypassed(editor.target, slot.id, bypassed);
+                }
+                if icon_text_button(
+                    ui,
+                    &self.icons.trash,
+                    tr(TextKey::PanelEffectEditorRemoveBtn),
+                    true,
+                )
+                .clicked()
+                {
+                    self.remove_effect_slot(editor.target, slot.id);
+                }
+            });
+            ui.label(
+                RichText::new(format!("{:?} · {}", slot.format, slot.path.display()))
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+            if let Some(id) = slot.builtin.as_deref() {
+                let Some(info) = builtin_descriptor(id) else {
+                    ui.label(tr(TextKey::PanelEffectEditorUnknownBuiltin));
+                    return;
+                };
+                ui.separator();
                 ui.horizontal(|ui| {
-                    let mut bypassed = slot.bypassed;
-                    if ui.checkbox(&mut bypassed, "Bypass").changed() {
-                        self.set_effect_bypassed(editor.target, slot.id, bypassed);
-                    }
-                    if icon_text_button(ui, &self.icons.trash, "Quitar", true).clicked() {
-                        self.remove_effect_slot(editor.target, slot.id);
+                    ui.label(
+                        RichText::new(format!(
+                            "{:?} · {}",
+                            info.priority,
+                            effect_category_label(info.category)
+                        ))
+                        .small()
+                        .color(theme::ACCENT_WARM),
+                    );
+                    if icon_text_button(
+                        ui,
+                        &self.icons.rotate_ccw,
+                        tr(TextKey::PanelEffectEditorReset),
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.reset_builtin_params(editor.target, &slot);
                     }
                 });
-                ui.label(
-                    RichText::new(format!("{:?} · {}", slot.format, slot.path.display()))
-                        .small()
-                        .color(theme::TEXT_DIM),
-                );
-                if let Some(id) = slot.builtin.as_deref() {
-                    let Some(info) = builtin_descriptor(id) else {
-                        ui.label("Efecto integrado desconocido");
-                        return;
-                    };
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "{:?} · {}",
-                                info.priority,
-                                effect_category_label(info.category)
-                            ))
-                            .small()
-                            .color(theme::ACCENT_WARM),
-                        );
-                        if icon_text_button(ui, &self.icons.rotate_ccw, "Reset", true).clicked() {
-                            self.reset_builtin_params(editor.target, &slot);
-                        }
-                    });
                     if id == "parametric_eq" {
                         if !self.eq_editor_state.is_dragging() {
                             let defaults = EqEditorState::default();
@@ -7711,7 +8487,7 @@ impl KlyntoneApp {
                             }
                         }
                     }
-                    egui::CollapsingHeader::new("Perillas")
+                    egui::CollapsingHeader::new(tr(TextKey::PanelEffectEditorKnobs))
                         .default_open(id != "parametric_eq")
                         .show(ui, |ui| {
                             let mut values: Vec<(ParamDescriptor, f32)> = info
@@ -7750,7 +8526,7 @@ impl KlyntoneApp {
                     if let Some(frame) = analysis.as_ref() {
                         ui.separator();
                         ui.label(
-                            RichText::new("Análisis en vivo")
+                            RichText::new(tr(TextKey::PanelEffectEditorLiveAnalysis))
                                 .small()
                                 .color(theme::TEXT_DIM),
                         );
@@ -7760,37 +8536,31 @@ impl KlyntoneApp {
                     ui.separator();
                     if native_editor_available {
                         ui.label(
-                            RichText::new(
-                                "Editor nativo: el plugin se configura desde su propia ventana.",
-                            )
-                            .small()
-                            .color(theme::TEXT_DIM),
+                            RichText::new(tr(TextKey::PanelEffectEditorNativeHint))
+                                .small()
+                                .color(theme::TEXT_DIM),
                         );
                         if ui
-                            .button("Abrir editor nativo")
-                            .on_hover_text(
-                                "El editor se abre en una ventana X11/XWayland compartiendo la instancia de audio",
-                            )
+                            .button(tr(TextKey::PanelEffectEditorOpenNative))
+                            .on_hover_text(tr(TextKey::PanelEffectEditorOpenNativeTooltip))
                             .clicked()
                         {
                             self.open_native_editor(slot.id);
                         }
                     } else {
                         ui.label(
-                            RichText::new(
-                                "Sin editor nativo: usá los parámetros del plugin.",
-                            )
-                            .small()
-                            .color(theme::TEXT_DIM),
+                            RichText::new(tr(TextKey::PanelEffectEditorNoNativeHint))
+                                .small()
+                                .color(theme::TEXT_DIM),
                         );
                     }
                     let mut parameter_changes = Vec::new();
-                    egui::CollapsingHeader::new("Parámetros del plugin")
+                    egui::CollapsingHeader::new(tr(TextKey::PanelEffectEditorParamsHeading))
                         .default_open(!native_editor_available)
                         .show(ui, |ui| {
                             if external_parameters.is_empty() {
                                 ui.label(
-                                    RichText::new("El plugin no expone parámetros.")
+                                    RichText::new(tr(TextKey::PanelEffectEditorNoParams))
                                         .small()
                                         .color(theme::TEXT_DIM),
                                 );
@@ -7831,7 +8601,7 @@ impl KlyntoneApp {
                 if !automation_params.is_empty() {
                     ui.separator();
                     ui.label(
-                        RichText::new("Automatización")
+                        RichText::new(tr(TextKey::PanelInspectorAutomationSection))
                             .small()
                             .color(theme::TEXT_DIM),
                     );
@@ -7873,7 +8643,7 @@ impl KlyntoneApp {
                         if icon_text_button(
                             ui,
                             &self.icons.curve,
-                            "Abrir automatización",
+                            tr(TextKey::PanelEffectEditorOpenAutomation),
                             true,
                         )
                         .clicked()
@@ -7883,7 +8653,7 @@ impl KlyntoneApp {
                     } else if icon_text_button(
                         ui,
                         &self.icons.curve,
-                        "Crear automatización",
+                        tr(TextKey::PanelEffectEditorCreateAutomation),
                         true,
                     )
                     .clicked()
@@ -7895,7 +8665,7 @@ impl KlyntoneApp {
                         let unit = param.unit.clone();
                         let value = param.value;
                         let mut created = None;
-                        let result = self.history.edit("Crear automatización", |project| {
+                        let result = self.history.edit(tr(TextKey::PanelHistoryCreateAutomation), |project| {
                             let id = project.ensure_automation_lane(
                                 target, name, min, max, default, unit,
                             );
@@ -7925,24 +8695,30 @@ impl KlyntoneApp {
                 }
                 ui.separator();
                 ui.label(
-                    RichText::new("Presets")
+                    RichText::new(tr(TextKey::PanelEffectEditorPresetsHeading))
                         .small()
                         .color(theme::TEXT_DIM),
                 );
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.preset_name)
-                            .hint_text("Nombre del preset")
+                            .hint_text(tr(TextKey::PanelEffectEditorPresetNameHint))
                             .desired_width(180.0),
                     );
-                    if icon_text_button(ui, &self.icons.preset_save, "Guardar preset", true)
-                        .clicked()
+                    if icon_text_button(
+                        ui,
+                        &self.icons.preset_save,
+                        tr(TextKey::PanelEffectEditorSavePreset),
+                        true,
+                    )
+                    .clicked()
                     {
                         self.save_preset(editor.target, &slot);
                     }
                 });
                 let presets = self.preset_files(&slot);
                 if !presets.is_empty() {
+                    let fallback_preset = tr(TextKey::PanelDefaultPresetFallback);
                     let selected = self
                         .preset_choice
                         .clone()
@@ -7951,7 +8727,7 @@ impl KlyntoneApp {
                     let selected_label = selected
                         .file_stem()
                         .and_then(|name| name.to_str())
-                        .unwrap_or("preset")
+                        .unwrap_or(fallback_preset)
                         .to_string();
                     let mut chosen = selected.clone();
                     egui::ComboBox::from_id_salt(("preset_choice", slot.id))
@@ -7961,13 +8737,18 @@ impl KlyntoneApp {
                                 let label = preset
                                     .file_stem()
                                     .and_then(|name| name.to_str())
-                                    .unwrap_or("preset");
+                                    .unwrap_or(fallback_preset);
                                 ui.selectable_value(&mut chosen, preset.clone(), label);
                             }
                         });
                     self.preset_choice = Some(chosen.clone());
-                    if icon_text_button(ui, &self.icons.preset_load, "Cargar preset", true)
-                        .clicked()
+                    if icon_text_button(
+                        ui,
+                        &self.icons.preset_load,
+                        tr(TextKey::PanelEffectEditorLoadPreset),
+                        true,
+                    )
+                    .clicked()
                     {
                         self.load_preset(editor.target, &slot, &chosen);
                     }
@@ -7997,12 +8778,12 @@ impl KlyntoneApp {
         let current_label = output
             .and_then(|id| project.track(id))
             .map(|track| track.name.clone())
-            .unwrap_or_else(|| "Master".to_string());
+            .unwrap_or_else(|| tr(TextKey::PanelMixerMasterSection).to_string());
         let mut chosen = output;
         ui.horizontal(|ui| {
             field_scope(ui);
             ui.label(
-                RichText::new("Salida")
+                RichText::new(tr(TextKey::AppSettingsAudioOutput))
                     .font(theme::font_ui(12.0))
                     .color(theme::palette::N8),
             );
@@ -8017,19 +8798,25 @@ impl KlyntoneApp {
                 .selected_text(selected)
                 .width(width)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut chosen, None, "Master");
+                    ui.selectable_value(&mut chosen, None, tr(TextKey::PanelMixerMasterSection));
                     for (id, name) in &buses {
                         ui.selectable_value(&mut chosen, Some(*id), name);
                     }
                 });
         });
         if chosen != output {
-            let result = self.history.edit("Cambiar salida", |project| {
+            let result = self.history.edit(tr(TextKey::PanelHistoryChangeOutput), |project| {
                 project.set_track_output(track_id, chosen)
             });
             match result {
                 Ok(()) => self.restart_audio_preserving_transport(),
-                Err(error) => self.set_status(format!("Routing inválido: {error}")),
+                Err(error) => {
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusInvalidRouting,
+                        &[("error", err_text.as_str())],
+                    ));
+                }
             }
         }
     }
@@ -8096,13 +8883,13 @@ impl KlyntoneApp {
         }
         let plan = setup_check::build_install_plan(&self.setup_dependencies);
         if plan.is_empty() {
-            self.set_status("No falta ninguna dependencia");
+            self.set_status(tr(TextKey::PanelSetupNothingMissing));
             return;
         }
         let prefix = self.setup_wine_prefix();
         if !self.setup_has_pacman {
             self.setup_output = setup_check::manual_commands(&self.setup_dependencies, &prefix);
-            self.set_status("No se encontró pacman: instalá las dependencias a mano");
+            self.set_status(tr(TextKey::PanelSetupNoPacman));
             return;
         }
         let (sender, receiver) = mpsc::channel();
@@ -8117,7 +8904,11 @@ impl KlyntoneApp {
         if let Err(error) = spawned {
             self.setup_busy = false;
             self.setup_rx = None;
-            self.set_status(format!("No se pudo iniciar la instalación: {error}"));
+            let err_text = error.to_string();
+            self.set_status(tr_fmt(
+                TextKey::PanelSetupStartError,
+                &[("error", err_text.as_str())],
+            ));
         }
     }
 
@@ -8132,7 +8923,16 @@ impl KlyntoneApp {
                     total,
                     title,
                 }) => {
-                    self.setup_current_step = Some(format!("Paso {}/{total}: {title}", index + 1));
+                    let current = (index + 1).to_string();
+                    let total_text = total.to_string();
+                    self.setup_current_step = Some(tr_fmt(
+                        TextKey::PanelSetupStepProgress,
+                        &[
+                            ("current", current.as_str()),
+                            ("total", total_text.as_str()),
+                            ("title", title.as_str()),
+                        ],
+                    ));
                 }
                 Ok(SetupMessage::StepFinished {
                     title,
@@ -8153,9 +8953,9 @@ impl KlyntoneApp {
                     self.setup_current_step = None;
                     self.refresh_setup_dependencies();
                     self.set_status(if success {
-                        "Dependencias listas"
+                        tr(TextKey::PanelSetupDepsReady)
                     } else {
-                        "La instalación no terminó bien: revisá el detalle"
+                        tr(TextKey::PanelSetupInstallIssues)
                     });
                 }
                 Err(TryRecvError::Empty) => break,
@@ -8191,7 +8991,7 @@ impl KlyntoneApp {
             .iter()
             .all(|dependency| dependency.status == DepStatus::Installed);
         let prefix = self.setup_wine_prefix();
-        dialog_window("Configuración inicial")
+        dialog_window_with_id("setup_check", tr(TextKey::PanelSetupTitle))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -8199,12 +8999,9 @@ impl KlyntoneApp {
             .min_size(egui::vec2(560.0, 420.0))
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new(
-                        "Klyntone usa herramientas del sistema para plugins de Windows, \
-                         fuentes y multimedia. Revisá qué falta y, si querés, instalalo ahora.",
-                    )
-                    .font(theme::font_ui(11.5))
-                    .color(theme::palette::N7),
+                    RichText::new(tr(TextKey::PanelSetupIntro))
+                        .font(theme::font_ui(11.5))
+                        .color(theme::palette::N7),
                 );
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
@@ -8214,15 +9011,21 @@ impl KlyntoneApp {
                     .show(ui, |ui| {
                         for dependency in &self.setup_dependencies {
                             let (chip_label, chip_icon, tone) = match dependency.status {
-                                DepStatus::Installed => {
-                                    ("OK", &self.icons.shield_check, ui_kit::ChipTone::Success)
-                                }
-                                DepStatus::Missing => {
-                                    ("Falta", &self.icons.info, ui_kit::ChipTone::Warning)
-                                }
-                                DepStatus::Unknown => {
-                                    ("Error", &self.icons.close, ui_kit::ChipTone::Danger)
-                                }
+                                DepStatus::Installed => (
+                                    tr(TextKey::ModSetupStatusOk),
+                                    &self.icons.shield_check,
+                                    ui_kit::ChipTone::Success,
+                                ),
+                                DepStatus::Missing => (
+                                    tr(TextKey::ModSetupStatusMissing),
+                                    &self.icons.info,
+                                    ui_kit::ChipTone::Warning,
+                                ),
+                                DepStatus::Unknown => (
+                                    tr(TextKey::AppToastError),
+                                    &self.icons.close,
+                                    ui_kit::ChipTone::Danger,
+                                ),
                             };
                             let detail = if matches!(dependency.status, DepStatus::Unknown) {
                                 dependency.status.label()
@@ -8231,8 +9034,8 @@ impl KlyntoneApp {
                             };
                             dependency_card(
                                 ui,
-                                dependency.name,
-                                dependency.description,
+                                dependency.localized_name(),
+                                dependency.localized_description(),
                                 chip_icon,
                                 chip_label,
                                 tone,
@@ -8244,9 +9047,13 @@ impl KlyntoneApp {
                 if all_installed {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui_kit::chip(ui, "OK", ui_kit::ChipTone::Success);
+                        ui_kit::chip(
+                            ui,
+                            tr(TextKey::ModSetupStatusOk),
+                            ui_kit::ChipTone::Success,
+                        );
                         ui.label(
-                            RichText::new("Todo listo: no falta nada.")
+                            RichText::new(tr(TextKey::PanelSetupAllReady))
                                 .font(theme::font_ui(11.5))
                                 .color(theme::palette::SUCCESS),
                         );
@@ -8254,15 +9061,11 @@ impl KlyntoneApp {
                 }
                 if missing && !self.setup_has_pacman {
                     ui.add_space(6.0);
-                    ui_kit::section_header(ui, "Instalación manual");
+                    ui_kit::section_header(ui, tr(TextKey::PanelSetupManualHeading));
                     ui.label(
-                        RichText::new(
-                            "No se encontró pacman. Este asistente instala automáticamente en \
-                             Arch, Manjaro y CachyOS; en esta distribución ejecutá estos \
-                             comandos en una terminal:",
-                        )
-                        .font(theme::font_ui(11.5))
-                        .color(theme::palette::WARNING),
+                        RichText::new(tr(TextKey::PanelSetupManualBody))
+                            .font(theme::font_ui(11.5))
+                            .color(theme::palette::WARNING),
                     );
                     let mut commands =
                         setup_check::manual_commands(&self.setup_dependencies, &prefix);
@@ -8278,12 +9081,14 @@ impl KlyntoneApp {
                 }
                 if self.setup_busy {
                     ui.add_space(6.0);
-                    ui_kit::section_header(ui, "Instalando");
+                    ui_kit::section_header(ui, tr(TextKey::PanelSetupInstallingHeading));
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(
                             RichText::new(
-                                self.setup_current_step.as_deref().unwrap_or("Preparando…"),
+                                self.setup_current_step
+                                    .as_deref()
+                                    .unwrap_or(tr(TextKey::PanelSetupPreparing)),
                             )
                             .font(theme::font_ui(11.5))
                             .color(theme::palette::N8),
@@ -8292,13 +9097,13 @@ impl KlyntoneApp {
                 }
                 if !self.setup_results.is_empty() {
                     ui.add_space(6.0);
-                    ui_kit::section_header(ui, "Resultado");
+                    ui_kit::section_header(ui, tr(TextKey::PanelSetupResultHeading));
                     for (title, success) in &self.setup_results {
                         ui.horizontal(|ui| {
                             let (label, tone) = if *success {
-                                ("OK", ui_kit::ChipTone::Success)
+                                (tr(TextKey::ModSetupStatusOk), ui_kit::ChipTone::Success)
                             } else {
-                                ("Falló", ui_kit::ChipTone::Danger)
+                                (tr(TextKey::PanelSetupResultFailed), ui_kit::ChipTone::Danger)
                             };
                             ui_kit::chip(ui, label, tone);
                             ui.label(
@@ -8311,7 +9116,7 @@ impl KlyntoneApp {
                 }
                 if !self.setup_output.is_empty() {
                     ui.add_space(6.0);
-                    ui_kit::section_header(ui, "Salida");
+                    ui_kit::section_header(ui, tr(TextKey::PanelSetupOutputHeading));
                     egui::ScrollArea::vertical()
                         .id_salt("setup_output")
                         .max_height(120.0)
@@ -8332,7 +9137,7 @@ impl KlyntoneApp {
                                 ui_kit::button(
                                     ui,
                                     ui_kit::ButtonKind::Primary,
-                                    "Instalar todo lo que falta",
+                                    tr(TextKey::PanelSetupInstallMissingBtn),
                                 )
                             },
                         )
@@ -8344,18 +9149,28 @@ impl KlyntoneApp {
                     if icon_text_button(
                         ui,
                         &self.icons.refresh,
-                        "Volver a comprobar",
+                        tr(TextKey::PanelSetupRecheckBtn),
                         !self.setup_busy,
                     )
                     .clicked()
                     {
                         refresh = true;
                     }
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Ghost, "Más tarde").clicked() {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Ghost,
+                        tr(TextKey::PanelSetupLaterBtn),
+                    )
+                    .clicked()
+                    {
                         later = true;
                     }
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Ghost, "No volver a mostrar")
-                        .clicked()
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Ghost,
+                        tr(TextKey::PanelSetupNeverShowBtn),
+                    )
+                    .clicked()
                     {
                         never_show = true;
                     }
@@ -8372,7 +9187,7 @@ impl KlyntoneApp {
             self.show_setup_check = false;
             self.settings.setup_dismissed = true;
             self.settings.save();
-            self.set_status("No se volverá a mostrar la configuración inicial");
+            self.set_status(tr(TextKey::PanelSetupDismissedStatus));
         }
         if install {
             self.start_setup_install();
@@ -8405,19 +9220,25 @@ impl KlyntoneApp {
                     let discovered = self.plugins.len().saturating_sub(before);
                     self.sync_new_plugins = Some(discovered);
                     let summary = if output.is_empty() {
-                        "Puentes sincronizados.".to_string()
+                        tr(TextKey::PanelBridgeSyncedSummary).to_string()
                     } else {
                         output
                     };
-                    self.windows_bridge_log = format!(
-                        "{summary}\n{discovered} plugin(s) nuevo(s) detectado(s) al volver a escanear."
+                    let count_text = discovered.to_string();
+                    self.windows_bridge_log = tr_fmt(
+                        TextKey::PanelBridgeSyncLog,
+                        &[
+                            ("summary", summary.as_str()),
+                            ("count", count_text.as_str()),
+                        ],
                     );
-                    self.set_status(format!(
-                        "Sincronización completada: {discovered} plugin(s) nuevo(s)"
+                    self.set_status(tr_fmt(
+                        TextKey::PanelBridgeSyncStatus,
+                        &[("count", count_text.as_str())],
                     ));
                 } else {
                     self.windows_bridge_log = if output.is_empty() {
-                        "Operación completada".to_string()
+                        tr(TextKey::PanelBridgeOpCompleted).to_string()
                     } else {
                         output
                     };
@@ -8435,8 +9256,7 @@ impl KlyntoneApp {
                 self.windows_bridge_rx = None;
                 self.windows_bridge_busy = false;
                 self.sync_rescan_pending = false;
-                self.windows_bridge_log =
-                    "El proceso del puente terminó inesperadamente".to_string();
+                self.windows_bridge_log = tr(TextKey::PanelBridgeProcessCrashed).to_string();
             }
         }
     }
@@ -8465,8 +9285,7 @@ impl KlyntoneApp {
             Err(TryRecvError::Disconnected) => {
                 self.app_launch_rx = None;
                 self.launching_app = None;
-                self.windows_bridge_log =
-                    "El proceso que abría la aplicación terminó inesperadamente".to_string();
+                self.windows_bridge_log = tr(TextKey::PanelBridgeAppLaunchCrashed).to_string();
             }
         }
     }
@@ -8484,7 +9303,7 @@ impl KlyntoneApp {
                         self.installer_cancel = None;
                         self.installer_stage = None;
                         self.windows_bridge_log =
-                            "El instalador terminó inesperadamente".to_string();
+                            tr(TextKey::PanelCatalogInstallerCrashed).to_string();
                         return;
                     }
                 },
@@ -8520,13 +9339,18 @@ impl KlyntoneApp {
                 self.windows_bridge_log = outcome.summary();
                 self.installer_outcome = Some(outcome);
                 self.refresh_windows_bridge();
-                self.set_status(format!(
-                    "Instalador completado: {discovered} plugin(s) nuevo(s)"
+                let count_text = discovered.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelBridgeInstallerCompletedStatus,
+                    &[("count", count_text.as_str())],
                 ));
             }
             Err(error) => {
                 self.installer_outcome = None;
                 self.installer_new_plugins = None;
+                if error == windows_bridge::installer_cancelled() {
+                    self.set_status(windows_bridge::installer_cancelled());
+                }
                 self.windows_bridge_log = error;
             }
         }
@@ -8549,8 +9373,11 @@ impl KlyntoneApp {
         self.installer_stage = Some(windows_bridge::InstallerStage::Starting);
         self.installer_outcome = None;
         self.installer_new_plugins = None;
-        self.windows_bridge_log =
-            format!("Ejecutando instalador con Wine: {}", installer.display());
+        let installer_display = installer.display().to_string();
+        self.windows_bridge_log = tr_fmt(
+            TextKey::PanelBridgeRunningInstallerWithWine,
+            &[("path", installer_display.as_str())],
+        );
         self.settings.last_windows_installer = Some(installer.clone());
         self.settings.save();
 
@@ -8573,14 +9400,18 @@ impl KlyntoneApp {
             self.installer_rx = None;
             self.installer_cancel = None;
             self.installer_stage = None;
-            self.windows_bridge_log = format!("No se pudo iniciar el instalador: {error}");
+            let err_text = error.to_string();
+            self.windows_bridge_log = tr_fmt(
+                TextKey::PanelBridgeStartInstallerError,
+                &[("error", err_text.as_str())],
+            );
         }
     }
 
     fn cancel_windows_installer(&mut self) {
         if let Some(cancel) = &self.installer_cancel {
             cancel.store(true, Ordering::Relaxed);
-            self.windows_bridge_log = "Cancelando instalación…".to_string();
+            self.windows_bridge_log = tr(TextKey::PanelBridgeCancellingInstall).to_string();
         }
     }
 
@@ -8600,17 +9431,16 @@ impl KlyntoneApp {
                 self.fonts_result = Some(result);
                 self.refresh_windows_bridge();
                 self.set_status(if success {
-                    "Fuentes de Windows actualizadas"
+                    tr(TextKey::PanelBridgeFontsUpdatedStatus)
                 } else {
-                    "No se pudieron instalar las fuentes de Windows"
+                    tr(TextKey::PanelBridgeFontsFailed)
                 });
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.fonts_rx = None;
                 self.fonts_busy = false;
-                self.windows_bridge_log =
-                    "La instalación de fuentes terminó inesperadamente".to_string();
+                self.windows_bridge_log = tr(TextKey::PanelBridgeFontsCrashed).to_string();
             }
         }
     }
@@ -8628,8 +9458,7 @@ impl KlyntoneApp {
         self.fonts_busy = true;
         self.fonts_rx = Some(receiver);
         self.fonts_result = None;
-        self.windows_bridge_log =
-            "Instalando fuentes de Windows (corefonts) con winetricks…".to_string();
+        self.windows_bridge_log = tr(TextKey::PanelBridgeInstallingFontsLog).to_string();
 
         let spawned = std::thread::Builder::new()
             .name("klyntone-wine-fonts".to_string())
@@ -8639,8 +9468,11 @@ impl KlyntoneApp {
         if let Err(error) = spawned {
             self.fonts_busy = false;
             self.fonts_rx = None;
-            self.windows_bridge_log =
-                format!("No se pudo iniciar la instalación de fuentes: {error}");
+            let err_text = error.to_string();
+            self.windows_bridge_log = tr_fmt(
+                TextKey::PanelBridgeStartFontsError,
+                &[("error", err_text.as_str())],
+            );
         }
     }
 
@@ -8656,12 +9488,15 @@ impl KlyntoneApp {
         let display = app
             .file_stem()
             .and_then(|name| name.to_str())
-            .unwrap_or("la aplicación")
+            .unwrap_or(tr(TextKey::ModBridgeDefaultAppName))
             .to_string();
         let (sender, receiver) = mpsc::channel();
         self.launching_app = Some(app.clone());
         self.app_launch_rx = Some(receiver);
-        self.windows_bridge_log = format!("Abriendo «{display}» con Wine…");
+        self.windows_bridge_log = tr_fmt(
+            TextKey::PanelBridgeOpeningAppLog,
+            &[("name", display.as_str())],
+        );
         let spawned = std::thread::Builder::new()
             .name("klyntone-wine-app".to_string())
             .spawn(move || {
@@ -8670,7 +9505,11 @@ impl KlyntoneApp {
         if let Err(error) = spawned {
             self.launching_app = None;
             self.app_launch_rx = None;
-            self.windows_bridge_log = format!("No se pudo iniciar el lanzador de Wine: {error}");
+            let err_text = error.to_string();
+            self.windows_bridge_log = tr_fmt(
+                TextKey::PanelBridgeStartLauncherError,
+                &[("error", err_text.as_str())],
+            );
         }
     }
 
@@ -8681,7 +9520,7 @@ impl KlyntoneApp {
         let (sender, receiver) = mpsc::channel();
         self.windows_bridge_busy = true;
         self.windows_bridge_rx = Some(receiver);
-        self.windows_bridge_log = "Instalando yabridge y Wine…".to_string();
+        self.windows_bridge_log = tr(TextKey::PanelBridgeInstallingBridgeLog).to_string();
         std::thread::spawn(move || {
             let _ = sender.send(windows_bridge::install_bridge());
         });
@@ -8699,7 +9538,11 @@ impl KlyntoneApp {
         let (sender, receiver) = mpsc::channel();
         self.windows_bridge_busy = true;
         self.windows_bridge_rx = Some(receiver);
-        self.windows_bridge_log = format!("Agregando {}…", directory.display());
+        let dir_display = directory.display().to_string();
+        self.windows_bridge_log = tr_fmt(
+            TextKey::PanelBridgeAddingDirLog,
+            &[("path", dir_display.as_str())],
+        );
         std::thread::spawn(move || {
             let _ = sender.send(windows_bridge::add_plugin_dir(&prefix, &directory));
         });
@@ -8719,7 +9562,7 @@ impl KlyntoneApp {
         self.windows_bridge_rx = Some(receiver);
         self.sync_rescan_pending = false;
         self.sync_new_plugins = None;
-        self.windows_bridge_log = "Sincronizando puentes de plugins…".to_string();
+        self.windows_bridge_log = tr(TextKey::PanelBridgeSyncingLog).to_string();
         std::thread::spawn(move || {
             let _ = sender.send(windows_bridge::sync(&prefix));
         });
@@ -8747,7 +9590,7 @@ impl KlyntoneApp {
         self.sync_rescan_pending = true;
         self.sync_plugins_before = self.plugins.len();
         self.sync_new_plugins = None;
-        self.windows_bridge_log = "Sincronizando puentes y escaneando plugins nuevos…".to_string();
+        self.windows_bridge_log = tr(TextKey::PanelBridgeSyncingAndScanningLog).to_string();
         std::thread::spawn(move || {
             let _ = sender.send(windows_bridge::sync(&prefix));
         });
@@ -8760,41 +9603,37 @@ impl KlyntoneApp {
         let mut open = true;
         let mut chosen = None;
         let mut cancel = false;
-        dialog_window("Datos de u-he faltantes")
+        dialog_window_with_id("missing_uhe_data", tr(TextKey::PanelUheTitle))
             .open(&mut open)
             .resizable(false)
             .show(ctx, |ui| {
+                ui.label(tr(TextKey::PanelUheBody));
                 ui.label(
-                    "Zebralette y Zebra2 no incluyen su base de datos dentro del DLL: necesitan la carpeta Zebra2.data.",
+                    RichText::new(tr(TextKey::PanelUheHint1))
+                        .small()
+                        .color(theme::TEXT_DIM),
                 );
                 ui.label(
-                    RichText::new(
-                        "Instalá el paquete gratuito oficial de Zebralette/Zebra2 o elegí una carpeta Zebra2.data existente.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DIM),
-                );
-                ui.label(
-                    RichText::new(
-                        "Klyntone la enlazará en ~/Documentos/u-he/Zebra2.data, que Wine ve como C:\\users\\<usuario>\\Documents\\u-he\\Zebra2.data.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    RichText::new(tr(TextKey::PanelUheHint2))
+                        .small()
+                        .color(theme::TEXT_DIM),
                 );
                 dialog_footer(ui, |ui| {
                     if ui_kit::button(
                         ui,
                         ui_kit::ButtonKind::Primary,
-                        "Elegir carpeta Zebra2.data…",
+                        tr(TextKey::PanelUhePickFolderBtn),
                     )
                     .clicked()
                     {
-                        chosen = rfd::FileDialog::new().pick_folder();
+                        chosen = rfd::FileDialog::new()
+                            .set_title(tr(TextKey::PanelFileDialogPickUheFolder))
+                            .pick_folder();
                     }
                     if ui_kit::button(
                         ui,
                         ui_kit::ButtonKind::Secondary,
-                        "Abrir página de descarga",
+                        tr(TextKey::PanelUheDownloadPageBtn),
                     )
                     .clicked()
                     {
@@ -8802,7 +9641,13 @@ impl KlyntoneApp {
                             .arg("https://u-he.com/products/zebralette/")
                             .spawn();
                     }
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Secondary,
+                        tr(TextKey::AppCommonCancel),
+                    )
+                    .clicked()
+                    {
                         cancel = true;
                     }
                 });
@@ -8822,7 +9667,7 @@ impl KlyntoneApp {
                 folder.join("Zebra2.data")
             };
             if !source.is_dir() {
-                self.set_status("La carpeta elegida no contiene Zebra2.data");
+                self.set_status(tr(TextKey::PanelUheFolderInvalid));
                 return;
             }
             let target = uhe_data_target();
@@ -8838,7 +9683,13 @@ impl KlyntoneApp {
                     self.missing_uhe_data = None;
                     self.open_native_editor(slot_id);
                 }
-                Err(error) => self.set_status(format!("No se pudo enlazar Zebra2.data: {error}")),
+                Err(error) => {
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelUheLinkFailed,
+                        &[("error", err_text.as_str())],
+                    ));
+                }
             }
         }
     }
@@ -8875,17 +9726,15 @@ impl KlyntoneApp {
             .collect();
         let missing_content =
             windows_bridge::missing_content_warning(&plugin_names, &bridge_prefix);
-        dialog_window("Puente Windows VST (yabridge)")
+        dialog_window_with_id("windows_bridge", tr(TextKey::PanelBridgeTitle))
             .open(&mut open)
             .default_size(egui::vec2(900.0, 760.0))
             .min_size(egui::vec2(600.0, 440.0))
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new(
-                        "Ejecutá plugins VST de Windows dentro de Klyntone mediante yabridge y Wine.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    RichText::new(tr(TextKey::PanelBridgeIntro))
+                        .small()
+                        .color(theme::TEXT_DIM),
                 );
                 ui.horizontal_wrapped(|ui| {
                     if self.windows_bridge_status.runtime.is_some()
@@ -8897,14 +9746,14 @@ impl KlyntoneApp {
                                 self.windows_bridge_status
                                     .version
                                     .as_deref()
-                                    .unwrap_or("instalado")
+                                    .unwrap_or(tr(TextKey::PanelBridgeInstalledFallback))
                             ))
                             .small()
                             .color(theme::palette::SUCCESS),
                         );
                     } else {
                         ui.label(
-                            RichText::new("yabridge no instalado")
+                            RichText::new(tr(TextKey::PanelBridgeNotInstalled))
                                 .small()
                                 .color(theme::palette::DANGER),
                         );
@@ -8925,41 +9774,52 @@ impl KlyntoneApp {
                             .small()
                             .color(theme::palette::WARNING),
                     );
-                    if ui.small_button("Ocultar aviso").clicked() {
+                    if ui.small_button(tr(TextKey::PanelBridgeHideWarning)).clicked() {
                         self.settings.bridge_input_warning_dismissed = Some(warning.signature);
                         self.settings.save();
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
+                    let prefix_display = self.windows_bridge_status.wine_prefix.display().to_string();
                     ui.label(
-                        RichText::new(format!(
-                            "Prefijo Wine: {}",
-                            self.windows_bridge_status.wine_prefix.display()
+                        RichText::new(tr_fmt(
+                            TextKey::PanelBridgeWinePrefix,
+                            &[("path", prefix_display.as_str())],
                         ))
                         .small()
                         .color(theme::TEXT_DIM),
                     );
-                    if ui.small_button("Cambiar…").clicked()
-                        && let Some(directory) = rfd::FileDialog::new().pick_folder()
+                    if ui.small_button(tr(TextKey::PanelBridgeChangeBtn)).clicked()
+                        && let Some(directory) = rfd::FileDialog::new()
+                            .set_title(tr(TextKey::PanelFileDialogPickWinePrefix))
+                            .pick_folder()
                     {
                         self.settings.windows_wine_prefix = Some(directory.clone());
                         self.settings.save();
                         self.refresh_windows_bridge();
-                        self.set_status("Prefijo Wine guardado; reiniciá Klyntone para aplicarlo");
+                        self.set_status(tr(TextKey::PanelBridgePrefixSaved));
                     }
                 });
                 if let Some(vst2) = &self.windows_bridge_status.vst2_dir {
+                    let path_text = vst2.display().to_string();
                     ui.label(
-                        RichText::new(format!("Puentes VST2: {}", vst2.display()))
-                            .small()
-                            .color(theme::TEXT_DIM),
+                        RichText::new(tr_fmt(
+                            TextKey::PanelBridgeVst2Bridges,
+                            &[("path", path_text.as_str())],
+                        ))
+                        .small()
+                        .color(theme::TEXT_DIM),
                     );
                 }
                 if let Some(vst3) = &self.windows_bridge_status.vst3_dir {
+                    let path_text = vst3.display().to_string();
                     ui.label(
-                        RichText::new(format!("Puentes VST3: {}", vst3.display()))
-                            .small()
-                            .color(theme::TEXT_DIM),
+                        RichText::new(tr_fmt(
+                            TextKey::PanelBridgeVst3Bridges,
+                            &[("path", path_text.as_str())],
+                        ))
+                        .small()
+                        .color(theme::TEXT_DIM),
                     );
                 }
                 ui.horizontal(|ui| {
@@ -8968,7 +9828,7 @@ impl KlyntoneApp {
                         && icon_text_button(
                             ui,
                             &self.icons.download,
-                            "Instalar yabridge + Wine",
+                            tr(TextKey::PanelBridgeInstallBtn),
                             true,
                         )
                         .clicked()
@@ -8978,40 +9838,53 @@ impl KlyntoneApp {
                     if icon_text_button(
                         ui,
                         &self.icons.folder,
-                        "Agregar carpeta de plugins…",
+                        tr(TextKey::PanelBridgeAddDirBtn),
                         true,
                     )
                     .clicked()
-                        && let Some(directory) = rfd::FileDialog::new().pick_folder()
+                        && let Some(directory) = rfd::FileDialog::new()
+                            .set_title(tr(TextKey::PanelFileDialogPickPluginDir))
+                            .pick_folder()
                     {
                         self.start_windows_bridge_add(directory);
                     }
-                    if icon_text_button(ui, &self.icons.refresh, "Sincronizar puentes", true)
-                        .clicked()
+                    if icon_text_button(
+                        ui,
+                        &self.icons.refresh,
+                        tr(TextKey::PanelBridgeSyncBtn),
+                        true,
+                    )
+                    .clicked()
                     {
                         self.start_windows_bridge_sync();
                     }
-                    if icon_text_button(ui, &self.icons.refresh, "Escanear plugins", true)
-                        .clicked()
+                    if icon_text_button(
+                        ui,
+                        &self.icons.refresh,
+                        tr(TextKey::PanelBridgeScanBtn),
+                        true,
+                    )
+                    .clicked()
                     {
                         self.rescan_plugins();
                     }
                 });
                 ui.separator();
-                ui.heading("Fuentes de Windows");
+                ui.heading(tr(TextKey::PanelBridgeFontsHeading));
                 ui.horizontal_wrapped(|ui| {
                     if self.windows_fonts_count > 0 {
+                        let count_text = self.windows_fonts_count.to_string();
                         ui.label(
-                            RichText::new(format!(
-                                "Fuentes instaladas: {} archivo(s) en el prefijo",
-                                self.windows_fonts_count
+                            RichText::new(tr_fmt(
+                                TextKey::PanelBridgeFontsCount,
+                                &[("count", count_text.as_str())],
                             ))
                             .small()
                             .color(theme::palette::SUCCESS),
                         );
                     } else {
                         ui.label(
-                            RichText::new("Fuentes de Windows faltantes")
+                            RichText::new(tr(TextKey::PanelBridgeFontsMissing))
                                 .small()
                                 .color(theme::palette::DANGER),
                         );
@@ -9022,7 +9895,7 @@ impl KlyntoneApp {
                     if ui
                         .add_enabled(
                             can_install_fonts,
-                            egui::Button::new("Instalar fuentes (corefonts)"),
+                            egui::Button::new(tr(TextKey::PanelBridgeInstallFontsBtn)),
                         )
                         .clicked()
                     {
@@ -9030,60 +9903,59 @@ impl KlyntoneApp {
                     }
                     if self.fonts_busy {
                         ui.spinner();
-                        ui.label(RichText::new("Instalando con winetricks…").small());
+                        ui.label(RichText::new(tr(TextKey::PanelBridgeInstallingWinetricks)).small());
                     }
                 });
                 ui.label(
-                    RichText::new(
-                        "Si el texto de un instalador o de una app de Windows se ve incompleto (letras faltantes o cuadros), casi siempre son las fuentes: instalalas acá.",
-                    )
-                    .small()
-                    .color(theme::palette::WARNING),
+                    RichText::new(tr(TextKey::PanelBridgeFontsTip))
+                        .small()
+                        .color(theme::palette::WARNING),
                 );
                 ui.label(
-                    RichText::new(
-                        "Después de instalar, cerrá y volvé a abrir la app del plugin (por ej. Spitfire) para que use las fuentes nuevas.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    RichText::new(tr(TextKey::PanelBridgeFontsRestartTip))
+                        .small()
+                        .color(theme::TEXT_DIM),
                 );
                 if let Some(result) = &self.fonts_result {
                     let (text, color) = match result {
                         Ok(output) => (
-                            output.lines().next().unwrap_or("Fuentes instaladas"),
+                            output
+                                .lines()
+                                .next()
+                                .unwrap_or(tr(TextKey::PanelBridgeFontsInstalled)),
                             theme::palette::SUCCESS,
                         ),
                         Err(error) => (
                             error
                                 .lines()
                                 .next()
-                                .unwrap_or("No se pudieron instalar las fuentes"),
+                                .unwrap_or(tr(TextKey::PanelBridgeFontsFailed)),
                             theme::palette::DANGER,
                         ),
                     };
                     ui.label(RichText::new(text).small().color(color));
                 }
                 ui.separator();
-                ui.heading("Instalar instalador de Windows");
+                ui.heading(tr(TextKey::PanelBridgeInstallerHeading));
                 ui.label(
-                    RichText::new(
-                        "Elegí el instalador .exe o .msi que descargaste (Spitfire Audio, Kontakt, LABS…). Klyntone lo ejecuta con Wine en el prefijo de arriba, agrega las carpetas VST3 nuevas, sincroniza yabridge y vuelve a escanear los plugins.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    RichText::new(tr(TextKey::PanelBridgeInstallerIntro))
+                        .small()
+                        .color(theme::TEXT_DIM),
                 );
                 ui.label(
-                    RichText::new(
-                        "Aviso: la mayoría de estas librerías instalan además un gestor propietario (Spitfire Audio App, Native Access) que descarga el contenido con una cuenta. Klyntone solo ejecuta el instalador y puentea los VST3 resultantes.",
-                    )
-                    .small()
-                    .color(theme::palette::WARNING),
+                    RichText::new(tr(TextKey::PanelBridgeInstallerNotice))
+                        .small()
+                        .color(theme::palette::WARNING),
                 );
                 let selected_installer = self.settings.last_windows_installer.clone();
                 ui.horizontal(|ui| {
-                    if ui.button("Elegir instalador (.exe/.msi)…").clicked()
+                    if ui.button(tr(TextKey::PanelBridgePickInstallerBtn)).clicked()
                         && let Some(file) = rfd::FileDialog::new()
-                            .add_filter("Instaladores de Windows", &["exe", "msi", "bat", "cmd"])
+                            .set_title(tr(TextKey::PanelFileDialogPickInstaller))
+                            .add_filter(
+                                tr(TextKey::PanelFileDialogFilterWinInstallers),
+                                &["exe", "msi", "bat", "cmd"],
+                            )
                             .pick_file()
                     {
                         self.settings.last_windows_installer = Some(file);
@@ -9097,12 +9969,12 @@ impl KlyntoneApp {
                                 installer
                                     .file_name()
                                     .and_then(|name| name.to_str())
-                                    .unwrap_or("instalador"),
+                                    .unwrap_or(tr(TextKey::ModBridgeDefaultInstallerName)),
                             );
                         }
                         None => {
                             ui.label(
-                                RichText::new("Ningún instalador elegido")
+                                RichText::new(tr(TextKey::PanelBridgeNoInstaller))
                                     .small()
                                     .color(theme::TEXT_DIM),
                             );
@@ -9125,22 +9997,31 @@ impl KlyntoneApp {
                         .windows_wine_prefix
                         .clone()
                         .unwrap_or_else(windows_bridge::default_wine_prefix);
+                    let prefix_display = prefix.display().to_string();
                     ui.label(
-                        RichText::new(format!("Se instalará en: {}", prefix.display()))
-                            .small()
-                            .color(theme::TEXT_DIM),
+                        RichText::new(tr_fmt(
+                            TextKey::PanelBridgeInstallTarget,
+                            &[("path", prefix_display.as_str())],
+                        ))
+                        .small()
+                        .color(theme::TEXT_DIM),
                     );
                     let can_install = selected_installer.is_some()
                         && !self.installer_busy
                         && !self.windows_bridge_busy;
                     if ui
-                        .add_enabled(can_install, egui::Button::new("Instalar con Wine"))
+                        .add_enabled(
+                            can_install,
+                            egui::Button::new(tr(TextKey::PanelBridgeInstallWithWineBtn)),
+                        )
                         .clicked()
                         && let Some(installer) = selected_installer.clone()
                     {
                         self.start_windows_installer(installer);
                     }
-                    if self.installer_busy && ui.button("Cancelar instalación").clicked() {
+                    if self.installer_busy
+                        && ui.button(tr(TextKey::PanelBridgeCancelInstallBtn)).clicked()
+                    {
                         self.cancel_windows_installer();
                     }
                 });
@@ -9151,17 +10032,18 @@ impl KlyntoneApp {
                             RichText::new(
                                 self.installer_stage
                                     .map(windows_bridge::InstallerStage::label)
-                                    .unwrap_or("Ejecutando instalador…"),
+                                    .unwrap_or(tr(TextKey::PanelBridgeRunningInstaller)),
                             )
                             .small(),
                         );
                     });
                 }
                 if let Some(outcome) = &self.installer_outcome {
+                    let code_text = outcome.exit_code.to_string();
                     ui.label(
-                        RichText::new(format!(
-                            "Instalador terminado (código {}).",
-                            outcome.exit_code
+                        RichText::new(tr_fmt(
+                            TextKey::PanelBridgeInstallerFinishedCode,
+                            &[("code", code_text.as_str())],
                         ))
                         .small()
                         .color(theme::palette::SUCCESS),
@@ -9169,8 +10051,9 @@ impl KlyntoneApp {
                     match &outcome.bridge_sync {
                         windows_bridge::BridgeSync::Failed(error) => {
                             ui.label(
-                                RichText::new(format!(
-                                    "El instalador terminó, pero yabridgectl sync falló: {error}"
+                                RichText::new(tr_fmt(
+                                    TextKey::PanelBridgeSyncFailedAfterInstall,
+                                    &[("error", error.as_str())],
                                 ))
                                 .small()
                                 .color(theme::palette::DANGER),
@@ -9178,11 +10061,9 @@ impl KlyntoneApp {
                         }
                         windows_bridge::BridgeSync::NotInstalled => {
                             ui.label(
-                                RichText::new(
-                                    "El instalador terminó, pero yabridgectl no está instalado: no se crearon puentes.",
-                                )
-                                .small()
-                                .color(theme::palette::DANGER),
+                                RichText::new(tr(TextKey::PanelBridgeNoYabridgectlAfterInstall))
+                                    .small()
+                                    .color(theme::palette::DANGER),
                             );
                         }
                         windows_bridge::BridgeSync::Synced(_) => {}
@@ -9190,9 +10071,13 @@ impl KlyntoneApp {
                 }
                 if let Some(count) = self.installer_new_plugins {
                     let message = if count == 0 {
-                        "No aparecieron plugins nuevos. Revisá que el VST3 se haya instalado y volvé a sincronizar.".to_string()
+                        tr(TextKey::PanelBridgeNoNewPluginsInstall).to_string()
                     } else {
-                        format!("{count} plugin(s) nuevo(s) detectado(s) después de sincronizar.")
+                        let count_text = count.to_string();
+                        tr_fmt(
+                            TextKey::PanelBridgeNewPluginsDetected,
+                            &[("count", count_text.as_str())],
+                        )
                     };
                     ui.label(
                         RichText::new(message)
@@ -9201,14 +10086,12 @@ impl KlyntoneApp {
                     );
                 }
                 ui.separator();
-                ui.heading("Aplicaciones de Windows instaladas");
+                ui.heading(tr(TextKey::PanelBridgeAppsHeading));
                 if installed_apps.is_empty() {
                     ui.label(
-                        RichText::new(
-                            "No se encontraron aplicaciones instaladas en el prefijo Wine.",
-                        )
-                        .small()
-                        .color(theme::TEXT_DIM),
+                        RichText::new(tr(TextKey::PanelBridgeNoApps))
+                            .small()
+                            .color(theme::TEXT_DIM),
                     );
                 } else {
                     for app in &installed_apps {
@@ -9219,18 +10102,18 @@ impl KlyntoneApp {
                                 self.launching_app.as_deref() == Some(app.path.as_path());
                             if running {
                                 ui.label(
-                                    RichText::new("Ejecutando…")
+                                    RichText::new(tr(TextKey::PanelBridgeAppRunning))
                                         .small()
                                         .color(theme::palette::SUCCESS),
                                 );
                             } else if launching {
                                 ui.spinner();
                                 ui.label(
-                                    RichText::new("Iniciando…")
+                                    RichText::new(tr(TextKey::PanelBridgeAppStarting))
                                         .small()
                                         .color(theme::ACCENT_WARM),
                                 );
-                            } else if ui.button("Abrir").clicked() {
+                            } else if ui.button(tr(TextKey::PanelBridgeOpenBtn)).clicked() {
                                 self.start_windows_app(app.path.clone());
                             }
                         });
@@ -9242,11 +10125,9 @@ impl KlyntoneApp {
                     }
                 }
                 ui.label(
-                    RichText::new(
-                        "Algunas librerías (Spitfire BBC SO, LABS, Kontakt) instalan una aplicación gestora: abrila, iniciá sesión y descargá el contenido; después volvé y pulsá Sincronizar y escanear.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    RichText::new(tr(TextKey::PanelBridgeAppsTip))
+                        .small()
+                        .color(theme::TEXT_DIM),
                 );
                 if let Some(warning) = &missing_content {
                     ui.label(
@@ -9263,9 +10144,7 @@ impl KlyntoneApp {
                     if ui
                         .add_enabled(
                             can_sync,
-                            egui::Button::new(
-                                "Ya descargué el contenido: sincronizar y escanear",
-                            ),
+                            egui::Button::new(tr(TextKey::PanelBridgeSyncAndScanBtn)),
                         )
                         .clicked()
                     {
@@ -9274,10 +10153,13 @@ impl KlyntoneApp {
                 });
                 if let Some(count) = self.sync_new_plugins {
                     let message = if count == 0 {
-                        "No aparecieron plugins nuevos. Verificá que la descarga haya terminado y volvé a intentarlo."
-                            .to_string()
+                        tr(TextKey::PanelBridgeNoNewPluginsSync).to_string()
                     } else {
-                        format!("{count} plugin(s) nuevo(s) detectado(s) después de sincronizar.")
+                        let count_text = count.to_string();
+                        tr_fmt(
+                            TextKey::PanelBridgeNewPluginsDetected,
+                            &[("count", count_text.as_str())],
+                        )
                     };
                     ui.label(
                         RichText::new(message)
@@ -9292,10 +10174,10 @@ impl KlyntoneApp {
                     });
                 }
                 ui.separator();
-                ui.heading("Carpetas configuradas");
+                ui.heading(tr(TextKey::PanelBridgeConfiguredDirs));
                 if self.windows_bridge_status.plugin_dirs.is_empty() {
                     ui.label(
-                        RichText::new("Todavía no agregaste carpetas de plugins Windows.")
+                        RichText::new(tr(TextKey::PanelBridgeNoConfiguredDirs))
                             .small()
                             .color(theme::TEXT_DIM),
                     );
@@ -9305,10 +10187,10 @@ impl KlyntoneApp {
                     }
                 }
                 ui.separator();
-                ui.heading("Carpetas detectadas");
+                ui.heading(tr(TextKey::PanelBridgeDetectedDirs));
                 if common_dirs.is_empty() {
                     ui.label(
-                        RichText::new("No se encontraron carpetas típicas de VST de Windows.")
+                        RichText::new(tr(TextKey::PanelBridgeNoDetectedDirs))
                             .small()
                             .color(theme::TEXT_DIM),
                     );
@@ -9317,7 +10199,7 @@ impl KlyntoneApp {
                         for directory in &common_dirs {
                             ui.horizontal(|ui| {
                                 ui.label(directory.display().to_string());
-                                if ui.small_button("Agregar").clicked() {
+                                if ui.small_button(tr(TextKey::PanelBridgeAddBtn)).clicked() {
                                     self.start_windows_bridge_add(directory.clone());
                                 }
                             });
@@ -9326,11 +10208,9 @@ impl KlyntoneApp {
                 }
                 ui.separator();
                 ui.label(
-                    RichText::new(
-                        "Los plugins de 32 bits requieren wine32/multilib. yabridge puede tardar varios segundos por plugin.",
-                    )
-                    .small()
-                    .color(theme::TEXT_DIM),
+                    RichText::new(tr(TextKey::PanelBridgeFooterNote))
+                        .small()
+                        .color(theme::TEXT_DIM),
                 );
                 if !self.windows_bridge_log.is_empty() {
                     ui.separator();
@@ -9353,7 +10233,7 @@ impl KlyntoneApp {
             self.catalog_sampler_checked = true;
         }
         let mut open = self.show_catalog_window;
-        dialog_window("Catálogo de plugins open source")
+        dialog_window_with_id("catalog", tr(TextKey::PanelCatalogTitle))
             .open(&mut open)
             .default_size(egui::vec2(760.0, 560.0))
             .min_size(egui::vec2(560.0, 360.0))
@@ -9373,14 +10253,24 @@ impl KlyntoneApp {
         }
         let mut rescan = false;
         ui.horizontal_wrapped(|ui| {
-            if panel_icon_text_button(ui, &self.icons.puzzle, "Catálogo de plugins…", true)
-                .clicked()
+            if panel_icon_text_button(
+                ui,
+                &self.icons.puzzle,
+                tr(TextKey::PanelPluginsCatalogBtn),
+                true,
+            )
+            .clicked()
             {
                 self.show_catalog_window = true;
             }
             if crate::platform::bridge_supported()
-                && panel_icon_text_button(ui, &self.icons.plug_bridge, "Puente Windows VST…", true)
-                    .clicked()
+                && panel_icon_text_button(
+                    ui,
+                    &self.icons.plug_bridge,
+                    tr(TextKey::AppCmdWindowsBridge),
+                    true,
+                )
+                .clicked()
             {
                 self.show_windows_bridge = true;
                 self.refresh_windows_bridge();
@@ -9391,18 +10281,29 @@ impl KlyntoneApp {
         });
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
-            if panel_icon_text_button(ui, &self.icons.refresh, "Reescanear", true).clicked() {
+            if panel_icon_text_button(
+                ui,
+                &self.icons.refresh,
+                tr(TextKey::PanelPluginsRescan),
+                true,
+            )
+            .clicked()
+            {
                 rescan = true;
             }
+            let count_text = self.plugins.len().to_string();
             ui.label(
-                RichText::new(format!("{} plugins", self.plugins.len()))
-                    .font(theme::font_data(10.5))
-                    .color(theme::palette::N7),
+                RichText::new(tr_fmt(
+                    TextKey::PanelPluginsCount,
+                    &[("count", count_text.as_str())],
+                ))
+                .font(theme::font_data(10.5))
+                .color(theme::palette::N7),
             );
             if self.plugin_render_in_flight {
                 ui.spinner();
                 ui.label(
-                    RichText::new("procesando…")
+                    RichText::new(tr(TextKey::PanelPluginsProcessing))
                         .font(theme::font_ui(11.0))
                         .color(theme::palette::WARNING),
                 );
@@ -9412,12 +10313,12 @@ impl KlyntoneApp {
             ui.colored_label(theme::palette::DANGER, error);
         }
         ui.add_space(8.0);
-        ui_kit::section_header(ui, "Master FX");
+        ui_kit::section_header(ui, tr(TextKey::PanelPluginsMasterFx));
         let master_effects = self.history.project().master_effects.clone();
         let mut master_action = None;
         if master_effects.is_empty() {
             ui.label(
-                RichText::new("Sin plugins en el master")
+                RichText::new(tr(TextKey::PanelPluginsNoMasterFx))
                     .font(theme::font_ui(11.0))
                     .color(theme::palette::N7),
             );
@@ -9452,7 +10353,7 @@ impl KlyntoneApp {
                     &self.icons.close,
                     11.0,
                     theme::palette::N7,
-                    "Quitar del master",
+                    tr(TextKey::PanelPluginsRemoveFromMaster),
                 )
                 .clicked()
                 {
@@ -9478,7 +10379,7 @@ impl KlyntoneApp {
             && panel_button(
                 ui,
                 ui_kit::ButtonKind::Secondary,
-                "Añadir plugin seleccionado al master",
+                tr(TextKey::PanelPluginsAddSelectedToMaster),
             )
             .clicked()
         {
@@ -9499,9 +10400,9 @@ impl KlyntoneApp {
                     && empty_state(
                         ui,
                         Some(&self.icons.volume),
-                        "Sin plugins",
-                        "Escaneá los plugins instalados o abrí el catálogo recomendado.",
-                        Some("Reescanear"),
+                        tr(TextKey::PanelPluginsEmptyTitle),
+                        tr(TextKey::PanelPluginsEmptyHelp),
+                        Some(tr(TextKey::PanelPluginsRescan)),
                     )
                 {
                     empty_action = true;
@@ -9544,11 +10445,9 @@ impl KlyntoneApp {
                                 .on_hover_text(plugin.path.display().to_string());
                                 if plugin.is_instrument {
                                     ui.label(
-                                        RichText::new(
-                                            "Instrumento virtual: usá Piano roll para programarlo.",
-                                        )
-                                        .font(theme::font_ui(11.0))
-                                        .color(theme::palette::WARNING),
+                                        RichText::new(tr(TextKey::PanelPluginsVstiHint))
+                                            .font(theme::font_ui(11.0))
+                                            .color(theme::palette::WARNING),
                                     );
                                 } else if matches!(
                                     plugin.format,
@@ -9561,20 +10460,20 @@ impl KlyntoneApp {
                                             panel_button(
                                                 ui,
                                                 ui_kit::ButtonKind::Secondary,
-                                                "Aplicar al clip seleccionado",
+                                                tr(TextKey::PanelPluginsApplyToClip),
                                             )
                                         })
                                         .inner
-                                        .on_hover_text(
-                                            "Renderiza el clip a través del plugin y crea una nueva versión",
-                                        )
+                                        .on_hover_text(tr(
+                                            TextKey::PanelPluginsApplyToClipTooltip,
+                                        ))
                                         .clicked();
                                     if clicked {
                                         apply_plugin = Some(plugin.clone());
                                     }
                                 } else {
                                     ui.label(
-                                        RichText::new("Hosting CLAP/LV2 pendiente para F4.")
+                                        RichText::new(tr(TextKey::PanelPluginsClapLv2Pending))
                                             .font(theme::font_ui(11.0))
                                             .color(theme::palette::N7),
                                     );
@@ -9636,7 +10535,7 @@ impl KlyntoneApp {
                 }
             }
             TimelineAction::ToggleMute(track_id) => {
-                let _ = self.history.edit("Mute", |project| {
+                let _ = self.history.edit(tr(TextKey::UiTimelineMenuMute), |project| {
                     if let Some(track) = project.track_mut(track_id) {
                         track.muted = !track.muted;
                     }
@@ -9645,7 +10544,7 @@ impl KlyntoneApp {
                 self.rebuild_snapshot();
             }
             TimelineAction::ToggleSolo(track_id) => {
-                let _ = self.history.edit("Solo", |project| {
+                let _ = self.history.edit(tr(TextKey::UiTimelineMenuSolo), |project| {
                     if let Some(track) = project.track_mut(track_id) {
                         track.solo = !track.solo;
                     }
@@ -9654,7 +10553,7 @@ impl KlyntoneApp {
                 self.rebuild_snapshot();
             }
             TimelineAction::ToggleArm(track_id) => {
-                let _ = self.history.edit("Arm", |project| {
+                let _ = self.history.edit(tr(TextKey::UiTimelineMenuArm), |project| {
                     if let Some(track) = project.track_mut(track_id) {
                         track.armed = !track.armed;
                     }
@@ -9673,23 +10572,29 @@ impl KlyntoneApp {
                 self.set_track_color(track, color);
             }
             TimelineAction::ResizeTrack { track, height } => {
-                let result = self.history.edit("Altura de pista", |project| {
+                let result = self.history.edit(tr(TextKey::PanelHistoryTrackHeight), |project| {
                     resize_track_in_project(project, track, height)
                 });
                 if let Err(error) = result {
-                    self.set_status(format!("No se pudo cambiar la altura: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusResizeTrackError,
+                        &[("error", err_text.as_str())],
+                    ));
                 }
             }
             TimelineAction::SetWaveformScale { track, scale } => {
-                let result = self.history.edit("Amplitud de onda", |project| {
+                let result = self.history.edit(tr(TextKey::PanelHistoryWaveformScale), |project| {
                     if let Some(track) = project.track_mut(track) {
                         track.set_waveform_scale(scale);
                     }
                     Ok(())
                 });
                 if let Err(error) = result {
-                    self.set_status(format!(
-                        "No se pudo cambiar la amplitud de la onda: {error}"
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusWaveformScaleError,
+                        &[("error", err_text.as_str())],
                     ));
                 }
             }
@@ -9699,7 +10604,7 @@ impl KlyntoneApp {
                 volume,
                 pan,
             } => {
-                let result = self.history.edit("Envolvente de clip", |project| {
+                let result = self.history.edit(tr(TextKey::PanelHistoryClipEnvelope), |project| {
                     let edited = project
                         .clip_mut(track, clip)
                         .ok_or(ProjectError::ClipNotFound(clip))?;
@@ -9708,7 +10613,11 @@ impl KlyntoneApp {
                     Ok(())
                 });
                 if let Err(error) = result {
-                    self.set_status(format!("No se pudo editar la envolvente: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusClipEnvelopeError,
+                        &[("error", err_text.as_str())],
+                    ));
                 }
                 self.rebuild_snapshot();
             }
@@ -9721,11 +10630,15 @@ impl KlyntoneApp {
                 clip,
                 new_start,
             } => {
-                let result = self.history.edit("Mover clip", |project| {
+                let result = self.history.edit(tr(TextKey::PanelHistoryMoveClip), |project| {
                     project.move_clip(track, clip, new_start)
                 });
                 if let Err(error) = result {
-                    self.set_status(format!("No se pudo mover: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusMoveError,
+                        &[("error", err_text.as_str())],
+                    ));
                 }
                 self.rebuild_snapshot();
             }
@@ -9734,11 +10647,15 @@ impl KlyntoneApp {
                 clip,
                 new_start,
             } => {
-                let result = self.history.edit("Recortar clip", |project| {
+                let result = self.history.edit(tr(TextKey::PanelHistoryTrimClip), |project| {
                     project.trim_clip_start(track, clip, new_start)
                 });
                 if let Err(error) = result {
-                    self.set_status(format!("No se pudo recortar: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusTrimError,
+                        &[("error", err_text.as_str())],
+                    ));
                 }
                 self.rebuild_snapshot();
             }
@@ -9747,11 +10664,15 @@ impl KlyntoneApp {
                 clip,
                 new_end,
             } => {
-                let result = self.history.edit("Recortar clip", |project| {
+                let result = self.history.edit(tr(TextKey::PanelHistoryTrimClip), |project| {
                     project.trim_clip_end(track, clip, new_end)
                 });
                 if let Err(error) = result {
-                    self.set_status(format!("No se pudo recortar: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusTrimError,
+                        &[("error", err_text.as_str())],
+                    ));
                 }
                 self.rebuild_snapshot();
             }
@@ -9760,11 +10681,15 @@ impl KlyntoneApp {
                 clip,
                 new_start,
             } => {
-                let result = self.history.edit("Recortar clip MIDI", |project| {
+                let result = self.history.edit(tr(TextKey::PanelHistoryTrimMidiClip), |project| {
                     project.trim_midi_clip_start(track, clip, new_start)
                 });
                 if let Err(error) = result {
-                    self.set_status(format!("No se pudo recortar el clip MIDI: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusTrimMidiError,
+                        &[("error", err_text.as_str())],
+                    ));
                 }
                 self.rebuild_snapshot();
             }
@@ -9773,16 +10698,20 @@ impl KlyntoneApp {
                 clip,
                 new_end,
             } => {
-                let result = self.history.edit("Recortar clip MIDI", |project| {
+                let result = self.history.edit(tr(TextKey::PanelHistoryTrimMidiClip), |project| {
                     project.trim_midi_clip_end(track, clip, new_end)
                 });
                 if let Err(error) = result {
-                    self.set_status(format!("No se pudo recortar el clip MIDI: {error}"));
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusTrimMidiError,
+                        &[("error", err_text.as_str())],
+                    ));
                 }
                 self.rebuild_snapshot();
             }
             TimelineAction::DeleteClip { track, clip } => {
-                let result = self.history.edit("Eliminar clip", |project| {
+                let result = self.history.edit(tr(TextKey::AppCmdDeleteClip), |project| {
                     project.remove_clip(track, clip)?;
                     Ok(())
                 });
@@ -9810,7 +10739,7 @@ impl KlyntoneApp {
                 if is_video {
                     self.settings.bottom_dock_tab = BottomDockTab::Video;
                     self.settings.save();
-                    self.set_status("Clip de video seleccionado");
+                    self.set_status(tr(TextKey::PanelStatusVideoClipSelected));
                 } else {
                     self.open_sample_editor();
                 }
@@ -9826,7 +10755,7 @@ impl KlyntoneApp {
 
     fn open_sample_editor(&mut self) {
         let Some((track_id, clip_id)) = self.timeline.selected_clip else {
-            self.set_status("Seleccioná un clip de audio");
+            self.set_status(tr(TextKey::PanelStatusSelectAudioClip));
             return;
         };
         let Some(clip) = self.history.project().clip(track_id, clip_id).cloned() else {
@@ -9836,16 +10765,16 @@ impl KlyntoneApp {
             return;
         };
         if !matches!(track.kind, TrackKind::Audio | TrackKind::Instrument) {
-            self.set_status("El editor de muestra solo funciona con clips de audio");
+            self.set_status(tr(TextKey::PanelStatusSampleEditorAudioOnly));
             return;
         }
         let Some(pcm) = self.audio_cache.get(&clip.asset_id).cloned() else {
-            self.set_status("El audio del clip no está cargado");
+            self.set_status(tr(TextKey::PanelStatusClipAudioNotLoaded));
             return;
         };
         let channels = *self.asset_channels.get(&clip.asset_id).unwrap_or(&2);
         if channels == 0 {
-            self.set_status("El clip no tiene canales de audio");
+            self.set_status(tr(TextKey::PanelStatusClipNoChannels));
             return;
         }
         let channels_usize = channels as usize;
@@ -9853,7 +10782,7 @@ impl KlyntoneApp {
         let frames = clip.duration.max(0) as usize;
         let end = (start + frames.saturating_mul(channels_usize)).min(pcm.len());
         if end <= start {
-            self.set_status("El clip está vacío");
+            self.set_status(tr(TextKey::PanelStatusClipEmpty));
             return;
         }
         self.sample_editor.open(
@@ -9877,7 +10806,7 @@ impl KlyntoneApp {
         let channels = self.sample_editor.channels();
         let samples = self.sample_editor.samples().to_vec();
         if samples.is_empty() {
-            self.set_status("El editor está vacío");
+            self.set_status(tr(TextKey::PanelStatusEditorEmpty));
             return;
         }
         match self.replace_clip_audio(
@@ -9886,11 +10815,11 @@ impl KlyntoneApp {
             samples,
             channels,
             sample_rate,
-            "Editar muestra",
+            tr(TextKey::PanelHistoryEditSample),
         ) {
             Ok(()) => {
                 self.sample_editor.close();
-                self.set_status("Edición aplicada como nueva versión");
+                self.set_status(tr(TextKey::PanelStatusSampleApplied));
             }
             Err(error) => self.set_status(error),
         }
@@ -9907,25 +10836,35 @@ impl KlyntoneApp {
     ) -> Result<(), String> {
         let frames = samples.len() / channels.max(1) as usize;
         if frames == 0 {
-            return Err("El audio está vacío".to_string());
+            return Err(tr(TextKey::PanelStatusAudioEmpty).to_string());
         }
         let dir = self.sample_cache_dir();
-        std::fs::create_dir_all(&dir)
-            .map_err(|error| format!("No se pudo crear el cache: {error}"))?;
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            let err_text = error.to_string();
+            tr_fmt(
+                TextKey::PanelStatusCreateCacheError,
+                &[("error", err_text.as_str())],
+            )
+        })?;
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let path = dir.join(format!("sample-{stamp}.wav"));
-        klyntone_media::write_wav_f32(&path, sample_rate, channels, &samples)
-            .map_err(|error| format!("No se pudo escribir el audio: {error}"))?;
+        klyntone_media::write_wav_f32(&path, sample_rate, channels, &samples).map_err(|error| {
+            let err_text = error.to_string();
+            tr_fmt(
+                TextKey::PanelStatusWriteAudioError,
+                &[("error", err_text.as_str())],
+            )
+        })?;
         let asset_id = AssetId::new();
         let name = self
             .history
             .project()
             .clip(track_id, clip_id)
             .map(|clip| format!("{} ({label})", clip.name))
-            .unwrap_or_else(|| format!("Audio ({label})"));
+            .unwrap_or_else(|| format!("{} ({label})", tr(TextKey::UiTimelineTrackKindAudio)));
         let asset = Asset {
             id: asset_id,
             path,
@@ -9949,7 +10888,13 @@ impl KlyntoneApp {
             }
             Ok(())
         });
-        result.map_err(|error| format!("No se pudo aplicar: {error}"))?;
+        result.map_err(|error| {
+            let err_text = error.to_string();
+            tr_fmt(
+                TextKey::PanelStatusApplyError,
+                &[("error", err_text.as_str())],
+            )
+        })?;
         self.audio_cache.insert(asset_id, Arc::new(samples));
         self.asset_channels.insert(asset_id, channels);
         self.peaks.insert(asset_id, peaks);
@@ -9960,33 +10905,33 @@ impl KlyntoneApp {
 
     fn apply_plugin_to_selected_clip(&mut self, plugin: PluginInfo) {
         if self.plugin_render_in_flight {
-            self.set_status("Ya hay un plugin procesándose");
+            self.set_status(tr(TextKey::PanelStatusPluginAlreadyProcessing));
             return;
         }
         if plugin.is_instrument {
-            self.set_status("El render de instrumentos VSTi llega en F5");
+            self.set_status(tr(TextKey::PanelStatusVstiRenderHint));
             return;
         }
         if !matches!(plugin.format, PluginFormat::Vst2 | PluginFormat::Vst3) {
-            self.set_status("Hosting CLAP/LV2 pendiente para F4");
+            self.set_status(tr(TextKey::PanelPluginsClapLv2Pending));
             return;
         }
         let Some((track_id, clip_id)) = self.timeline.selected_clip else {
-            self.set_status("Seleccioná un clip de audio");
+            self.set_status(tr(TextKey::PanelStatusSelectAudioClip));
             return;
         };
         let Some(track) = self.history.project().track(track_id) else {
             return;
         };
         if !matches!(track.kind, TrackKind::Audio | TrackKind::Instrument) {
-            self.set_status("El plugin solo se puede aplicar a clips de audio");
+            self.set_status(tr(TextKey::PanelStatusPluginAudioOnly));
             return;
         }
         let Some(clip) = self.history.project().clip(track_id, clip_id).cloned() else {
             return;
         };
         let Some(pcm) = self.audio_cache.get(&clip.asset_id).cloned() else {
-            self.set_status("El audio del clip no está cargado");
+            self.set_status(tr(TextKey::PanelStatusClipAudioNotLoaded));
             return;
         };
         let channels = *self.asset_channels.get(&clip.asset_id).unwrap_or(&2);
@@ -9995,7 +10940,7 @@ impl KlyntoneApp {
         let frames = clip.duration.max(0) as usize;
         let end = (start + frames.saturating_mul(channels_usize)).min(pcm.len());
         if end <= start {
-            self.set_status("El clip está vacío");
+            self.set_status(tr(TextKey::PanelStatusClipEmpty));
             return;
         }
         let input = pcm[start..end].to_vec();
@@ -10005,7 +10950,10 @@ impl KlyntoneApp {
         let (tx, rx) = mpsc::channel();
         self.plugin_render_rx = Some(rx);
         self.plugin_render_in_flight = true;
-        self.set_status(format!("Procesando {}…", plugin.name));
+        self.set_status(tr_fmt(
+            TextKey::PanelStatusProcessingPlugin,
+            &[("name", plugin.name.as_str())],
+        ));
         std::thread::Builder::new()
             .name("klyntone-plugin-render".to_string())
             .spawn(move || {
@@ -10040,13 +10988,16 @@ impl KlyntoneApp {
                     samples,
                     outcome.channels,
                     outcome.sample_rate,
-                    "Plugin",
+                    tr(TextKey::PanelDefaultPluginFallback),
                 ) {
-                    Ok(()) => self.set_status("Plugin aplicado al clip"),
+                    Ok(()) => self.set_status(tr(TextKey::PanelStatusPluginApplied)),
                     Err(error) => self.set_status(error),
                 }
             }
-            Err(error) => self.set_status(format!("El plugin falló: {error}")),
+            Err(error) => self.set_status(tr_fmt(
+                TextKey::PanelStatusPluginFailed,
+                &[("error", error.as_str())],
+            )),
         }
     }
 
@@ -10084,11 +11035,15 @@ impl KlyntoneApp {
                 self.midi_engine = Some(engine);
                 self.midi_handle = Some(handle);
                 self.midi_events = Some(events);
-                self.set_status("Entrada MIDI conectada");
+                self.set_status(tr(TextKey::PanelStatusMidiConnected));
             }
             Err(error) => {
                 self.settings.midi_input_enabled = false;
-                self.set_status(format!("No se pudo abrir la entrada MIDI: {error}"));
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusOpenMidiError,
+                    &[("error", err_text.as_str())],
+                ));
             }
         }
     }
@@ -10275,15 +11230,15 @@ impl KlyntoneApp {
 
     fn render_selected_midi_to_audio(&mut self, plugin: PluginInfo) {
         if self.vsti_render_in_flight {
-            self.set_status("Ya hay un VSTi renderizándose");
+            self.set_status(tr(TextKey::PanelStatusVstiAlreadyRendering));
             return;
         }
         if !matches!(plugin.format, PluginFormat::Vst2) {
-            self.set_status("El render VSTi de esta fase usa VST2");
+            self.set_status(tr(TextKey::PanelStatusVstiVst2Only));
             return;
         }
         let Some((track_id, midi_clip_id)) = self.timeline.selected_midi else {
-            self.set_status("Seleccioná un clip MIDI");
+            self.set_status(tr(TextKey::PanelStatusSelectMidiClip));
             return;
         };
         let project = self.history.project();
@@ -10303,7 +11258,7 @@ impl KlyntoneApp {
             })
             .collect();
         if notes.is_empty() {
-            self.set_status("El clip MIDI no tiene notas");
+            self.set_status(tr(TextKey::PanelStatusMidiClipNoNotes));
             return;
         }
         let start_sample = clip.start;
@@ -10313,7 +11268,10 @@ impl KlyntoneApp {
         let (tx, rx) = mpsc::channel();
         self.vsti_render_rx = Some(rx);
         self.vsti_render_in_flight = true;
-        self.set_status(format!("Renderizando {plugin_name}…"));
+        self.set_status(tr_fmt(
+            TextKey::PanelStatusRenderingVsti,
+            &[("name", plugin_name.as_str())],
+        ));
         std::thread::Builder::new()
             .name("klyntone-vsti-render".to_string())
             .spawn(move || {
@@ -10334,12 +11292,15 @@ impl KlyntoneApp {
         let samples = match outcome.result {
             Ok(samples) => samples,
             Err(error) => {
-                self.set_status(format!("El VSTi falló: {error}"));
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusVstiFailed,
+                    &[("error", error.as_str())],
+                ));
                 return;
             }
         };
         if samples.is_empty() {
-            self.set_status("El VSTi no produjo audio");
+            self.set_status(tr(TextKey::PanelStatusVstiNoAudio));
             return;
         }
         let channels = 2u16;
@@ -10353,7 +11314,11 @@ impl KlyntoneApp {
             .unwrap_or_else(|| "VSTi".to_string());
         let dir = self.sample_cache_dir();
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.set_status(format!("No se pudo crear el cache: {error}"));
+            let err_text = error.to_string();
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusCreateCacheError,
+                &[("error", err_text.as_str())],
+            ));
             return;
         }
         let stamp = std::time::SystemTime::now()
@@ -10364,7 +11329,11 @@ impl KlyntoneApp {
         if let Err(error) =
             klyntone_media::write_wav_f32(&wav_path, sample_rate, channels, &samples)
         {
-            self.set_status(format!("No se pudo escribir el VSTi: {error}"));
+            let err_text = error.to_string();
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusWriteVstiError,
+                &[("error", err_text.as_str())],
+            ));
             return;
         }
         let asset_id = AssetId::new();
@@ -10379,7 +11348,7 @@ impl KlyntoneApp {
             video: None,
         };
         let peaks = Arc::new(klyntone_media::compute_peaks(&samples, channels));
-        let result = self.history.edit("Renderizar VSTi", move |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistoryRenderVsti), move |project| {
             project.add_asset(asset);
             project.add_clip(
                 outcome.track_id,
@@ -10404,9 +11373,15 @@ impl KlyntoneApp {
                         })
                     });
                 self.rebuild_snapshot();
-                self.set_status("VSTi renderizado a audio");
+                self.set_status(tr(TextKey::PanelStatusVstiRendered));
             }
-            Err(error) => self.set_status(format!("No se pudo añadir el render: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusAddRenderError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -10423,17 +11398,17 @@ impl KlyntoneApp {
                     builtin: None,
                     params: std::collections::BTreeMap::new(),
                 };
-                self.history.edit("Añadir master FX", move |project| {
+                self.history.edit(tr(TextKey::PanelHistoryAddMasterFx), move |project| {
                     project.master_effects.push(slot);
                     Ok(())
                 })
             }
-            MasterAction::Remove(id) => self.history.edit("Quitar master FX", move |project| {
+            MasterAction::Remove(id) => self.history.edit(tr(TextKey::PanelHistoryRemoveMasterFx), move |project| {
                 project.master_effects.retain(|slot| slot.id != id);
                 Ok(())
             }),
             MasterAction::Toggle(id, bypassed) => {
-                self.history.edit("Bypass master FX", move |project| {
+                self.history.edit(tr(TextKey::PanelHistoryBypassMasterFx), move |project| {
                     if let Some(slot) = project.master_effects.iter_mut().find(|slot| slot.id == id)
                     {
                         slot.bypassed = bypassed;
@@ -10445,9 +11420,15 @@ impl KlyntoneApp {
         match result {
             Ok(()) => {
                 self.restart_audio_preserving_transport();
-                self.set_status("Master FX actualizado");
+                self.set_status(tr(TextKey::PanelStatusMasterFxUpdated));
             }
-            Err(error) => self.set_status(format!("No se pudo actualizar el master: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusUpdateMasterError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -10457,7 +11438,7 @@ impl KlyntoneApp {
             return;
         };
         let notes = self.piano_roll.notes().to_vec();
-        let result = self.history.edit("Editar MIDI", move |project| {
+        let result = self.history.edit(tr(TextKey::PanelHistoryEditMidi), move |project| {
             if let Some(clip) = project.midi_clip_mut(track_id, clip_id) {
                 clip.notes = notes;
             }
@@ -10466,9 +11447,15 @@ impl KlyntoneApp {
         match result {
             Ok(()) => {
                 self.publish_midi_clips();
-                self.set_status("MIDI actualizado");
+                self.set_status(tr(TextKey::PanelStatusMidiUpdated));
             }
-            Err(error) => self.set_status(format!("No se pudo guardar el MIDI: {error}")),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::PanelStatusSaveMidiError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -10541,10 +11528,14 @@ impl KlyntoneApp {
                             status_dot(ui);
                         }
                         if let Some((_, _, channels)) = &engine_info {
+                            let channels_text = channels.to_string();
                             ui.label(
-                                RichText::new(format!("{channels} ch"))
-                                    .font(theme::font_data(10.5))
-                                    .color(theme::palette::N7),
+                                RichText::new(tr_fmt(
+                                    TextKey::AppStatusChannels,
+                                    &[("count", channels_text.as_str())],
+                                ))
+                                .font(theme::font_data(10.5))
+                                .color(theme::palette::N7),
                             );
                             status_dot(ui);
                         }
@@ -10578,55 +11569,63 @@ impl KlyntoneApp {
                         }
                         if let Some(error) = &master_fx_error {
                             ui.label(
-                                RichText::new(format!("Master FX: {error}"))
-                                    .font(theme::font_ui(11.0))
-                                    .color(theme::palette::WARNING),
+                                RichText::new(tr_fmt(
+                                    TextKey::AppStatusMasterFxError,
+                                    &[("error", error.as_str())],
+                                ))
+                                .font(theme::font_ui(11.0))
+                                .color(theme::palette::WARNING),
                             );
                         }
                         if let Some(error) = &audio_error {
                             ui.label(
-                                RichText::new(format!("Audio: {error}"))
-                                    .font(theme::font_ui(11.0))
-                                    .color(theme::palette::DANGER),
+                                RichText::new(tr_fmt(
+                                    TextKey::AppStatusAudioError,
+                                    &[("error", error.as_str())],
+                                ))
+                                .font(theme::font_ui(11.0))
+                                .color(theme::palette::DANGER),
                             );
                         }
                         if midi_enabled {
                             if chrome_text_button(ui, "+")
-                                .on_hover_text("Subir octava (])")
+                                .on_hover_text(tr(TextKey::AppStatusOctaveUp))
                                 .clicked()
                             {
                                 self.shift_computer_keyboard_octave(1);
                             }
+                            let octave_text = midi_octave.to_string();
                             ui.label(
-                                RichText::new(format!("Teclado MIDI · octava {midi_octave}"))
-                                    .font(theme::font_ui(11.0))
-                                    .color(theme::palette::WARNING),
+                                RichText::new(tr_fmt(
+                                    TextKey::AppStatusMidiKeyboardOctave,
+                                    &[("octave", octave_text.as_str())],
+                                ))
+                                .font(theme::font_ui(11.0))
+                                .color(theme::palette::WARNING),
                             );
                             if chrome_text_button(ui, "−")
-                                .on_hover_text("Bajar octava ([)")
+                                .on_hover_text(tr(TextKey::AppStatusOctaveDown))
                                 .clicked()
                             {
                                 self.shift_computer_keyboard_octave(-1);
                             }
                             if !midi_has_target {
                                 ui.label(
-                                    RichText::new("sin pista de instrumento")
+                                    RichText::new(tr(TextKey::AppStatusNoInstrumentTrack))
                                         .font(theme::font_ui(11.0))
                                         .color(theme::palette::WARNING),
                                 );
                             }
                             status_dot(ui);
-                        } else if chrome_text_button(ui, "Teclado MIDI")
-                            .on_hover_text(
-                                "Activar el teclado MIDI de computadora y mostrar el piano",
-                            )
+                        } else if chrome_text_button(ui, tr(TextKey::AppStatusMidiKeyboardBtn))
+                            .on_hover_text(tr(TextKey::AppStatusMidiKeyboardTooltip))
                             .clicked()
                         {
                             self.set_computer_keyboard_enabled(true);
                         }
                         if has_recovery {
                             ui.label(
-                                RichText::new("autosave disponible")
+                                RichText::new(tr(TextKey::AppStatusAutosaveAvailable))
                                     .font(theme::font_ui(11.0))
                                     .color(theme::palette::WARNING),
                             );
@@ -10696,7 +11695,7 @@ impl KlyntoneApp {
                                         &icons.close,
                                         10.0,
                                         theme::palette::N7,
-                                        "Cerrar notificación",
+                                        tr(TextKey::AppToastClose),
                                     )
                                     .clicked()
                                     {
@@ -10763,7 +11762,7 @@ impl KlyntoneApp {
         } else {
             let needle = search_fold(query.trim());
             for (index, command) in COMMANDS.iter().enumerate() {
-                if command.is_available() && search_fold(command.name).contains(&needle) {
+                if command.is_available() && search_fold(command.name()).contains(&needle) {
                     results.push(index);
                 }
             }
@@ -10828,12 +11827,12 @@ impl KlyntoneApp {
         let icons = &self.icons;
         let mut focus_search = self.command_palette.focus_search;
         let recent_header = if self.command_recents.is_empty() {
-            "Más usadas"
+            tr(TextKey::AppPaletteMostUsed)
         } else {
-            "Recientes"
+            tr(TextKey::AppPaletteRecent)
         };
 
-        egui::Window::new("Buscar comandos")
+        egui::Window::new(tr(TextKey::AppPaletteTitle))
             .id(egui::Id::unique("klyntone-command-palette"))
             .title_bar(false)
             .movable(false)
@@ -10872,7 +11871,7 @@ impl KlyntoneApp {
                         .id(command_search_id())
                         .frame(Frame::NONE)
                         .hint_text(
-                            RichText::new("Buscar acciones…")
+                            RichText::new(tr(TextKey::AppPaletteSearchHint))
                                 .font(theme::font_ui(14.0))
                                 .color(theme::palette::N7),
                         )
@@ -10935,7 +11934,7 @@ impl KlyntoneApp {
                             ui.painter().text(
                                 rect.center(),
                                 egui::Align2::CENTER_CENTER,
-                                "Sin coincidencias",
+                                tr(TextKey::AppPaletteNoMatches),
                                 theme::font_ui_medium(12.5),
                                 theme::palette::N8,
                             );
@@ -10950,7 +11949,7 @@ impl KlyntoneApp {
                     footer_rect.top(),
                     Stroke::new(1.0, theme::palette::N4),
                 );
-                let hint = "↑↓ navegar  ·  Enter ejecutar  ·  Esc cerrar";
+                let hint = tr(TextKey::AppPaletteFooterHint);
                 ui.painter().text(
                     egui::pos2(footer_rect.left() + 16.0, footer_rect.center().y),
                     egui::Align2::LEFT_CENTER,
@@ -10983,7 +11982,7 @@ impl KlyntoneApp {
         let midi_ports = self.midi_ports.clone();
         let previous_midi_enabled = self.settings.midi_input_enabled;
         let previous_midi_port = self.settings.midi_input_port.clone();
-        dialog_window("Ajustes")
+        dialog_window_with_id("settings", tr(TextKey::AppSettingsTitle))
             .open(&mut open)
             .resizable(false)
             .default_size(egui::vec2(760.0, 560.0))
@@ -10997,7 +11996,7 @@ impl KlyntoneApp {
                         Layout::top_down(Align::Min),
                         |ui| {
                             ui.label(
-                                RichText::new("SECCIONES")
+                                RichText::new(tr(TextKey::AppSettingsSectionsHeading))
                                     .font(theme::font_ui_semibold(10.5))
                                     .color(theme::palette::N7),
                             );
@@ -11044,65 +12043,86 @@ impl KlyntoneApp {
                                                 .filter(|name| devices.contains(name))
                                                 .or_else(|| devices.first().cloned())
                                                 .unwrap_or_else(|| {
-                                                    "Sin dispositivo".to_string()
+                                                    tr(TextKey::AppSettingsAudioNoDevice)
+                                                        .to_string()
                                                 });
-                                            ui_kit::section_header(ui, "Salida");
-                                            settings_row(ui, "Dispositivo", |ui| {
-                                                egui::ComboBox::from_id_salt(
-                                                    "settings_output_device",
-                                                )
-                                                .selected_text(selected.as_str())
-                                                .width(ui.available_width())
-                                                .show_ui(ui, |ui| {
-                                                    for device in &devices {
-                                                        if ui
-                                                            .selectable_label(
-                                                                settings
-                                                                    .output_device
-                                                                    .as_deref()
-                                                                    == Some(device.as_str()),
-                                                                device,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            settings.output_device =
-                                                                Some(device.clone());
+                                            ui_kit::section_header(
+                                                ui,
+                                                tr(TextKey::AppSettingsAudioOutput),
+                                            );
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsAudioDevice),
+                                                |ui| {
+                                                    egui::ComboBox::from_id_salt(
+                                                        "settings_output_device",
+                                                    )
+                                                    .selected_text(selected.as_str())
+                                                    .width(ui.available_width())
+                                                    .show_ui(ui, |ui| {
+                                                        for device in &devices {
+                                                            if ui
+                                                                .selectable_label(
+                                                                    settings
+                                                                        .output_device
+                                                                        .as_deref()
+                                                                        == Some(device.as_str()),
+                                                                    device,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                settings.output_device =
+                                                                    Some(device.clone());
+                                                            }
                                                         }
-                                                    }
-                                                });
-                                            });
+                                                    });
+                                                },
+                                            );
                                             if devices.is_empty() {
                                                 ui.label(
-                                                    RichText::new(
-                                                        "No se detectaron dispositivos de salida. \
-                                                         Se usará el predeterminado del sistema.",
-                                                    )
+                                                    RichText::new(tr(
+                                                        TextKey::AppSettingsAudioNoOutputWarning,
+                                                    ))
                                                     .font(theme::font_ui(11.5))
                                                     .color(theme::palette::WARNING),
                                                 );
                                             }
-                                            settings_row(ui, "Buffer", |ui| {
-                                                egui::ComboBox::from_id_salt("buffer_size")
-                                                    .selected_text(format!(
-                                                        "{} muestras",
-                                                        settings.buffer_size
-                                                    ))
-                                                    .width(ui.available_width())
-                                                    .show_ui(ui, |ui| {
-                                                        for size in [64u32, 128, 256, 512, 1024] {
-                                                            ui.selectable_value(
-                                                                &mut settings.buffer_size,
-                                                                size,
-                                                                format!("{size} muestras"),
-                                                            );
-                                                        }
-                                                    });
-                                            });
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsAudioBuffer),
+                                                |ui| {
+                                                    let buffer_text =
+                                                        settings.buffer_size.to_string();
+                                                    egui::ComboBox::from_id_salt("buffer_size")
+                                                        .selected_text(tr_fmt(
+                                                            TextKey::AppSettingsAudioSamples,
+                                                            &[("count", buffer_text.as_str())],
+                                                        ))
+                                                        .width(ui.available_width())
+                                                        .show_ui(ui, |ui| {
+                                                            for size in [64u32, 128, 256, 512, 1024]
+                                                            {
+                                                                let size_text = size.to_string();
+                                                                ui.selectable_value(
+                                                                    &mut settings.buffer_size,
+                                                                    size,
+                                                                    tr_fmt(
+                                                                        TextKey::AppSettingsAudioSamples,
+                                                                        &[(
+                                                                            "count",
+                                                                            size_text.as_str(),
+                                                                        )],
+                                                                    ),
+                                                                );
+                                                            }
+                                                        });
+                                                },
+                                            );
                                             ui.add_space(4.0);
                                             if ui_kit::button(
                                                 ui,
                                                 ui_kit::ButtonKind::Secondary,
-                                                "Reiniciar audio",
+                                                tr(TextKey::AppSettingsAudioRestart),
                                             )
                                             .clicked()
                                             {
@@ -11117,91 +12137,109 @@ impl KlyntoneApp {
                                                 .filter(|name| inputs.contains(name))
                                                 .or_else(|| inputs.first().cloned())
                                                 .unwrap_or_else(|| {
-                                                    "Sin dispositivo".to_string()
+                                                    tr(TextKey::AppSettingsAudioNoDevice)
+                                                        .to_string()
                                                 });
-                                            ui_kit::section_header(ui, "Entrada");
-                                            settings_row(ui, "Dispositivo", |ui| {
-                                                egui::ComboBox::from_id_salt(
-                                                    "settings_input_device",
-                                                )
-                                                .selected_text(selected_input.as_str())
-                                                .width(ui.available_width())
-                                                .show_ui(ui, |ui| {
-                                                    for device in &inputs {
-                                                        if ui
-                                                            .selectable_label(
-                                                                settings
-                                                                    .input_device
-                                                                    .as_deref()
-                                                                    == Some(device.as_str()),
-                                                                device,
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            settings.input_device =
-                                                                Some(device.clone());
+                                            ui_kit::section_header(
+                                                ui,
+                                                tr(TextKey::AppSettingsAudioInput),
+                                            );
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsAudioDevice),
+                                                |ui| {
+                                                    egui::ComboBox::from_id_salt(
+                                                        "settings_input_device",
+                                                    )
+                                                    .selected_text(selected_input.as_str())
+                                                    .width(ui.available_width())
+                                                    .show_ui(ui, |ui| {
+                                                        for device in &inputs {
+                                                            if ui
+                                                                .selectable_label(
+                                                                    settings
+                                                                        .input_device
+                                                                        .as_deref()
+                                                                        == Some(device.as_str()),
+                                                                    device,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                settings.input_device =
+                                                                    Some(device.clone());
+                                                            }
                                                         }
-                                                    }
-                                                });
-                                            });
+                                                    });
+                                                },
+                                            );
                                             if inputs.is_empty() {
                                                 ui.label(
-                                                    RichText::new(
-                                                        "No se detectaron dispositivos de entrada.",
-                                                    )
+                                                    RichText::new(tr(
+                                                        TextKey::AppSettingsAudioNoInputWarning,
+                                                    ))
                                                     .font(theme::font_ui(11.5))
                                                     .color(theme::palette::WARNING),
                                                 );
                                             }
-                                            settings_row(ui, "Canales", |ui| {
-                                                egui::ComboBox::from_id_salt(
-                                                    "settings_input_channels",
-                                                )
-                                                .selected_text(format!(
-                                                    "{} canal(es)",
-                                                    settings.input_channels
-                                                ))
-                                                .width(ui.available_width())
-                                                .show_ui(ui, |ui| {
-                                                    ui.selectable_value(
-                                                        &mut settings.input_channels,
-                                                        1,
-                                                        "1 (mono)",
-                                                    );
-                                                    ui.selectable_value(
-                                                        &mut settings.input_channels,
-                                                        2,
-                                                        "2 (estéreo)",
-                                                    );
-                                                });
-                                            });
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsAudioChannels),
+                                                |ui| {
+                                                    let count_text =
+                                                        settings.input_channels.to_string();
+                                                    egui::ComboBox::from_id_salt(
+                                                        "settings_input_channels",
+                                                    )
+                                                    .selected_text(tr_fmt(
+                                                        TextKey::AppSettingsAudioChannelCount,
+                                                        &[("count", count_text.as_str())],
+                                                    ))
+                                                    .width(ui.available_width())
+                                                    .show_ui(ui, |ui| {
+                                                        ui.selectable_value(
+                                                            &mut settings.input_channels,
+                                                            1,
+                                                            tr(TextKey::AppSettingsAudioMono),
+                                                        );
+                                                        ui.selectable_value(
+                                                            &mut settings.input_channels,
+                                                            2,
+                                                            tr(TextKey::AppSettingsAudioStereo),
+                                                        );
+                                                    });
+                                                },
+                                            );
                                             settings_toggle_row(
                                                 ui,
-                                                "Monitoreo",
+                                                tr(TextKey::AppSettingsAudioMonitoring),
                                                 &mut settings.input_monitoring,
                                             );
-                                            settings_row(ui, "Latencia", |ui| {
-                                                ui.add(
-                                                    egui::DragValue::new(
-                                                        &mut settings.input_latency_ms,
-                                                    )
-                                                    .speed(0.1)
-                                                    .range(-200.0..=200.0)
-                                                    .suffix(" ms"),
-                                                );
-                                            });
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsAudioLatency),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::DragValue::new(
+                                                            &mut settings.input_latency_ms,
+                                                        )
+                                                        .speed(0.1)
+                                                        .range(-200.0..=200.0)
+                                                        .suffix(" ms"),
+                                                    );
+                                                },
+                                            );
 
                                             ui.add_space(4.0);
                                             ui_kit::section_header(ui, "MIDI");
                                             settings_toggle_row(
                                                 ui,
-                                                "Entrada MIDI",
+                                                tr(TextKey::AppSettingsMidiInput),
                                                 &mut settings.midi_input_enabled,
                                             );
                                             if icon_text_button(
                                                 ui,
                                                 &self.icons.refresh,
-                                                "Actualizar puertos",
+                                                tr(TextKey::AppSettingsMidiRefreshPorts),
                                                 true,
                                             )
                                             .clicked()
@@ -11219,142 +12257,177 @@ impl KlyntoneApp {
                                                 .midi_input_port
                                                 .clone()
                                                 .unwrap_or_else(|| {
-                                                    "Primer puerto disponible".to_string()
+                                                    tr(TextKey::AppSettingsMidiFirstPort)
+                                                        .to_string()
                                                 });
-                                            settings_row(ui, "Puerto", |ui| {
-                                                egui::ComboBox::from_id_salt(
-                                                    "settings_midi_port",
-                                                )
-                                                .selected_text(selected_midi.as_str())
-                                                .width(ui.available_width())
-                                                .show_ui(ui, |ui| {
-                                                    if ui
-                                                        .selectable_label(
-                                                            settings.midi_input_port.is_none(),
-                                                            "Primer puerto disponible",
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        settings.midi_input_port = None;
-                                                    }
-                                                    for port in &midi_ports {
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsMidiPort),
+                                                |ui| {
+                                                    egui::ComboBox::from_id_salt(
+                                                        "settings_midi_port",
+                                                    )
+                                                    .selected_text(selected_midi.as_str())
+                                                    .width(ui.available_width())
+                                                    .show_ui(ui, |ui| {
                                                         if ui
                                                             .selectable_label(
-                                                                settings
-                                                                    .midi_input_port
-                                                                    .as_deref()
-                                                                    == Some(
-                                                                        port.address().as_str(),
-                                                                    ),
-                                                                port.label(),
+                                                                settings.midi_input_port.is_none(),
+                                                                tr(TextKey::AppSettingsMidiFirstPort),
                                                             )
                                                             .clicked()
                                                         {
-                                                            settings.midi_input_port =
-                                                                Some(port.address());
+                                                            settings.midi_input_port = None;
                                                         }
-                                                    }
-                                                });
-                                            });
+                                                        for port in &midi_ports {
+                                                            if ui
+                                                                .selectable_label(
+                                                                    settings
+                                                                        .midi_input_port
+                                                                        .as_deref()
+                                                                        == Some(
+                                                                            port.address().as_str(),
+                                                                        ),
+                                                                    port.label(),
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                settings.midi_input_port =
+                                                                    Some(port.address());
+                                                            }
+                                                        }
+                                                    });
+                                                },
+                                            );
                                             if midi_ports.is_empty() {
                                                 ui.label(
-                                                    RichText::new(
-                                                        "No hay puertos MIDI disponibles.",
-                                                    )
+                                                    RichText::new(tr(
+                                                        TextKey::AppSettingsMidiNoPorts,
+                                                    ))
                                                     .font(theme::font_ui(11.5))
                                                     .color(theme::palette::N7),
                                                 );
                                             }
-                                            settings_row(ui, "Cuantización", |ui| {
-                                                ui.add(
-                                                    egui::DragValue::new(
-                                                        &mut settings.midi_quantize,
-                                                    )
-                                                    .speed(0.01)
-                                                    .range(0.0625..=4.0)
-                                                    .suffix(" beats"),
-                                                );
-                                            });
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsMidiQuantize),
+                                                |ui| {
+                                                    ui.add(
+                                                        egui::DragValue::new(
+                                                            &mut settings.midi_quantize,
+                                                        )
+                                                        .speed(0.01)
+                                                        .range(0.0625..=4.0)
+                                                        .suffix(tr(
+                                                            TextKey::AppSettingsMidiBeatsSuffix,
+                                                        )),
+                                                    );
+                                                },
+                                            );
 
                                             ui.add_space(4.0);
-                                            ui_kit::section_header(ui, "Prueba");
+                                            ui_kit::section_header(
+                                                ui,
+                                                tr(TextKey::AppSettingsAudioTestSection),
+                                            );
                                             settings_toggle_row(
                                                 ui,
-                                                "Tono de prueba 440 Hz",
+                                                tr(TextKey::AppMenuTestTone),
                                                 &mut settings.test_tone,
                                             );
                                         }
                                         SettingsSection::Video => {
-                                            ui_kit::section_header(ui, "Monitor de video");
-                                            settings_row(ui, "Posición", |ui| {
-                                                egui::ComboBox::from_id_salt(
-                                                    "settings_video_position",
-                                                )
-                                                .selected_text(settings.video_panel.label())
-                                                .width(ui.available_width())
-                                                .show_ui(ui, |ui| {
-                                                    for position in VideoPanelPosition::all() {
-                                                        ui.selectable_value(
-                                                            &mut settings.video_panel,
-                                                            position,
-                                                            position.label(),
-                                                        );
-                                                    }
-                                                });
-                                            });
-                                            settings_row(ui, "Tamaño", |ui| {
-                                                panel_slider(
-                                                    ui,
-                                                    &mut settings.video_panel_size,
-                                                    120.0..=900.0,
-                                                    " px",
-                                                    0,
-                                                    320.0,
-                                                );
-                                            });
+                                            ui_kit::section_header(
+                                                ui,
+                                                tr(TextKey::AppMenuVideoMonitor),
+                                            );
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsVideoPosition),
+                                                |ui| {
+                                                    egui::ComboBox::from_id_salt(
+                                                        "settings_video_position",
+                                                    )
+                                                    .selected_text(video_panel_label(
+                                                        settings.video_panel,
+                                                    ))
+                                                    .width(ui.available_width())
+                                                    .show_ui(ui, |ui| {
+                                                        for position in VideoPanelPosition::all() {
+                                                            ui.selectable_value(
+                                                                &mut settings.video_panel,
+                                                                position,
+                                                                video_panel_label(position),
+                                                            );
+                                                        }
+                                                    });
+                                                },
+                                            );
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsVideoSize),
+                                                |ui| {
+                                                    panel_slider(
+                                                        ui,
+                                                        &mut settings.video_panel_size,
+                                                        120.0..=900.0,
+                                                        " px",
+                                                        0,
+                                                        320.0,
+                                                    );
+                                                },
+                                            );
                                             ui.add_space(4.0);
                                             ui.label(
-                                                RichText::new(
-                                                    "El tamaño también se puede ajustar arrastrando \
-                                                     el borde del monitor en la ventana principal.",
-                                                )
+                                                RichText::new(tr(
+                                                    TextKey::AppSettingsVideoSizeHint,
+                                                ))
                                                 .font(theme::font_ui(11.5))
                                                 .color(theme::palette::N7),
                                             );
                                         }
                                         SettingsSection::Plugins => {
-                                            ui_kit::section_header(ui, "Ventanas de plugins");
+                                            ui_kit::section_header(
+                                                ui,
+                                                tr(TextKey::AppSettingsPluginsWindows),
+                                            );
                                             settings_toggle_row(
                                                 ui,
-                                                "Flotar editores",
+                                                tr(TextKey::AppSettingsPluginsFloatEditors),
                                                 &mut settings.native_plugin_windows_float,
                                             );
                                             ui.label(
-                                                RichText::new(
-                                                    "Fallback Hyprland para flotar los editores de \
-                                                     plugins; los hints X11 se aplican siempre.",
-                                                )
+                                                RichText::new(tr(
+                                                    TextKey::AppSettingsPluginsFloatHint,
+                                                ))
                                                 .font(theme::font_ui(11.5))
                                                 .color(theme::palette::N7),
                                             );
                                         }
                                         SettingsSection::Appearance => {
-                                            ui_kit::section_header(ui, "Piano roll");
-                                            settings_row(ui, "Ventana flotante", |ui| {
-                                                ui.label(ui_kit::data_label(
-                                                    format!(
-                                                        "{:.0} × {:.0}",
-                                                        settings.piano_roll_float_size[0],
-                                                        settings.piano_roll_float_size[1]
-                                                    ),
-                                                    theme::palette::N8,
-                                                ));
-                                            });
+                                            ui_kit::section_header(
+                                                ui,
+                                                tr(TextKey::AppSettingsAppearancePianoRoll),
+                                            );
+                                            settings_row(
+                                                ui,
+                                                tr(TextKey::AppSettingsAppearanceFloatingWindow),
+                                                |ui| {
+                                                    ui.label(ui_kit::data_label(
+                                                        format!(
+                                                            "{:.0} × {:.0}",
+                                                            settings.piano_roll_float_size[0],
+                                                            settings.piano_roll_float_size[1]
+                                                        ),
+                                                        theme::palette::N8,
+                                                    ));
+                                                },
+                                            );
                                             ui.add_space(4.0);
                                             if ui_kit::button(
                                                 ui,
                                                 ui_kit::ButtonKind::Secondary,
-                                                "Restablecer tamaño",
+                                                tr(TextKey::AppSettingsAppearanceResetSize),
                                             )
                                             .clicked()
                                             {
@@ -11363,39 +12436,71 @@ impl KlyntoneApp {
                                             }
                                             ui.add_space(8.0);
                                             ui.label(
-                                                RichText::new(
-                                                    "El tamaño se recuerda la próxima vez que \
-                                                     abras el piano roll flotante.",
-                                                )
+                                                RichText::new(tr(
+                                                    TextKey::AppSettingsAppearanceSizeHint,
+                                                ))
                                                 .font(theme::font_ui(11.5))
                                                 .color(theme::palette::N7),
                                             );
                                         }
-                                        SettingsSection::Shortcuts => {
-                                            ui_kit::section_header(ui, "Atajos de teclado");
+                                        SettingsSection::Language => {
+                                            ui_kit::section_header(
+                                                ui,
+                                                tr(TextKey::LangSettingsLabel),
+                                            );
                                             ui.label(
-                                                RichText::new(
-                                                    "Ctrl+K abre la búsqueda de comandos. Estos \
-                                                     atajos funcionan en cualquier momento.",
+                                                RichText::new(tr(TextKey::LangSettingsHint))
+                                                    .font(theme::font_ui(11.5))
+                                                    .color(theme::palette::N7),
+                                            );
+                                            ui.add_space(8.0);
+                                            let current_lang = klyntone_i18n::current_language();
+                                            let mut chosen_lang = None;
+                                            for lang in Language::ALL {
+                                                if settings_language_row(
+                                                    ui,
+                                                    lang,
+                                                    self.language_badge(lang),
+                                                    lang == current_lang,
                                                 )
+                                                .clicked()
+                                                {
+                                                    chosen_lang = Some(lang);
+                                                }
+                                                ui.add_space(4.0);
+                                            }
+                                            if let Some(lang) = chosen_lang {
+                                                self.apply_language(lang, true);
+                                                settings.language = Some(lang);
+                                            }
+                                        }
+                                        SettingsSection::Shortcuts => {
+                                            ui_kit::section_header(
+                                                ui,
+                                                tr(TextKey::AppSettingsShortcutsHeading),
+                                            );
+                                            ui.label(
+                                                RichText::new(tr(
+                                                    TextKey::AppSettingsShortcutsHint,
+                                                ))
                                                 .font(theme::font_ui(11.5))
                                                 .color(theme::palette::N7),
                                             );
                                             ui.add_space(4.0);
                                             settings_shortcut_row(
                                                 ui,
-                                                "Buscar comandos",
+                                                tr(TextKey::AppPaletteTitle),
                                                 "Ctrl+K",
                                             );
                                             for command in
                                                 COMMANDS.iter().filter(|command| {
-                                                    command.shortcut.is_some()
+                                                    command.shortcut_label().is_some()
                                                 })
                                             {
-                                                if let Some(shortcut) = command.shortcut {
+                                                if let Some(shortcut) = command.shortcut_label() {
                                                     settings_shortcut_row(
                                                         ui,
-                                                        command.name,
+                                                        command.name(),
                                                         shortcut,
                                                     );
                                                 }
@@ -11407,9 +12512,17 @@ impl KlyntoneApp {
                     );
                 });
                 dialog_footer(ui, |ui| {
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Primary, "Guardar").clicked() {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Primary,
+                        tr(TextKey::AppCommonSave),
+                    )
+                    .clicked()
+                    {
                         self.settings = settings.clone();
-                        self.settings.save();
+                        if self.persist_settings {
+                            self.settings.save();
+                        }
                         self.monitor.position = settings.video_panel;
                         if let Some(handle) = &self.handle {
                             handle.set_test_tone(settings.test_tone);
@@ -11418,7 +12531,7 @@ impl KlyntoneApp {
                             self.input_engine = None;
                             self.input_handle = None;
                         }
-                        self.set_status("Ajustes guardados");
+                        self.set_status(tr(TextKey::AppSettingsSaved));
                     }
                 });
             });
@@ -11447,7 +12560,7 @@ impl KlyntoneApp {
         let mut accept = false;
         let mut cancel = false;
 
-        dialog_window("Exportar audio")
+        dialog_window_with_id("export_audio", tr(TextKey::AppExportTitle))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -11455,9 +12568,9 @@ impl KlyntoneApp {
                 ui.set_width(400.0);
 
                 ui.horizontal(|ui| {
-                    ui.label("Formato");
+                    ui.label(tr(TextKey::AppExportFormat));
                     egui::ComboBox::from_id_salt("export_format")
-                        .selected_text(draft.format.label())
+                        .selected_text(export_format_label(draft.format))
                         .width(250.0)
                         .show_ui(ui, |ui| {
                             for format in ExportFormat::ALL {
@@ -11466,12 +12579,12 @@ impl KlyntoneApp {
                                     let response = ui.selectable_value(
                                         &mut draft.format,
                                         format,
-                                        format.label(),
+                                        export_format_label(format),
                                     );
                                     if !available {
-                                        let _ = response.on_disabled_hover_text(format!(
-                                            "El codificador para {} no está disponible en el ffmpeg del sistema",
-                                            format.filter_name()
+                                        let _ = response.on_disabled_hover_text(tr_fmt(
+                                            TextKey::AppExportEncoderUnavailable,
+                                            &[("format", format.filter_name())],
                                         ));
                                     }
                                 });
@@ -11480,11 +12593,17 @@ impl KlyntoneApp {
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label("Muestreo");
+                    ui.label(tr(TextKey::AppExportSampleRate));
+                    let project_rate_text = project_rate.to_string();
                     let selected = draft
                         .sample_rate
                         .map(|rate| format!("{rate} Hz"))
-                        .unwrap_or_else(|| format!("Del proyecto ({project_rate} Hz)"));
+                        .unwrap_or_else(|| {
+                            tr_fmt(
+                                TextKey::AppExportProjectSampleRate,
+                                &[("rate", project_rate_text.as_str())],
+                            )
+                        });
                     egui::ComboBox::from_id_salt("export_sample_rate")
                         .selected_text(selected)
                         .width(250.0)
@@ -11492,7 +12611,10 @@ impl KlyntoneApp {
                             if ui
                                 .selectable_label(
                                     draft.sample_rate.is_none(),
-                                    format!("Del proyecto ({project_rate} Hz)"),
+                                    tr_fmt(
+                                        TextKey::AppExportProjectSampleRate,
+                                        &[("rate", project_rate_text.as_str())],
+                                    ),
                                 )
                                 .clicked()
                             {
@@ -11512,20 +12634,20 @@ impl KlyntoneApp {
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label("Canales");
+                    ui.label(tr(TextKey::AppExportChannels));
                     egui::ComboBox::from_id_salt("export_channels")
-                        .selected_text(draft.channels.label())
+                        .selected_text(export_channels_label(draft.channels))
                         .width(250.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut draft.channels,
                                 ExportChannels::Stereo,
-                                ExportChannels::Stereo.label(),
+                                export_channels_label(ExportChannels::Stereo),
                             );
                             ui.selectable_value(
                                 &mut draft.channels,
                                 ExportChannels::Mono,
-                                ExportChannels::Mono.label(),
+                                export_channels_label(ExportChannels::Mono),
                             );
                         });
                 });
@@ -11533,7 +12655,7 @@ impl KlyntoneApp {
                 match draft.format {
                     ExportFormat::Ogg | ExportFormat::Mp3 => {
                         ui.horizontal(|ui| {
-                            ui.label("Calidad");
+                            ui.label(tr(TextKey::AppExportQuality));
                             egui::ComboBox::from_id_salt("export_bitrate")
                                 .selected_text(format!("{} kbps", draft.bitrate_kbps))
                                 .width(250.0)
@@ -11554,7 +12676,7 @@ impl KlyntoneApp {
                                 &mut draft.flac_compression_level,
                                 0..=MAX_FLAC_COMPRESSION,
                             )
-                            .text("Compresión FLAC"),
+                            .text(tr(TextKey::AppExportFlacCompression)),
                         );
                     }
                     ExportFormat::Wav16
@@ -11563,14 +12685,14 @@ impl KlyntoneApp {
                 }
 
                 ui.add_space(4.0);
-                ui.checkbox(&mut draft.normalize, "Normalizar pico a -1 dBFS");
+                ui.checkbox(&mut draft.normalize, tr(TextKey::AppExportNormalize));
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(
                         "{} · {} Hz · {}",
-                        draft.format.label(),
+                        export_format_label(draft.format),
                         draft.resolved_sample_rate(project_rate),
-                        draft.channels.label()
+                        export_channels_label(draft.channels)
                     ))
                     .small()
                     .color(theme::TEXT_DIM),
@@ -11580,22 +12702,32 @@ impl KlyntoneApp {
                     let format_available = draft.format.is_available(support);
                     let can_export = has_audio && format_available;
                     let export = ui.add_enabled_ui(can_export, |ui| {
-                        ui_kit::button(ui, ui_kit::ButtonKind::Primary, "Exportar")
+                        ui_kit::button(
+                            ui,
+                            ui_kit::ButtonKind::Primary,
+                            tr(TextKey::AppExportExportBtn),
+                        )
                     });
                     if export.inner.clicked() {
                         accept = true;
                     }
                     if !format_available {
-                        let _ = export.response.on_disabled_hover_text(format!(
-                            "El codificador para {} no está disponible en el ffmpeg del sistema",
-                            draft.format.filter_name()
+                        let _ = export.response.on_disabled_hover_text(tr_fmt(
+                            TextKey::AppExportEncoderUnavailable,
+                            &[("format", draft.format.filter_name())],
                         ));
                     } else if !has_audio {
                         let _ = export
                             .response
-                            .on_disabled_hover_text("No hay audio en el proyecto");
+                            .on_disabled_hover_text(tr(TextKey::AppExportNoAudio));
                     }
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Secondary,
+                        tr(TextKey::AppCommonCancel),
+                    )
+                    .clicked()
+                    {
                         cancel = true;
                     }
                 });
@@ -11617,15 +12749,15 @@ impl KlyntoneApp {
             return;
         };
         let progress = job.progress.clamp(0.0, 1.0);
-        let stage = job.stage.label();
+        let stage = export_stage_label(job.stage);
         let mut cancel = false;
         let _ = egui::Modal::new(egui::Id::unique("klyntone-export-progress"))
             .frame(dialog_frame())
             .show(ctx, |ui| {
                 ui.set_width(400.0);
-                ui.heading("Exportando audio");
+                ui.heading(tr(TextKey::AppExportProgressTitle));
                 ui.add_space(4.0);
-                ui.label(format!("«{}»", job.name));
+                ui.label(&job.name);
                 ui.label(RichText::new(stage).small().color(theme::TEXT_DIM));
                 ui.add_space(8.0);
                 ui.add(
@@ -11645,11 +12777,11 @@ impl KlyntoneApp {
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(tr(TextKey::AppCommonCancel)).clicked() {
                         cancel = true;
                     }
                     ui.label(
-                        RichText::new("La UI sigue disponible mientras se exporta.")
+                        RichText::new(tr(TextKey::AppExportProgressHint))
                             .small()
                             .color(theme::TEXT_DIM),
                     );
@@ -11657,7 +12789,7 @@ impl KlyntoneApp {
             });
         if cancel {
             job.cancel();
-            self.set_status("Cancelando exportación…");
+            self.set_status(tr(TextKey::AppExportCancelling));
         }
     }
 
@@ -11666,16 +12798,19 @@ impl KlyntoneApp {
             return;
         }
         let mut open = true;
-        dialog_window("Acerca de Klyntone")
+        dialog_window_with_id("about", tr(TextKey::AppAboutTitle))
             .open(&mut open)
             .resizable(false)
             .show(ctx, |ui| {
                 ui.heading("Klyntone");
-                ui.label(format!("Versión {}", env!("CARGO_PKG_VERSION")));
-                ui.label("Editor de audio multipista con video integrado.");
-                ui.label("Licencia GPL-3.0-or-later.");
+                ui.label(tr_fmt(
+                    TextKey::AppAboutVersion,
+                    &[("version", env!("CARGO_PKG_VERSION"))],
+                ));
+                ui.label(tr(TextKey::AppAboutDescription));
+                ui.label(tr(TextKey::AppAboutLicense));
                 ui.separator();
-                ui.label("Hecho con Rust, egui, cpal y FFmpeg.");
+                ui.label(tr(TextKey::AppAboutBuiltWith));
             });
         self.show_about = open;
     }
@@ -11690,9 +12825,9 @@ impl KlyntoneApp {
             .frame(dialog_frame())
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.heading(job.kind.heading());
+                ui.heading(import_kind_heading(job.kind));
                 ui.add_space(4.0);
-                ui.label(format!("«{}»", job.name));
+                ui.label(&job.name);
                 ui.add_space(8.0);
                 ui.add(
                     egui::ProgressBar::new(progress)
@@ -11711,11 +12846,11 @@ impl KlyntoneApp {
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(tr(TextKey::AppCommonCancel)).clicked() {
                         cancel = true;
                     }
                     ui.label(
-                        RichText::new("La UI sigue disponible mientras se decodifica.")
+                        RichText::new(tr(TextKey::AppImportProgressHint))
                             .small()
                             .color(theme::TEXT_DIM),
                     );
@@ -11723,7 +12858,7 @@ impl KlyntoneApp {
             });
         if cancel {
             job.cancel();
-            self.set_status("Cancelando importación…");
+            self.set_status(tr(TextKey::AppImportCancelling));
         }
     }
 
@@ -11732,13 +12867,16 @@ impl KlyntoneApp {
             return;
         };
         let progress = job.progress.clamp(0.0, 1.0);
-        let stage = job.stage.label();
+        let stage = project_load_stage_label(&job.stage);
         let mut cancel = false;
         let _ = egui::Modal::new(egui::Id::unique("klyntone-project-load-progress"))
             .frame(dialog_frame())
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.heading(format!("Abriendo «{}»…", job.name));
+                ui.heading(tr_fmt(
+                    TextKey::AppProjectLoadHeading,
+                    &[("name", job.name.as_str())],
+                ));
                 ui.add_space(4.0);
                 ui.label(&stage);
                 ui.add_space(8.0);
@@ -11759,21 +12897,19 @@ impl KlyntoneApp {
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
+                    if ui.button(tr(TextKey::AppCommonCancel)).clicked() {
                         cancel = true;
                     }
                     ui.label(
-                        RichText::new(
-                            "La UI sigue disponible. Si cancelás, el proyecto actual no cambia.",
-                        )
-                        .small()
-                        .color(theme::TEXT_DIM),
+                        RichText::new(tr(TextKey::AppProjectLoadProgressHint))
+                            .small()
+                            .color(theme::TEXT_DIM),
                     );
                 });
             });
         if cancel {
             job.cancel();
-            self.set_status("Cancelando apertura…");
+            self.set_status(tr(TextKey::AppProjectLoadCancelling));
         }
     }
 
@@ -11782,20 +12918,30 @@ impl KlyntoneApp {
             return;
         }
         let mut open = true;
-        dialog_window("Cambios sin guardar")
+        dialog_window_with_id("confirm_new", tr(TextKey::AppConfirmNewTitle))
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.label("El proyecto tiene cambios sin guardar.");
+                ui.label(tr(TextKey::AppConfirmNewBody));
                 dialog_footer(ui, |ui| {
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Danger, "Descartar y crear nuevo")
-                        .clicked()
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Danger,
+                        tr(TextKey::AppConfirmNewDiscard),
+                    )
+                    .clicked()
                     {
                         self.confirm_new = false;
                         self.new_project();
                     }
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Secondary,
+                        tr(TextKey::AppCommonCancel),
+                    )
+                    .clicked()
+                    {
                         self.confirm_new = false;
                     }
                 });
@@ -11811,7 +12957,7 @@ impl KlyntoneApp {
         let mut open = true;
         let mut accept = false;
         let mut cancel = false;
-        dialog_window("Renombrar pista")
+        dialog_window_with_id("rename_track", tr(TextKey::AppRenameTrackTitle))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -11825,10 +12971,18 @@ impl KlyntoneApp {
                     accept = true;
                 }
                 dialog_footer(ui, |ui| {
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Primary, "Aceptar").clicked() {
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Primary, tr(TextKey::AppCommonOk))
+                        .clicked()
+                    {
                         accept = true;
                     }
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Secondary,
+                        tr(TextKey::AppCommonCancel),
+                    )
+                    .clicked()
+                    {
                         cancel = true;
                     }
                 });
@@ -11847,10 +13001,10 @@ impl KlyntoneApp {
     fn rename_track_now(&mut self, track: TrackId, name: String) {
         let name = name.trim().to_string();
         if name.is_empty() {
-            self.set_status("El nombre de la pista no puede estar vacío");
+            self.set_status(tr(TextKey::AppRenameTrackEmptyError));
             return;
         }
-        let result = self.history.edit("Renombrar pista", |project| {
+        let result = self.history.edit(tr(TextKey::AppRenameTrackHistory), |project| {
             let Some(slot) = project.track_mut(track) else {
                 return Err(ProjectError::TrackNotFound(track));
             };
@@ -11858,8 +13012,14 @@ impl KlyntoneApp {
             Ok(())
         });
         match result {
-            Ok(()) => self.set_status("Pista renombrada"),
-            Err(error) => self.set_status(format!("No se pudo renombrar: {error}")),
+            Ok(()) => self.set_status(tr(TextKey::AppRenameTrackRenamed)),
+            Err(error) => {
+                let err_text = error.to_string();
+                self.set_status(tr_fmt(
+                    TextKey::AppRenameTrackError,
+                    &[("error", err_text.as_str())],
+                ));
+            }
         }
     }
 
@@ -11873,23 +13033,37 @@ impl KlyntoneApp {
         };
         let name = track.name.clone();
         let clips = track.clips.len() + track.midi_clips.len();
+        let clips_text = clips.to_string();
         let mut open = true;
         let mut confirm = false;
         let mut cancel = false;
-        dialog_window("Eliminar pista")
+        dialog_window_with_id("delete_track", tr(TextKey::AppDeleteTrackTitle))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.label(format!(
-                    "La pista «{name}» tiene {clips} clip(s). ¿Eliminarla junto con sus clips?"
+                ui.label(tr_fmt(
+                    TextKey::AppDeleteTrackBody,
+                    &[("name", name.as_str()), ("count", clips_text.as_str())],
                 ));
-                ui.label("Podés deshacerlo con Ctrl+Z.");
+                ui.label(tr(TextKey::AppDeleteTrackUndoHint));
                 dialog_footer(ui, |ui| {
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Danger, "Eliminar").clicked() {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Danger,
+                        tr(TextKey::AppCommonDelete),
+                    )
+                    .clicked()
+                    {
                         confirm = true;
                     }
-                    if ui_kit::button(ui, ui_kit::ButtonKind::Secondary, "Cancelar").clicked() {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Secondary,
+                        tr(TextKey::AppCommonCancel),
+                    )
+                    .clicked()
+                    {
                         cancel = true;
                     }
                 });
@@ -11898,6 +13072,126 @@ impl KlyntoneApp {
             self.delete_track_now(track_id);
         } else if cancel || !open {
             self.confirm_delete_track = None;
+        }
+    }
+
+    fn show_first_run_language_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_first_run_language {
+            return;
+        }
+
+        let screen = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("klyntone-first-run-language-scrim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let _ = ui.allocate_rect(screen, Sense::click_and_drag());
+                ui.painter().rect_filled(
+                    screen,
+                    CornerRadius::ZERO,
+                    Color32::from_black_alpha(175),
+                );
+            });
+
+        let selected = self.first_run_selected_language;
+        let detected = self.first_run_detected_language;
+        let mut confirm = ctx.input(|input| input.key_pressed(egui::Key::Enter));
+
+        let logo_size = self.icons.logo.size();
+        let logo_aspect = logo_size[0] as f32 / logo_size[1].max(1) as f32;
+
+        egui::Window::new("first_run_language_modal")
+            .id(egui::Id::unique("klyntone-first-run-language"))
+            .order(egui::Order::Foreground)
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .frame(dialog_frame())
+            .show(ctx, |ui| {
+                ui.set_width(508.0);
+
+                // Header row: logo + globe + neutral multilingual heading.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let logo_h = 16.0;
+                    let (logo_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(logo_h * logo_aspect, logo_h),
+                        Sense::hover(),
+                    );
+                    paint_icon(ui.painter(), &self.icons.logo, logo_rect, Color32::WHITE);
+                    icon_label(ui, &self.icons.globe, 16.0, theme::palette::A400);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "Choose language · Choisissez la langue · Elige tu idioma · 选择语言",
+                            )
+                            .font(theme::font_ui_semibold(13.5))
+                            .color(theme::palette::N9),
+                        )
+                        .wrap(),
+                    );
+                });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr_lang(selected, TextKey::WelcomeSubtitle))
+                        .font(theme::font_ui(12.5))
+                        .color(theme::palette::N7),
+                );
+                ui.add_space(14.0);
+
+                // 2x2 grid of large clickable language cards.
+                let gap = 12.0;
+                let card_size = egui::vec2((508.0 - gap) / 2.0, 86.0);
+                for row in Language::ALL.chunks(2) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &lang in row {
+                            let resp = first_run_language_card(
+                                ui,
+                                card_size,
+                                lang,
+                                self.language_badge(lang),
+                                lang == selected,
+                                lang == detected,
+                            );
+                            if resp.clicked() {
+                                self.first_run_selected_language = lang;
+                                klyntone_i18n::set_language(lang);
+                            }
+                            if resp.double_clicked() {
+                                self.first_run_selected_language = lang;
+                                confirm = true;
+                            }
+                        }
+                    });
+                    ui.add_space(gap);
+                }
+
+                ui.label(
+                    RichText::new(tr_lang(self.first_run_selected_language, TextKey::WelcomeCanChangeLater))
+                        .font(theme::font_ui(11.5))
+                        .color(theme::palette::N7),
+                );
+
+                dialog_footer(ui, |ui| {
+                    if ui_kit::button(
+                        ui,
+                        ui_kit::ButtonKind::Primary,
+                        tr_lang(self.first_run_selected_language, TextKey::WelcomeContinue),
+                    )
+                    .clicked()
+                    {
+                        confirm = true;
+                    }
+                });
+            });
+
+        if confirm {
+            self.confirm_first_run_language();
         }
     }
 }
@@ -11944,7 +13238,7 @@ impl eframe::App for KlyntoneApp {
         if let Some(handle) = &self.handle
             && handle.processor_error()
         {
-            self.master_fx_error = Some("un plugin del master devolvió un error".to_string());
+            self.master_fx_error = Some(tr(TextKey::PanelStatusMasterPluginError).to_string());
             handle.clear_processor_error();
         }
 
@@ -11961,7 +13255,7 @@ impl eframe::App for KlyntoneApp {
                 Err(TryRecvError::Disconnected) => {
                     self.plugin_render_rx = None;
                     self.plugin_render_in_flight = false;
-                    self.set_status("El proceso del plugin terminó inesperadamente");
+                    self.set_status(tr(TextKey::PanelStatusPluginProcessCrashed));
                 }
             }
         }
@@ -11979,7 +13273,7 @@ impl eframe::App for KlyntoneApp {
                 Err(TryRecvError::Disconnected) => {
                     self.vsti_render_rx = None;
                     self.vsti_render_in_flight = false;
-                    self.set_status("El proceso VSTi terminó inesperadamente");
+                    self.set_status(tr(TextKey::PanelStatusVstiProcessCrashed));
                 }
             }
         }
@@ -12092,6 +13386,7 @@ impl eframe::App for KlyntoneApp {
         self.drain_piano_roll_preview();
         self.show_command_palette(&ctx);
         self.show_toasts(&ctx);
+        self.show_first_run_language_modal(&ctx);
 
         if let Some(handle) = &self.handle {
             handle.set_test_tone(self.settings.test_tone);
@@ -12179,21 +13474,69 @@ fn toast_kind_for(message: &str) -> ToastKind {
     let is_error = [
         "no se pudo",
         "error",
-        "falló",
         "fallo",
-        "terminó inesperadamente",
-        "no está",
-        "no se encontró",
+        "termino inesperadamente",
+        "interrumpio inesperadamente",
+        "no esta",
+        "no se encontro",
         "deshabilitado",
-        "inválid",
+        "invalid",
+        "could not",
+        "failed",
+        "exited unexpectedly",
+        "interrupted unexpectedly",
+        "not found",
+        "unavailable",
+        "disabled",
+        "impossible",
+        "erreur",
+        "echec",
+        "echoue",
+        "introuvable",
+        "inattendue",
+        "desactive",
+        "n'est pas",
+        "错误",
+        "失败",
+        "无法",
+        "不能为空",
+        "意外",
+        "中断",
+        "已禁用",
+        "不可用",
+        "未找到",
+        "不存在",
     ]
     .iter()
     .any(|needle| message.contains(needle));
     if is_error {
         ToastKind::Error
-    } else if ["falta", "no hay", "sin pista", "advertencia"]
-        .iter()
-        .any(|needle| message.contains(needle))
+    } else if [
+        "falta",
+        "no hay",
+        "sin pista",
+        "advertencia",
+        "ya hay",
+        "no tiene",
+        "silenciad",
+        "missing",
+        "warning",
+        "already",
+        "no instrument",
+        "is muted",
+        "avertissement",
+        "aucun",
+        "deja",
+        "sourdine",
+        "警告",
+        "没有",
+        "缺少",
+        "已有",
+        "已静音",
+        "未加载",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
     {
         ToastKind::Warning
     } else {
@@ -12256,7 +13599,7 @@ fn command_row(
 
     // Right side: shortcut chip, then category (or the unavailable reason).
     let mut right = rect.right() - 12.0;
-    if let Some(shortcut) = command.shortcut {
+    if let Some(shortcut) = command.shortcut_label() {
         let text_color = if available {
             theme::palette::N8
         } else {
@@ -12308,10 +13651,11 @@ fn command_row(
     } else {
         theme::palette::N7.gamma_multiply(0.5)
     };
+    let command_name = command.name();
     paint_command_name(
         painter,
         egui::pos2(rect.left() + 38.0, rect.center().y),
-        command.name,
+        command_name,
         needle,
         name_color,
         match_color,
@@ -12321,7 +13665,7 @@ fn command_row(
     if response.has_focus() {
         ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
     }
-    response.on_hover_text(reason.unwrap_or(command.name))
+    response.on_hover_text(reason.unwrap_or(command_name))
 }
 
 /// Paints a command name, coloring the matched substring in `a300` (§7.3).
@@ -12421,11 +13765,10 @@ fn dialog_title_atom(title: &str) -> egui::Atom<'static> {
     })
 }
 
-/// A styled dialog window. Callers keep their own `open` handling; the frame,
-/// title size and radius come from §7.14.
-fn dialog_window(title: &str) -> egui::Window<'static> {
+/// A styled dialog window with a stable ID independent of the localized title.
+fn dialog_window_with_id(id: &'static str, title: &str) -> egui::Window<'static> {
     egui::Window::new(dialog_title_atom(title))
-        .id(egui::Id::unique(("klyntone-dialog", title)))
+        .id(egui::Id::unique(("klyntone-dialog-stable", id)))
         .collapsible(false)
         .frame(dialog_frame())
         .title_frame(dialog_title_frame())
@@ -12807,7 +14150,7 @@ fn settings_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::U
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         ui.allocate_ui_with_layout(
-            egui::vec2(112.0, 28.0),
+            egui::vec2(168.0, 28.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.label(
@@ -12907,6 +14250,487 @@ fn chrome_menu_button<R>(
 
     let _ = egui::Popup::menu(&response).show(content);
     response
+}
+
+/// Menu bar item with a 14px monochrome icon to the left of the label.
+fn chrome_menu_button_with_icon<R>(
+    ui: &mut egui::Ui,
+    icon: &egui::TextureHandle,
+    label: &str,
+    tooltip: Option<&str>,
+    content: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        theme::font_ui_medium(12.5),
+        theme::palette::N8,
+    );
+    let icon_size = 14.0;
+    let gap = 6.0;
+    let size = egui::vec2(10.0 + icon_size + gap + galley.size().x + 10.0, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let popup_id = egui::Popup::default_response_id(&response);
+    let open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (bg, fg) = if open {
+        (theme::palette::A800, theme::palette::A200)
+    } else if pressed {
+        (theme::palette::A700, theme::palette::A200)
+    } else if hovered {
+        (theme::palette::N4, theme::palette::N9)
+    } else {
+        (Color32::TRANSPARENT, theme::palette::N8)
+    };
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if bg.a() > 0 {
+            painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), bg);
+        }
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 10.0, rect.center().y - icon_size / 2.0),
+            Vec2::splat(icon_size),
+        );
+        paint_icon(painter, icon, icon_rect, fg);
+        let galley = painter.layout_no_wrap(label.to_owned(), theme::font_ui_medium(12.5), fg);
+        painter.galley(
+            egui::pos2(
+                icon_rect.right() + gap,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            fg,
+        );
+    }
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, label));
+
+    let _ = egui::Popup::menu(&response).show(content);
+    if let Some(tip) = tooltip {
+        response.on_hover_text(tip)
+    } else {
+        response
+    }
+}
+
+fn menu_width_for(ui: &egui::Ui, min_width: f32, entries: &[(&str, Option<&str>)]) -> f32 {
+    let painter = ui.painter();
+    let mut width = min_width;
+    for &(label, shortcut) in entries {
+        let label_w = painter
+            .layout_no_wrap(label.to_owned(), theme::font_ui(12.5), theme::palette::N8)
+            .size()
+            .x;
+        let shortcut_w = shortcut
+            .map(|s| {
+                painter
+                    .layout_no_wrap(s.to_owned(), theme::font_data(11.0), theme::palette::N7)
+                    .size()
+                    .x
+                    + 20.0
+            })
+            .unwrap_or(0.0);
+        width = width.max(42.0 + label_w + shortcut_w + 16.0);
+    }
+    width
+}
+
+fn language_menu_width(ui: &egui::Ui, min_width: f32, heading: &str) -> f32 {
+    let painter = ui.painter();
+    let heading_w = painter
+        .layout_no_wrap(
+            heading.to_uppercase(),
+            theme::font_ui_semibold(9.5),
+            theme::palette::N7,
+        )
+        .size()
+        .x
+        + 24.0;
+    let mut width = min_width.max(heading_w);
+    for lang in Language::ALL {
+        let name_w = painter
+            .layout_no_wrap(
+                lang.native_name().to_owned(),
+                theme::font_ui(12.5),
+                theme::palette::N8,
+            )
+            .size()
+            .x;
+        let code_w = painter
+            .layout_no_wrap(
+                lang.code().to_owned(),
+                theme::font_data(11.0),
+                theme::palette::N7,
+            )
+            .size()
+            .x;
+        width = width.max(46.0 + name_w + 20.0 + code_w + 16.0);
+    }
+    width
+}
+
+/// A 28px language dropdown row with selection dot, un-tinted neutral badge,
+/// native endonym, and right-aligned monospace language code.
+fn language_menu_entry(
+    ui: &mut egui::Ui,
+    width: f32,
+    lang: Language,
+    badge: &egui::TextureHandle,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let (bg, fg) = if pressed {
+        (theme::palette::A700, theme::palette::A200)
+    } else if hovered {
+        (theme::palette::N4, theme::palette::N9)
+    } else if selected {
+        (theme::palette::A800.gamma_multiply(0.5), theme::palette::A100)
+    } else {
+        (Color32::TRANSPARENT, theme::palette::N8)
+    };
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if bg.a() > 0 {
+            painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), bg);
+        }
+        if selected {
+            painter.circle_filled(
+                egui::pos2(rect.left() + 10.0, rect.center().y),
+                2.5,
+                theme::palette::A500,
+            );
+        }
+        let badge_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 27.0, rect.center().y),
+            egui::vec2(22.0, 15.0),
+        );
+        paint_badge(painter, badge, badge_rect);
+        let galley = painter.layout_no_wrap(
+            lang.native_name().to_owned(),
+            theme::font_ui(12.5),
+            fg,
+        );
+        painter.galley(
+            egui::pos2(rect.left() + 46.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            fg,
+        );
+        let code_color = if selected {
+            theme::palette::A200
+        } else {
+            theme::palette::N7
+        };
+        let code_galley = painter.layout_no_wrap(
+            lang.code().to_owned(),
+            theme::font_data(11.0),
+            code_color,
+        );
+        painter.galley(
+            egui::pos2(
+                rect.right() - 10.0 - code_galley.size().x,
+                rect.center().y - code_galley.size().y / 2.0,
+            ),
+            code_galley,
+            code_color,
+        );
+    }
+
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, lang.native_name())
+    });
+    response
+}
+
+fn first_run_language_card(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    lang: Language,
+    badge: &egui::TextureHandle,
+    selected: bool,
+    is_detected: bool,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = response.hovered();
+    let (bg, border, border_width, fg) = if selected {
+        (
+            theme::palette::A800,
+            theme::palette::A500,
+            1.5,
+            theme::palette::A100,
+        )
+    } else if hovered {
+        (
+            theme::palette::N4,
+            theme::palette::N6,
+            1.0,
+            theme::palette::N9,
+        )
+    } else {
+        (
+            theme::palette::N3,
+            theme::palette::N5,
+            1.0,
+            theme::palette::N8,
+        )
+    };
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(theme::radius::PANEL), bg);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(theme::radius::PANEL),
+            Stroke::new(border_width, border),
+            egui::StrokeKind::Inside,
+        );
+        let badge_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 36.0, rect.center().y),
+            egui::vec2(44.0, 30.0),
+        );
+        paint_badge(painter, badge, badge_rect);
+
+        let text_left = badge_rect.right() + 14.0;
+        let name_galley = painter.layout_no_wrap(
+            lang.native_name().to_owned(),
+            theme::font_ui_semibold(15.0),
+            fg,
+        );
+        let name_y = if is_detected {
+            rect.center().y - name_galley.size().y - 2.0
+        } else {
+            rect.center().y - name_galley.size().y / 2.0
+        };
+        painter.galley(egui::pos2(text_left, name_y), name_galley, fg);
+
+        if is_detected {
+            let pill_label = tr_lang(lang, TextKey::WelcomeDetectedBadge);
+            let pill_fg = if selected {
+                theme::palette::A200
+            } else {
+                theme::palette::N8
+            };
+            let pill_bg = if selected {
+                theme::palette::A900
+            } else {
+                theme::palette::N2
+            };
+            let pill_galley = painter.layout_no_wrap(
+                pill_label.to_owned(),
+                theme::font_ui_medium(10.5),
+                pill_fg,
+            );
+            let pill_rect = egui::Rect::from_min_size(
+                egui::pos2(text_left, rect.center().y + 4.0),
+                egui::vec2(pill_galley.size().x + 14.0, 18.0),
+            );
+            painter.rect_filled(pill_rect, CornerRadius::same(theme::radius::PILL), pill_bg);
+            painter.galley(
+                egui::pos2(
+                    pill_rect.center().x - pill_galley.size().x / 2.0,
+                    pill_rect.center().y - pill_galley.size().y / 2.0,
+                ),
+                pill_galley,
+                pill_fg,
+            );
+        }
+
+        let code_color = if selected {
+            theme::palette::A200
+        } else {
+            theme::palette::N7
+        };
+        let code_galley = painter.layout_no_wrap(
+            lang.code().to_owned(),
+            theme::font_data(10.5),
+            code_color,
+        );
+        painter.galley(
+            egui::pos2(rect.right() - 12.0 - code_galley.size().x, rect.top() + 10.0),
+            code_galley,
+            code_color,
+        );
+    }
+
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::PANEL);
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, lang.native_name())
+    });
+    response
+}
+
+fn settings_language_row(
+    ui: &mut egui::Ui,
+    lang: Language,
+    badge: &egui::TextureHandle,
+    selected: bool,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), Sense::click());
+    let hovered = response.hovered();
+    let (bg, border, border_width, fg) = if selected {
+        (
+            theme::palette::A800,
+            theme::palette::A500,
+            1.5,
+            theme::palette::A100,
+        )
+    } else if hovered {
+        (
+            theme::palette::N4,
+            theme::palette::N6,
+            1.0,
+            theme::palette::N9,
+        )
+    } else {
+        (
+            theme::palette::N3,
+            theme::palette::N5,
+            1.0,
+            theme::palette::N8,
+        )
+    };
+
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), bg);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(theme::radius::CONTROL),
+            Stroke::new(border_width, border),
+            egui::StrokeKind::Inside,
+        );
+        if selected {
+            painter.circle_filled(
+                egui::pos2(rect.left() + 14.0, rect.center().y),
+                3.0,
+                theme::palette::A500,
+            );
+        }
+        let badge_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 42.0, rect.center().y),
+            egui::vec2(33.0, 22.0),
+        );
+        paint_badge(painter, badge, badge_rect);
+        let galley = painter.layout_no_wrap(
+            lang.native_name().to_owned(),
+            theme::font_ui_semibold(13.0),
+            fg,
+        );
+        painter.galley(
+            egui::pos2(
+                badge_rect.right() + 12.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            fg,
+        );
+        let code_color = if selected {
+            theme::palette::A200
+        } else {
+            theme::palette::N7
+        };
+        let code_galley = painter.layout_no_wrap(
+            lang.code().to_owned(),
+            theme::font_data(11.5),
+            code_color,
+        );
+        painter.galley(
+            egui::pos2(
+                rect.right() - 14.0 - code_galley.size().x,
+                rect.center().y - code_galley.size().y / 2.0,
+            ),
+            code_galley,
+            code_color,
+        );
+    }
+
+    if response.has_focus() {
+        ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, lang.native_name())
+    });
+    response
+}
+
+fn video_panel_label(position: VideoPanelPosition) -> &'static str {
+    match position {
+        VideoPanelPosition::Bottom => tr(TextKey::AppVideoPanelBottom),
+        VideoPanelPosition::Top => tr(TextKey::AppVideoPanelTop),
+        VideoPanelPosition::Right => tr(TextKey::AppVideoPanelRight),
+        VideoPanelPosition::Left => tr(TextKey::AppVideoPanelLeft),
+        VideoPanelPosition::Hidden => tr(TextKey::AppVideoPanelHidden),
+    }
+}
+
+fn export_format_label(format: ExportFormat) -> &'static str {
+    match format {
+        ExportFormat::Wav16 => "WAV · 16-bit PCM",
+        ExportFormat::Wav24 => "WAV · 24-bit PCM",
+        ExportFormat::Wav32f => "WAV · 32-bit float",
+        ExportFormat::Flac => tr(TextKey::AppExportFormatFlac),
+        ExportFormat::Ogg => "OGG · Vorbis",
+        ExportFormat::Mp3 => "MP3 · LAME",
+    }
+}
+
+fn export_channels_label(channels: ExportChannels) -> &'static str {
+    match channels {
+        ExportChannels::Stereo => tr(TextKey::AppExportChannelsStereo),
+        ExportChannels::Mono => tr(TextKey::AppExportChannelsMono),
+    }
+}
+
+fn export_stage_label(stage: crate::export_job::ExportStage) -> &'static str {
+    use crate::export_job::ExportStage;
+    match stage {
+        ExportStage::Rendering => tr(TextKey::AppExportStageRendering),
+        ExportStage::Processing => tr(TextKey::AppExportStageProcessing),
+        ExportStage::Writing => tr(TextKey::AppExportStageWriting),
+        ExportStage::Encoding => tr(TextKey::AppExportStageEncoding),
+    }
+}
+
+fn import_kind_heading(kind: ImportKind) -> &'static str {
+    match kind {
+        ImportKind::Audio => tr(TextKey::AppImportHeadingAudio),
+        ImportKind::Video => tr(TextKey::AppImportHeadingVideo),
+    }
+}
+
+fn project_load_stage_label(stage: &crate::project_load::ProjectLoadStage) -> String {
+    use crate::project_load::ProjectLoadStage;
+    match stage {
+        ProjectLoadStage::Reading => tr(TextKey::AppProjectLoadStageReading).to_string(),
+        ProjectLoadStage::Media { index, total } => {
+            let idx = index.to_string();
+            let tot = total.to_string();
+            tr_fmt(
+                TextKey::AppProjectLoadStageMedia,
+                &[("index", idx.as_str()), ("total", tot.as_str())],
+            )
+        }
+        ProjectLoadStage::Thumbnails { index, total } => {
+            let idx = index.to_string();
+            let tot = total.to_string();
+            tr_fmt(
+                TextKey::AppProjectLoadStageThumbnails,
+                &[("index", idx.as_str()), ("total", tot.as_str())],
+            )
+        }
+        ProjectLoadStage::Finishing => tr(TextKey::AppProjectLoadStageFinishing).to_string(),
+    }
 }
 
 /// A 28px menu row with a fixed 20px icon column, an optional right-aligned
@@ -13634,9 +15458,11 @@ fn panel_slider_sized(
     if response.has_focus() {
         ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
     }
-    response.on_hover_text(format!(
-        "{:.*}{} · doble clic = {:.*}",
-        decimals, *value, suffix, decimals, default
+    let val_str = format!("{:.*}{}", decimals, *value, suffix);
+    let def_str = format!("{:.*}", decimals, default);
+    response.on_hover_text(tr_fmt(
+        TextKey::PanelSliderDoubleClickHint,
+        &[("value", val_str.as_str()), ("default", def_str.as_str())],
     ))
 }
 
@@ -13686,7 +15512,11 @@ fn vertical_fader(
     if response.has_focus() {
         ui_kit::focus_ring_for(ui, &response, theme::radius::CONTROL);
     }
-    response.on_hover_text(format!("{:.1} dB · doble clic = 0 dB", *value))
+    let val_str = format!("{:.1}", *value);
+    response.on_hover_text(tr_fmt(
+        TextKey::PanelSliderFaderDoubleClickHint,
+        &[("value", val_str.as_str())],
+    ))
 }
 
 /// 6px vertical channel meter from §7.10: green → amber → red bands.
@@ -13793,17 +15623,26 @@ fn field_caption(ui: &mut egui::Ui, text: &str) {
     );
 }
 
+fn track_kind_label(kind: TrackKind) -> &'static str {
+    match kind {
+        TrackKind::Audio => tr(TextKey::UiTimelineTrackKindAudio),
+        TrackKind::Instrument => tr(TextKey::UiTimelineTrackKindInstrument),
+        TrackKind::Video => tr(TextKey::UiTimelineTrackKindVideo),
+        TrackKind::Bus => tr(TextKey::UiTimelineTrackKindBus),
+    }
+}
+
 fn effect_category_label(category: klyntone_dsp::builtin::EffectCategory) -> &'static str {
     use klyntone_dsp::builtin::EffectCategory;
     match category {
         EffectCategory::Eq => "EQ",
-        EffectCategory::Dynamics => "Dinámica",
-        EffectCategory::Space => "Espacial",
-        EffectCategory::Distortion => "Distorsión",
-        EffectCategory::Modulation => "Modulación",
-        EffectCategory::Utility => "Utilidad",
-        EffectCategory::Analysis => "Análisis",
-        EffectCategory::Metering => "Medición",
+        EffectCategory::Dynamics => tr(TextKey::PanelEffectCatDynamics),
+        EffectCategory::Space => tr(TextKey::PanelEffectCatSpace),
+        EffectCategory::Distortion => tr(TextKey::PanelEffectCatDistortion),
+        EffectCategory::Modulation => tr(TextKey::PanelEffectCatModulation),
+        EffectCategory::Utility => tr(TextKey::PanelEffectCatUtility),
+        EffectCategory::Analysis => tr(TextKey::PanelEffectCatAnalysis),
+        EffectCategory::Metering => tr(TextKey::PanelEffectCatMetering),
     }
 }
 
@@ -13957,10 +15796,18 @@ fn live_midi_message(message: &midi_input::MidiMessage) -> Option<LiveMidiMessag
 
 fn input_label(input: &InputSource) -> String {
     match input {
-        InputSource::None => "Ninguna".to_string(),
-        InputSource::Mono(channel) => format!("Mono {}", channel + 1),
+        InputSource::None => tr(TextKey::PanelInspectorInputNone).to_string(),
+        InputSource::Mono(channel) => {
+            let ch = (channel + 1).to_string();
+            tr_fmt(TextKey::PanelInspectorInputMono, &[("ch", ch.as_str())])
+        }
         InputSource::Stereo(left, right) => {
-            format!("Estéreo {}-{}", left + 1, right + 1)
+            let l = (left + 1).to_string();
+            let r = (right + 1).to_string();
+            tr_fmt(
+                TextKey::PanelInspectorInputStereo,
+                &[("left", l.as_str()), ("right", r.as_str())],
+            )
         }
     }
 }
@@ -13998,7 +15845,10 @@ fn duplicate_track_in_project(project: &mut Project, track: TrackId) -> ProjectR
         .ok_or(ProjectError::TrackNotFound(track))?
         .clone();
     copy.id = TrackId::new();
-    copy.name = format!("{} copia", copy.name);
+    copy.name = tr_fmt(
+        TextKey::PanelDefaultTrackCopyName,
+        &[("name", copy.name.as_str())],
+    );
     for clip in &mut copy.clips {
         clip.id = ClipId::new();
     }
@@ -14103,6 +15953,10 @@ mod tests {
 
     #[test]
     fn duplicating_a_track_copies_clips_and_instrument_independently() {
+        let _lock = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = LangResetGuard::new();
+        klyntone_i18n::set_language(Language::En);
+
         let mut project = Project::new("test", 48_000);
         let track = project.add_track(TrackKind::Instrument, "Synth");
         let clip = project
@@ -14126,7 +15980,7 @@ mod tests {
         assert_eq!(project.track_index(copy_id), Some(1));
         let original = project.track(track).unwrap();
         let copy = project.track(copy_id).unwrap();
-        assert_eq!(copy.name, "Synth copia");
+        assert_eq!(copy.name, "Synth copy");
         assert_eq!(copy.clips.len(), original.clips.len());
         assert_ne!(copy.clips[0].id, clip);
         assert_eq!(copy.clips[0].asset_id, original.clips[0].asset_id);
@@ -15558,5 +17412,180 @@ mod tests {
             assert!(width <= 60.0 + 0.5, "elided text is {width}px wide");
         });
         output.textures_delta.clear();
+    }
+
+    static LANG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct LangResetGuard {
+        previous: Language,
+    }
+
+    impl LangResetGuard {
+        fn new() -> Self {
+            Self {
+                previous: klyntone_i18n::current_language(),
+            }
+        }
+    }
+
+    impl Drop for LangResetGuard {
+        fn drop(&mut self) {
+            klyntone_i18n::set_language(self.previous);
+        }
+    }
+
+    fn collect_text_positions(shape: &egui::epaint::Shape, out: &mut Vec<(f32, String)>) {
+        match shape {
+            egui::epaint::Shape::Vec(shapes) => {
+                for child in shapes {
+                    collect_text_positions(child, out);
+                }
+            }
+            egui::epaint::Shape::Text(text) => {
+                out.push((text.pos.x, text.galley.text().to_owned()));
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn menu_bar_renders_with_language_between_view_and_help_in_all_languages() {
+        let _lock = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = LangResetGuard::new();
+
+        for lang in Language::ALL {
+            let ctx = egui::Context::default();
+            let settings = Settings {
+                language: Some(lang),
+                ..Default::default()
+            };
+            let mut app = KlyntoneApp::new_for_ui_test(&ctx, settings, lang, false);
+
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                app.show_menu_bar(ui);
+            });
+
+            let mut texts = Vec::new();
+            for clipped in &output.shapes {
+                collect_text_positions(&clipped.shape, &mut texts);
+            }
+            let x_of = |label: &str| -> f32 {
+                texts
+                    .iter()
+                    .find(|(_, text)| text == label)
+                    .map(|(x, _)| *x)
+                    .unwrap_or_else(|| panic!("missing menu label {label:?} in {lang:?}: {texts:?}"))
+            };
+            let x_file = x_of(klyntone_i18n::tr_lang(lang, TextKey::MenuFile));
+            let x_edit = x_of(klyntone_i18n::tr_lang(lang, TextKey::MenuEdit));
+            let x_track = x_of(klyntone_i18n::tr_lang(lang, TextKey::MenuTrack));
+            let x_view = x_of(klyntone_i18n::tr_lang(lang, TextKey::MenuView));
+            let x_lang = x_of(klyntone_i18n::tr_lang(lang, TextKey::MenuLanguage));
+            let x_help = x_of(klyntone_i18n::tr_lang(lang, TextKey::MenuHelp));
+
+            assert!(
+                x_file < x_edit
+                    && x_edit < x_track
+                    && x_track < x_view
+                    && x_view < x_lang
+                    && x_lang < x_help,
+                "unexpected menu order in {lang:?}: file={x_file}, edit={x_edit}, track={x_track}, view={x_view}, lang={x_lang}, help={x_help}"
+            );
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn first_run_language_modal_opens_on_none_and_defers_setup_check() {
+        let _lock = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = LangResetGuard::new();
+
+        // First run (`language: None`) with missing dependencies (`auto_setup_check: true`):
+        let ctx = egui::Context::default();
+        let settings = Settings {
+            language: None,
+            ..Default::default()
+        };
+        let mut app = KlyntoneApp::new_for_ui_test(&ctx, settings, Language::Fr, true);
+
+        assert!(app.show_first_run_language);
+        assert_eq!(app.first_run_selected_language, Language::Fr);
+        assert_eq!(app.first_run_detected_language, Language::Fr);
+        assert!(!app.show_setup_check, "setup check must wait for language confirmation");
+        assert!(app.pending_setup_check);
+        assert_eq!(klyntone_i18n::current_language(), Language::Fr);
+
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            app.show_first_run_language_modal(ui.ctx());
+        });
+        assert!(!output.shapes.is_empty());
+        output.textures_delta.clear();
+
+        // Preview and confirm Chinese:
+        app.first_run_selected_language = Language::Zh;
+        klyntone_i18n::set_language(Language::Zh);
+        app.confirm_first_run_language();
+
+        assert!(!app.show_first_run_language);
+        assert_eq!(app.settings.language, Some(Language::Zh));
+        assert_eq!(klyntone_i18n::current_language(), Language::Zh);
+        assert!(app.show_setup_check, "deferred setup check must open after confirm");
+        assert!(!app.pending_setup_check);
+
+        // Existing preference (`language: Some(Es)`): modal stays hidden and setup check opens right away.
+        let ctx2 = egui::Context::default();
+        let existing = Settings {
+            language: Some(Language::Es),
+            ..Default::default()
+        };
+        let mut app2 = KlyntoneApp::new_for_ui_test(&ctx2, existing, Language::En, true);
+
+        assert!(!app2.show_first_run_language);
+        assert!(app2.show_setup_check);
+        assert!(!app2.pending_setup_check);
+        assert_eq!(klyntone_i18n::current_language(), Language::Es);
+
+        let mut output2 = ctx2.run_ui(Default::default(), |ui| {
+            app2.show_first_run_language_modal(ui.ctx());
+        });
+        assert!(output2.shapes.is_empty());
+        output2.textures_delta.clear();
+    }
+
+    #[test]
+    fn switching_language_updates_current_language_settings_and_core_ui() {
+        let _lock = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = LangResetGuard::new();
+
+        let ctx = egui::Context::default();
+        let settings = Settings {
+            language: Some(Language::En),
+            ..Default::default()
+        };
+        let mut app = KlyntoneApp::new_for_ui_test(&ctx, settings, Language::En, false);
+
+        for lang in Language::ALL {
+            app.apply_language(lang, true);
+            assert_eq!(klyntone_i18n::current_language(), lang);
+            assert_eq!(app.settings.language, Some(lang));
+            assert!(
+                app.status.contains(lang.native_name()),
+                "status {:?} should mention {:?}",
+                app.status,
+                lang.native_name()
+            );
+
+            app.show_settings = true;
+            app.settings_section = SettingsSection::Language;
+            app.command_palette.open = true;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                app.show_menu_bar(ui);
+                app.show_control_bar(ui);
+                app.show_status_bar(ui);
+                app.show_settings_window(ui.ctx());
+                app.show_command_palette(ui.ctx());
+            });
+            output.textures_delta.clear();
+        }
     }
 }

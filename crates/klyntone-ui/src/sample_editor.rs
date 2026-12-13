@@ -6,6 +6,7 @@ use egui::{
 };
 use klyntone_core::{ClipId, TrackId};
 use klyntone_dsp::{Compressor, EqBand, Gate, NoiseReducer, ParametricEq, process};
+use klyntone_i18n::{TextKey, tr, tr_fmt};
 
 use crate::theme::{font_data, palette};
 
@@ -92,7 +93,7 @@ impl SampleEditor {
         self.redo.clear();
         self.pending_apply = false;
         self.pending_cancel = false;
-        self.status = "Seleccioná un rango con el mouse".to_string();
+        self.status = tr(TextKey::UiSampleStatusSelectHint).to_string();
         self.amplify_db = 3.0;
         self.fade_seconds = 0.05;
         self.eq_low_db = 0.0;
@@ -188,7 +189,7 @@ impl SampleEditor {
             self.redo
                 .push(std::mem::replace(&mut self.samples, previous));
             self.selection = None;
-            self.status = "Deshecho".to_string();
+            self.status = tr(TextKey::UiSampleStatusUndone).to_string();
         }
     }
 
@@ -196,26 +197,27 @@ impl SampleEditor {
         if let Some(next) = self.redo.pop() {
             self.undo.push(std::mem::replace(&mut self.samples, next));
             self.selection = None;
-            self.status = "Rehecho".to_string();
+            self.status = tr(TextKey::UiSampleStatusRedone).to_string();
         }
     }
 
     fn copy(&mut self) {
         let (start, end) = self.selection_or_all();
         if end <= start {
-            self.status = "No hay selección".to_string();
+            self.status = tr(TextKey::UiSampleStatusNoSelection).to_string();
             return;
         }
         let range = self.sample_range((start, end));
         self.clipboard = self.samples[range].to_vec();
         self.clipboard_channels = self.channels;
-        self.status = format!("Copiados {} frames", end - start);
+        let count = (end - start).to_string();
+        self.status = tr_fmt(TextKey::UiSampleStatusCopiedFrames, &[("count", &count)]);
     }
 
     fn cut(&mut self) {
         let (start, end) = self.selection_or_all();
         if end <= start {
-            self.status = "No hay selección".to_string();
+            self.status = tr(TextKey::UiSampleStatusNoSelection).to_string();
             return;
         }
         self.copy();
@@ -223,20 +225,22 @@ impl SampleEditor {
         let range = self.sample_range((start, end));
         self.samples.drain(range);
         self.selection = None;
-        self.status = format!("Cortados {} frames", end - start);
+        let count = (end - start).to_string();
+        self.status = tr_fmt(TextKey::UiSampleStatusCutFrames, &[("count", &count)]);
     }
 
     fn delete(&mut self) {
         let (start, end) = self.selection_or_all();
         if end <= start {
-            self.status = "No hay selección".to_string();
+            self.status = tr(TextKey::UiSampleStatusNoSelection).to_string();
             return;
         }
         self.push_undo();
         let range = self.sample_range((start, end));
         self.samples.drain(range);
         self.selection = None;
-        self.status = format!("Borrados {} frames", end - start);
+        let count = (end - start).to_string();
+        self.status = tr_fmt(TextKey::UiSampleStatusDeletedFrames, &[("count", &count)]);
     }
 
     fn clipboard_for_channels(&self) -> Vec<f32> {
@@ -258,7 +262,7 @@ impl SampleEditor {
 
     fn paste(&mut self) {
         if self.clipboard.is_empty() {
-            self.status = "El portapapeles está vacío".to_string();
+            self.status = tr(TextKey::UiSampleStatusClipboardEmpty).to_string();
             return;
         }
         let pasted = self.clipboard_for_channels();
@@ -270,30 +274,35 @@ impl SampleEditor {
         let range = self.sample_range((start, end));
         self.samples.splice(range, pasted);
         self.selection = Some((start, start + clipboard_frames));
-        self.status = format!("Pegados {} frames", clipboard_frames);
+        let count = clipboard_frames.to_string();
+        self.status = tr_fmt(TextKey::UiSampleStatusPastedFrames, &[("count", &count)]);
     }
 
-    fn process_selection(&mut self, label: &str, mut operation: impl FnMut(&mut [f32])) {
+    fn process_selection(&mut self, action_key: TextKey, mut operation: impl FnMut(&mut [f32])) {
         let (start, end) = self.selection_or_all();
         if end <= start {
-            self.status = "No hay selección".to_string();
+            self.status = tr(TextKey::UiSampleStatusNoSelection).to_string();
             return;
         }
         self.push_undo();
         let range = self.sample_range((start, end));
         operation(&mut self.samples[range]);
-        self.status = format!("{label}: {} frames", end - start);
+        let count = (end - start).to_string();
+        self.status = tr_fmt(
+            TextKey::UiSampleStatusProcessedFrames,
+            &[("action", tr(action_key)), ("count", &count)],
+        );
     }
 
     pub fn normalize(&mut self) {
-        self.process_selection("Normalizado", |samples| {
+        self.process_selection(TextKey::UiSampleActionNormalized, |samples| {
             process::normalize(samples, -1.0);
         });
     }
 
     fn amplify(&mut self) {
         let gain = self.amplify_db;
-        self.process_selection("Amplificado", |samples| {
+        self.process_selection(TextKey::UiSampleActionAmplified, |samples| {
             process::amplify(samples, gain);
         });
     }
@@ -301,7 +310,7 @@ impl SampleEditor {
     fn fade_in(&mut self) {
         let frames = (self.fade_seconds * self.sample_rate as f32).max(1.0) as usize;
         let channels = self.channels as usize;
-        self.process_selection("Fade in", |samples| {
+        self.process_selection(TextKey::UiSampleActionFadeIn, |samples| {
             process::apply_fade_in(samples, channels, frames, process::FadeCurve::Linear);
         });
     }
@@ -309,27 +318,27 @@ impl SampleEditor {
     fn fade_out(&mut self) {
         let frames = (self.fade_seconds * self.sample_rate as f32).max(1.0) as usize;
         let channels = self.channels as usize;
-        self.process_selection("Fade out", |samples| {
+        self.process_selection(TextKey::UiSampleActionFadeOut, |samples| {
             process::apply_fade_out(samples, channels, frames, process::FadeCurve::Linear);
         });
     }
 
     fn reverse(&mut self) {
         let channels = self.channels as usize;
-        self.process_selection("Reverse", |samples| {
+        self.process_selection(TextKey::UiSampleActionReverse, |samples| {
             process::reverse_frames(samples, channels);
         });
     }
 
     fn invert(&mut self) {
-        self.process_selection("Invertir", |samples| {
+        self.process_selection(TextKey::UiSampleActionInvert, |samples| {
             process::invert(samples);
         });
     }
 
     fn remove_dc(&mut self) {
         let channels = self.channels as usize;
-        self.process_selection("DC offset", |samples| {
+        self.process_selection(TextKey::UiSampleActionDcOffset, |samples| {
             process::remove_dc_offset(samples, channels);
         });
     }
@@ -340,7 +349,7 @@ impl SampleEditor {
         let low = self.eq_low_db;
         let mid = self.eq_mid_db;
         let high = self.eq_high_db;
-        self.process_selection("EQ", |samples| {
+        self.process_selection(TextKey::UiSampleActionEq, |samples| {
             let mut eq = ParametricEq::new(sr, channels);
             eq.set_bands(vec![
                 EqBand::new(klyntone_dsp::FilterKind::LowShelf, 100.0, 0.707, low),
@@ -354,7 +363,7 @@ impl SampleEditor {
     fn apply_declick(&mut self) {
         let threshold = self.declick_threshold;
         let channels = self.channels as usize;
-        self.process_selection("De-click", |samples| {
+        self.process_selection(TextKey::UiSampleActionDeclick, |samples| {
             process::declick(samples, channels, threshold);
         });
     }
@@ -362,7 +371,7 @@ impl SampleEditor {
     fn apply_loudness(&mut self) {
         let (start, end) = self.selection_or_all();
         if end <= start {
-            self.status = "No hay selección".to_string();
+            self.status = tr(TextKey::UiSampleStatusNoSelection).to_string();
             return;
         }
         let range = self.sample_range((start, end));
@@ -374,7 +383,8 @@ impl SampleEditor {
         let dir =
             std::env::temp_dir().join(format!("klyntone-loudness-{}-{stamp}", std::process::id()));
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.status = format!("No se pudo crear el temporal: {error}");
+            let err = error.to_string();
+            self.status = tr_fmt(TextKey::UiSampleStatusTempDirError, &[("error", &err)]);
             return;
         }
         let input = dir.join("in.wav");
@@ -402,22 +412,25 @@ impl SampleEditor {
                 let range = self.sample_range((start, end));
                 self.samples.splice(range, samples);
                 self.selection = Some((start, start + frames));
-                self.status = format!("Loudness normalizada a {:.1} LUFS", self.loudness_target);
+                let target = format!("{:.1}", self.loudness_target);
+                self.status = tr_fmt(TextKey::UiSampleStatusLoudnessDone, &[("target", &target)]);
             }
-            Err(error) => self.status = format!("Loudness falló: {error}"),
+            Err(error) => {
+                self.status = tr_fmt(TextKey::UiSampleStatusLoudnessFailed, &[("error", &error)]);
+            }
         }
     }
 
     fn apply_dehum(&mut self) {
         let (start, end) = self.selection_or_all();
         if end <= start {
-            self.status = "No hay selección".to_string();
+            self.status = tr(TextKey::UiSampleStatusNoSelection).to_string();
             return;
         }
         let rate = self.sample_rate as f32;
         let frequency = self.hum_frequency;
         let channels = self.channels as usize;
-        self.process_selection("De-hum", |samples| {
+        self.process_selection(TextKey::UiSampleActionDehum, |samples| {
             process::dehum(samples, channels, rate, frequency);
         });
     }
@@ -425,7 +438,7 @@ impl SampleEditor {
     fn apply_noise_reduction(&mut self) {
         let (start, end) = self.selection_or_all();
         if end <= start {
-            self.status = "No hay selección".to_string();
+            self.status = tr(TextKey::UiSampleStatusNoSelection).to_string();
             return;
         }
         let range = self.sample_range((start, end));
@@ -439,20 +452,21 @@ impl SampleEditor {
         self.push_undo();
         self.samples.splice(range, segment);
         self.selection = Some((start, end));
-        self.status = format!(
-            "Reducción de ruido aplicada ({:.1}×, perfil: inicio de la selección)",
-            self.noise_strength
+        let strength = format!("{:.1}", self.noise_strength);
+        self.status = tr_fmt(
+            TextKey::UiSampleStatusNoiseDone,
+            &[("strength", &strength)],
         );
     }
 
     fn apply_stretch(&mut self) {
         if (self.stretch_ratio - 1.0).abs() < 1e-9 && self.pitch_semitones.abs() < 1e-9 {
-            self.status = "Cambiá la duración o el tono".to_string();
+            self.status = tr(TextKey::UiSampleStatusStretchUnchanged).to_string();
             return;
         }
         let (start, end) = self.selection_or_all();
         if end <= start {
-            self.status = "No hay selección".to_string();
+            self.status = tr(TextKey::UiSampleStatusNoSelection).to_string();
             return;
         }
         let range = self.sample_range((start, end));
@@ -464,7 +478,8 @@ impl SampleEditor {
         let dir =
             std::env::temp_dir().join(format!("klyntone-stretch-{}-{stamp}", std::process::id()));
         if let Err(error) = std::fs::create_dir_all(&dir) {
-            self.status = format!("No se pudo crear el temporal: {error}");
+            let err = error.to_string();
+            self.status = tr_fmt(TextKey::UiSampleStatusTempDirError, &[("error", &err)]);
             return;
         }
         let input = dir.join("in.wav");
@@ -498,7 +513,7 @@ impl SampleEditor {
                     .map(|frame| (frame[0] + frame[1]) * 0.5)
                     .collect())
             } else {
-                Err("Rubber Band devolvió un número de canales inesperado".to_string())
+                Err(tr(TextKey::UiSampleErrorUnexpectedChannels).to_string())
             }
         })();
         let _ = std::fs::remove_dir_all(&dir);
@@ -509,12 +524,21 @@ impl SampleEditor {
                 let range = self.sample_range((start, end));
                 self.samples.splice(range, samples);
                 self.selection = Some((start, start + frames));
-                self.status = format!(
-                    "Time/pitch: {frames} frames ({:.2}×, {:+.1} st)",
-                    self.stretch_ratio, self.pitch_semitones
+                let frames_str = frames.to_string();
+                let ratio = format!("{:.2}", self.stretch_ratio);
+                let semitones = format!("{:+.1}", self.pitch_semitones);
+                self.status = tr_fmt(
+                    TextKey::UiSampleStatusStretchDone,
+                    &[
+                        ("frames", &frames_str),
+                        ("ratio", &ratio),
+                        ("semitones", &semitones),
+                    ],
                 );
             }
-            Err(error) => self.status = format!("Time/pitch falló: {error}"),
+            Err(error) => {
+                self.status = tr_fmt(TextKey::UiSampleStatusStretchFailed, &[("error", &error)]);
+            }
         }
     }
 
@@ -522,7 +546,7 @@ impl SampleEditor {
         let sr = self.sample_rate as f32;
         let channels = self.channels as usize;
         let threshold = self.gate_threshold_db;
-        self.process_selection("Gate", |samples| {
+        self.process_selection(TextKey::UiSampleActionGate, |samples| {
             let mut gate = Gate::new(sr, channels);
             gate.set_threshold_db(threshold);
             gate.process_interleaved(samples);
@@ -534,7 +558,7 @@ impl SampleEditor {
         let channels = self.channels as usize;
         let threshold = self.comp_threshold_db;
         let ratio = self.comp_ratio;
-        self.process_selection("Compresor", |samples| {
+        self.process_selection(TextKey::UiSampleActionCompressor, |samples| {
             let mut compressor = Compressor::new(sr, channels);
             compressor.set_params(threshold, ratio, 10.0, 120.0, 6.0, 0.0);
             compressor.process_interleaved(samples);
@@ -547,9 +571,9 @@ impl SampleEditor {
         }
         let mut open = self.open;
         let title = if self.title.is_empty() {
-            "Editor de muestra".to_string()
+            tr(TextKey::UiSampleWindowTitle).to_string()
         } else {
-            format!("Editor de muestra · {}", self.title)
+            tr_fmt(TextKey::UiSampleWindowTitleClip, &[("title", &self.title)])
         };
         egui::Window::new(title)
             .open(&mut open)
@@ -570,66 +594,72 @@ impl SampleEditor {
 
     fn show_toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Normalizar").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnNormalize)).clicked() {
                 self.normalize();
             }
-            ui.label("Ganancia");
+            ui.label(tr(TextKey::UiSampleLabelGain));
             ui.add(
                 egui::DragValue::new(&mut self.amplify_db)
                     .speed(0.1)
                     .range(-60.0..=24.0)
                     .suffix(" dB"),
             );
-            if ui.button("Amplificar").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnAmplify)).clicked() {
                 self.amplify();
             }
             ui.separator();
-            ui.label("Fade");
+            ui.label(tr(TextKey::UiSampleLabelFade));
             ui.add(
                 egui::DragValue::new(&mut self.fade_seconds)
                     .speed(0.01)
                     .range(0.001..=10.0)
                     .suffix(" s"),
             );
-            if ui.button("Fade in").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnFadeIn)).clicked() {
                 self.fade_in();
             }
-            if ui.button("Fade out").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnFadeOut)).clicked() {
                 self.fade_out();
             }
             ui.separator();
-            if ui.button("Reverse").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnReverse)).clicked() {
                 self.reverse();
             }
-            if ui.button("Invertir").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnInvert)).clicked() {
                 self.invert();
             }
-            if ui.button("Quitar DC").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnRemoveDc)).clicked() {
                 self.remove_dc();
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Cortar").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnCut)).clicked() {
                 self.cut();
             }
-            if ui.button("Copiar").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnCopy)).clicked() {
                 self.copy();
             }
-            if ui.button("Pegar").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnPaste)).clicked() {
                 self.paste();
             }
-            if ui.button("Borrar").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnDelete)).clicked() {
                 self.delete();
             }
             ui.separator();
             if ui
-                .add_enabled(!self.undo.is_empty(), egui::Button::new("Deshacer"))
+                .add_enabled(
+                    !self.undo.is_empty(),
+                    egui::Button::new(tr(TextKey::UiSampleBtnUndo)),
+                )
                 .clicked()
             {
                 self.undo();
             }
             if ui
-                .add_enabled(!self.redo.is_empty(), egui::Button::new("Rehacer"))
+                .add_enabled(
+                    !self.redo.is_empty(),
+                    egui::Button::new(tr(TextKey::UiSampleBtnRedo)),
+                )
                 .clicked()
             {
                 self.redo();
@@ -638,130 +668,134 @@ impl SampleEditor {
             ui.selectable_value(
                 &mut self.scope,
                 EditScope::SelectionOrAll,
-                "Selección o todo",
+                tr(TextKey::UiSampleScopeSelectionOrAll),
             );
-            ui.selectable_value(&mut self.scope, EditScope::WholeClip, "Todo el clip");
+            ui.selectable_value(
+                &mut self.scope,
+                EditScope::WholeClip,
+                tr(TextKey::UiSampleScopeWholeClip),
+            );
             ui.separator();
-            if ui.button("EQ").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnEq)).clicked() {
                 self.show_eq = !self.show_eq;
             }
-            if ui.button("Compresor").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnCompressor)).clicked() {
                 self.show_comp = !self.show_comp;
             }
-            if ui.button("Gate").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnGate)).clicked() {
                 self.show_gate = !self.show_gate;
             }
-            if ui.button("Time/Pitch").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnTimePitch)).clicked() {
                 self.show_stretch = !self.show_stretch;
             }
-            if ui.button("Reducir ruido").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnNoiseReduction)).clicked() {
                 self.show_noise = !self.show_noise;
             }
-            if ui.button("De-hum").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnDehum)).clicked() {
                 self.show_hum = !self.show_hum;
             }
-            if ui.button("Loudness").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnLoudness)).clicked() {
                 self.show_loudness = !self.show_loudness;
             }
-            if ui.button("De-click").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnDeclick)).clicked() {
                 self.show_declick = !self.show_declick;
             }
         });
         if self.show_eq {
             ui.horizontal(|ui| {
-                ui.label("EQ");
+                ui.label(tr(TextKey::UiSampleBtnEq));
                 ui.add(
                     egui::DragValue::new(&mut self.eq_low_db)
                         .speed(0.1)
                         .range(-24.0..=24.0)
-                        .prefix("Low "),
+                        .prefix(tr(TextKey::UiSampleEqLowPrefix)),
                 );
                 ui.add(
                     egui::DragValue::new(&mut self.eq_mid_db)
                         .speed(0.1)
                         .range(-24.0..=24.0)
-                        .prefix("Mid "),
+                        .prefix(tr(TextKey::UiSampleEqMidPrefix)),
                 );
                 ui.add(
                     egui::DragValue::new(&mut self.eq_high_db)
                         .speed(0.1)
                         .range(-24.0..=24.0)
-                        .prefix("High "),
+                        .prefix(tr(TextKey::UiSampleEqHighPrefix)),
                 );
-                if ui.button("Aplicar EQ").clicked() {
+                if ui.button(tr(TextKey::UiSampleBtnApplyEq)).clicked() {
                     self.apply_eq();
                 }
             });
         }
         if self.show_comp {
             ui.horizontal(|ui| {
-                ui.label("Compresor");
+                ui.label(tr(TextKey::UiSampleBtnCompressor));
                 ui.add(
                     egui::DragValue::new(&mut self.comp_threshold_db)
                         .speed(0.1)
                         .range(-60.0..=0.0)
-                        .prefix("Threshold "),
+                        .prefix(tr(TextKey::UiSampleThresholdPrefix)),
                 );
                 ui.add(
                     egui::DragValue::new(&mut self.comp_ratio)
                         .speed(0.1)
                         .range(1.0..=20.0)
-                        .prefix("Ratio "),
+                        .prefix(tr(TextKey::UiSampleRatioPrefix)),
                 );
-                if ui.button("Aplicar compresor").clicked() {
+                if ui.button(tr(TextKey::UiSampleBtnApplyCompressor)).clicked() {
                     self.apply_compressor();
                 }
             });
         }
         if self.show_gate {
             ui.horizontal(|ui| {
-                ui.label("Gate");
+                ui.label(tr(TextKey::UiSampleBtnGate));
                 ui.add(
                     egui::DragValue::new(&mut self.gate_threshold_db)
                         .speed(0.1)
                         .range(-80.0..=0.0)
-                        .prefix("Threshold "),
+                        .prefix(tr(TextKey::UiSampleThresholdPrefix)),
                 );
-                if ui.button("Aplicar gate").clicked() {
+                if ui.button(tr(TextKey::UiSampleBtnApplyGate)).clicked() {
                     self.apply_gate();
                 }
             });
         }
         if self.show_stretch {
             ui.horizontal(|ui| {
-                ui.label("Time-stretch");
+                ui.label(tr(TextKey::UiSampleLabelTimeStretch));
                 ui.add(
                     egui::DragValue::new(&mut self.stretch_ratio)
                         .speed(0.01)
                         .range(0.25..=4.0)
-                        .prefix("Duración ×"),
+                        .prefix(tr(TextKey::UiSampleDurationPrefix)),
                 );
-                ui.label("Pitch");
+                ui.label(tr(TextKey::UiSampleLabelPitch));
                 ui.add(
                     egui::DragValue::new(&mut self.pitch_semitones)
                         .speed(0.1)
                         .range(-24.0..=24.0)
                         .suffix(" st"),
                 );
-                if ui.button("Aplicar time/pitch").clicked() {
+                if ui.button(tr(TextKey::UiSampleBtnApplyStretch)).clicked() {
                     self.apply_stretch();
                 }
             });
         }
         if self.show_noise {
             ui.horizontal(|ui| {
-                ui.label("Reducción de ruido");
+                ui.label(tr(TextKey::UiSampleLabelNoiseReduction));
                 ui.add(
                     egui::DragValue::new(&mut self.noise_strength)
                         .speed(0.1)
                         .range(0.5..=6.0)
-                        .prefix("Fuerza ×"),
+                        .prefix(tr(TextKey::UiSampleStrengthPrefix)),
                 );
-                if ui.button("Aplicar reducción").clicked() {
+                if ui.button(tr(TextKey::UiSampleBtnApplyNoise)).clicked() {
                     self.apply_noise_reduction();
                 }
                 ui.label(
-                    RichText::new("Perfil: primeros 0.5 s de la selección")
+                    RichText::new(tr(TextKey::UiSampleNoiseProfileHint))
                         .small()
                         .color(palette::N7),
                 );
@@ -769,38 +803,38 @@ impl SampleEditor {
         }
         if self.show_hum {
             ui.horizontal(|ui| {
-                ui.label("De-hum");
+                ui.label(tr(TextKey::UiSampleBtnDehum));
                 ui.selectable_value(&mut self.hum_frequency, 50.0, "50 Hz");
                 ui.selectable_value(&mut self.hum_frequency, 60.0, "60 Hz");
-                if ui.button("Aplicar de-hum").clicked() {
+                if ui.button(tr(TextKey::UiSampleBtnApplyDehum)).clicked() {
                     self.apply_dehum();
                 }
             });
         }
         if self.show_loudness {
             ui.horizontal(|ui| {
-                ui.label("Loudness");
+                ui.label(tr(TextKey::UiSampleBtnLoudness));
                 ui.add(
                     egui::DragValue::new(&mut self.loudness_target)
                         .speed(0.1)
                         .range(-30.0..=-9.0)
                         .suffix(" LUFS"),
                 );
-                if ui.button("Aplicar loudness").clicked() {
+                if ui.button(tr(TextKey::UiSampleBtnApplyLoudness)).clicked() {
                     self.apply_loudness();
                 }
             });
         }
         if self.show_declick {
             ui.horizontal(|ui| {
-                ui.label("De-click");
+                ui.label(tr(TextKey::UiSampleBtnDeclick));
                 ui.add(
                     egui::DragValue::new(&mut self.declick_threshold)
                         .speed(0.01)
                         .range(0.05..=1.5)
-                        .prefix("Umbral "),
+                        .prefix(tr(TextKey::UiSampleThresholdPrefix)),
                 );
-                if ui.button("Aplicar de-click").clicked() {
+                if ui.button(tr(TextKey::UiSampleBtnApplyDeclick)).clicked() {
                     self.apply_declick();
                 }
             });
@@ -826,7 +860,7 @@ impl SampleEditor {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "Sin muestras",
+                tr(TextKey::UiSampleNoSamples),
                 FontId::proportional(14.0),
                 palette::N7,
             );
@@ -936,15 +970,27 @@ impl SampleEditor {
         // Ruler / info.
         let start_info = self.selection.map(|(s, _)| s).unwrap_or(0);
         let end_info = self.selection.map(|(_, e)| e).unwrap_or(frames);
-        let info = format!(
-            "{} – {}  ·  {} frames  ·  {:.1} ms  ·  {:.1} kHz  ·  {} ch  ·  {:.3} px/muestra",
-            start_info,
-            end_info,
-            end_info.saturating_sub(start_info),
-            (end_info.saturating_sub(start_info)) as f64 / self.sample_rate as f64 * 1000.0,
-            self.sample_rate as f64 / 1000.0,
-            self.channels,
-            self.pixels_per_frame
+        let start_str = start_info.to_string();
+        let end_str = end_info.to_string();
+        let frames_str = end_info.saturating_sub(start_info).to_string();
+        let ms_str = format!(
+            "{:.1}",
+            (end_info.saturating_sub(start_info)) as f64 / self.sample_rate as f64 * 1000.0
+        );
+        let khz_str = format!("{:.1}", self.sample_rate as f64 / 1000.0);
+        let channels_str = self.channels.to_string();
+        let ppf_str = format!("{:.3}", self.pixels_per_frame);
+        let info = tr_fmt(
+            TextKey::UiSampleWaveformInfo,
+            &[
+                ("start", &start_str),
+                ("end", &end_str),
+                ("frames", &frames_str),
+                ("ms", &ms_str),
+                ("khz", &khz_str),
+                ("channels", &channels_str),
+                ("ppf", &ppf_str),
+            ],
         );
         painter.text(
             pos2(rect.left() + 8.0, rect.bottom() - 6.0),
@@ -953,24 +999,25 @@ impl SampleEditor {
             font_data(10.0),
             palette::N7,
         );
+        let zoom_str = format!("{:.2}", self.pixels_per_frame);
         painter.text(
             pos2(rect.right() - 8.0, rect.top() + 6.0),
             Align2::RIGHT_TOP,
-            format!("zoom {:.2}×", self.pixels_per_frame),
+            tr_fmt(TextKey::UiSampleZoomReadout, &[("zoom", &zoom_str)]),
             font_data(10.0),
             palette::N7,
         );
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button("Aplicar cambios").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnApplyChanges)).clicked() {
                 self.pending_apply = true;
             }
-            if ui.button("Cancelar").clicked() {
+            if ui.button(tr(TextKey::UiSampleBtnCancel)).clicked() {
                 self.pending_cancel = true;
             }
             ui.label(
-                RichText::new("Los cambios se aplican a una nueva versión del audio")
+                RichText::new(tr(TextKey::UiSampleNewVersionHint))
                     .small()
                     .color(palette::N7),
             );
@@ -987,10 +1034,15 @@ impl SampleEditor {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some((start, end)) = self.selection {
+                    let start_str = start.to_string();
+                    let end_str = end.to_string();
                     ui.label(
-                        RichText::new(format!("selección: {}..{}", start, end))
-                            .small()
-                            .color(palette::N7),
+                        RichText::new(tr_fmt(
+                            TextKey::UiSampleSelectionRange,
+                            &[("start", &start_str), ("end", &end_str)],
+                        ))
+                        .small()
+                        .color(palette::N7),
                     );
                 }
             });

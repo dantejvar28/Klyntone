@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use klyntone_i18n::Language;
 use klyntone_ui::VideoPanelPosition;
 use serde::{Deserialize, Serialize};
 
@@ -60,6 +61,8 @@ pub struct Settings {
     pub recent_projects: Vec<PathBuf>,
     /// Last options used in the "Exportar audio" dialog.
     pub export: ExportSettings,
+    /// Selected interface language (`None` triggers the first-run picker).
+    pub language: Option<Language>,
 }
 
 impl Default for Settings {
@@ -91,6 +94,7 @@ impl Default for Settings {
             test_tone: false,
             recent_projects: Vec::new(),
             export: ExportSettings::default(),
+            language: None,
         }
     }
 }
@@ -145,5 +149,44 @@ impl Settings {
         self.recent_projects.retain(|p| p != &path);
         self.recent_projects.insert(0, path);
         self.recent_projects.truncate(10);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_settings_without_language_defaults_to_none() {
+        let json = r#"{
+            "sample_rate": 44100,
+            "buffer_size": 512,
+            "setup_dismissed": true
+        }"#;
+        let settings: Settings =
+            serde_json::from_str(json).expect("legacy settings without language should parse");
+        assert_eq!(settings.sample_rate, 44100);
+        assert_eq!(settings.buffer_size, 512);
+        assert!(settings.setup_dismissed);
+        assert_eq!(settings.language, None);
+    }
+
+    #[test]
+    fn settings_language_deserializes_and_roundtrips() {
+        let fr_settings: Settings =
+            serde_json::from_str(r#"{"language": "fr"}"#).expect("fr language should parse");
+        assert_eq!(fr_settings.language, Some(Language::Fr));
+
+        let zh_settings: Settings =
+            serde_json::from_str(r#"{"language": "zh"}"#).expect("zh language should parse");
+        assert_eq!(zh_settings.language, Some(Language::Zh));
+
+        let settings = Settings {
+            language: Some(Language::Es),
+            ..Default::default()
+        };
+        let serialized = serde_json::to_string(&settings).expect("serialize settings");
+        let parsed: Settings = serde_json::from_str(&serialized).expect("roundtrip settings");
+        assert_eq!(parsed.language, Some(Language::Es));
     }
 }

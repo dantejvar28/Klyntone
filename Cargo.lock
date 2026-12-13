@@ -1397,6 +1397,7 @@ dependencies = [
  "klyntone-audio",
  "klyntone-core",
  "klyntone-dsp",
+ "klyntone-i18n",
  "klyntone-media",
  "klyntone-plugin",
  "klyntone-plugin-lv2",
@@ -1446,6 +1447,14 @@ version = "0.1.0"
 dependencies = [
  "approx",
  "rustfft",
+]
+
+[[package]]
+name = "klyntone-i18n"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1508,6 +1517,7 @@ dependencies = [
  "image",
  "klyntone-core",
  "klyntone-dsp",
+ "klyntone-i18n",
  "klyntone-media",
  "serde",
 ]

@@ -1,0 +1,135 @@
+<div align="center">
+
+<img src="../../packaging/icons/hicolor/128x128/apps/klyntone.png" alt="Logo de Klyntone" width="128" />
+
+# Klyntone
+
+**Editor de audio multipista moderno y no destructivo con línea de tiempo de video integrada y soporte para plugins VST3, VST2 y LV2.**
+
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](../../LICENSE)
+[![Platform: Linux · Windows](https://img.shields.io/badge/Platform-Linux%20%C2%B7%20Windows-lightgrey.svg)](#instalación)
+[![Languages: EN · FR · ES · 中文](https://img.shields.io/badge/Languages-EN%20%C2%B7%20FR%20%C2%B7%20ES%20%C2%B7%20%E4%B8%AD%E6%96%87-informational.svg)](#por-qué-klyntone)
+[![Built with Rust & egui](https://img.shields.io/badge/Built%20with-Rust%20%26%20egui-orange.svg)](../../docs/TECHNICAL.md)
+
+[English](../../README.md) · [Français](README.fr.md) · **Español** · [中文 (简体)](README.zh.md)
+
+[📖 Wiki de Usuario](../../docs/wiki/es/Home.md) · [⚙️ Documentación Técnica (EN)](../../docs/TECHNICAL.md)
+
+</div>
+
+---
+
+Klyntone está diseñado para editar audio junto con video en un entorno de escritorio nativo y ágil: importa un video, previsualízalo sincronizado con tu línea de tiempo multipista, moldea tu mezcla con efectos integrados o externos y exporta el audio solo o el video original con la nueva mezcla.
+
+## Capturas de pantalla
+
+<div align="center">
+
+| Línea de tiempo principal y Mezclador | Editor de muestras |
+| :---: | :---: |
+| <img src="../../docs/screenshots/ui-redesign/main-after.png" alt="Espacio de trabajo principal de Klyntone" width="100%" /> | <img src="../../docs/screenshots/ui-redesign/sample-editor-after.png" alt="Editor de muestras de Klyntone" width="100%" /> |
+
+</div>
+
+## ¿Por qué Klyntone?
+
+| | |
+| :--- | :--- |
+| 🎬 **Audio y Video juntos** | Monitor de video integrado y sincronizado con previsualización asíncrona, pista de tira de fotogramas (*filmstrip*) y exportación directa a MP4 con el nuevo audio mezclado. |
+| 🎚️ **Línea de tiempo multipista no destructiva y Editor de muestras** | Línea de tiempo multipista con zoom, ajuste (*snap*), fundidos, ruteo a buses, automatización y deshacer/rehacer — además de un Editor de muestras no destructivo con *time-stretch/pitch* mediante Rubber Band, sonoridad EBU R128, reducción de ruido, *de-hum* y *de-click*. |
+| 🎛️ **Efectos e Instrumentos integrados** | 26 efectos nativos (ecualización, dinámica, analizadores, afinador) y tres instrumentos VST3 incluidos: **Klyntone Orchestra** (sampler sfizz), **Klyntone NOCTYRA** (sintetizador de 8 voces de inspiración analógica) y **Klyntone Fracture** (sintetizador cinematográfico de 16 voces). |
+| 🔌 **Soporte abierto de plugins** | Alojamiento en tiempo real de plugins VST2, VST3 y LV2 con editores nativos flotantes, inserciones por pista/bus/Master, compensación de latencia (PDC) y puente integrado para VST de Windows mediante **yabridge** en Linux. |
+| 🎹 **MIDI y Piano Roll** | Piano Roll acoplable o flotante con geometría persistente, entrada MIDI por hardware, interpretación con teclado de computadora, grabación y cuantización. |
+| 🌍 **Interfaz multilingüe** | Interfaz y documentación completas disponibles en **English**, **Français**, **Español** y **中文 (简体)**. |
+
+---
+
+## Instalación
+
+### Linux
+
+- **Arch / Manjaro / CachyOS (`PKGBUILD`)** — compila e instala Klyntone junto con los plugins VST3 Klyntone Orchestra, NOCTYRA y Fracture:
+  ```bash
+  makepkg -si
+  ```
+- **Instalación de usuario (sin `sudo`)** — instala la aplicación en `~/.local/bin` y los tres plugins VST3 incluidos en `~/.vst3`:
+  ```bash
+  ./scripts/install-user.sh
+  ```
+- **AppImage / AppDir** — genera `packaging/Klyntone.AppDir` (y un archivo `.AppImage` si `appimagetool` está instalado):
+  ```bash
+  ./packaging/build-appimage.sh
+  ```
+
+### Windows (x64)
+
+Compila el paquete completo de Windows (aplicación, DLLs de FFmpeg, herramientas `ffmpeg.exe` / `rubberband.exe`, plugins VST3 propios, instalador `.msi` con WiX v4 y `.zip` portable en `packaging/windows/out/`):
+
+```powershell
+pwsh -NoProfile -File packaging/windows/build-installer.ps1
+```
+
+Consulta [packaging/windows/README.md](../../packaging/windows/README.md) para ver los parámetros de empaquetado y los detalles de verificación.
+
+---
+
+## Compilar desde el código fuente
+
+### Linux (Arch / CachyOS)
+
+1. Instala las dependencias del sistema:
+   ```bash
+   sudo pacman -S --needed base-devel rust ffmpeg pkgconf clang \
+     alsa-lib libx11 libxkbcommon wayland vulkan-icd-loader rubberband \
+     sfizz-lib pugixml
+   ```
+2. Compila y ejecuta:
+   ```bash
+   cargo build --release --locked
+   cargo run -p klyntone-app --release
+   ```
+
+### Windows (PowerShell)
+
+1. **Requisitos previos**:
+   - Windows 10 22H2 o Windows 11 (x64)
+   - Rust estable (`rustup`) con el target MSVC:
+     ```powershell
+     rustup target add x86_64-pc-windows-msvc
+     ```
+   - Visual Studio Build Tools 2022 con la carga de trabajo **Desktop development with C++** (`link.exe` y Windows SDK)
+   - [vcpkg](https://github.com/microsoft/vcpkg) con FFmpeg para `x64-windows`:
+     ```powershell
+     vcpkg install ffmpeg:x64-windows
+     ```
+   - PowerShell 7 (`pwsh`) o Windows PowerShell 5.1 *(opcional para empaquetar el MSI: .NET 8 SDK y WiX v4 mediante `dotnet tool install --global wix --version 4.*`)*
+
+2. **Configura las variables de entorno de FFmpeg, compila y ejecuta** (ajusta `C:\vcpkg` si lo instalaste en otra ruta):
+   ```powershell
+   $vcpkgPrefix = "C:\vcpkg\installed\x64-windows"
+   $env:FFMPEG_DIR = $vcpkgPrefix
+   $env:PKG_CONFIG_PATH = "$vcpkgPrefix\lib\pkgconfig"
+   $env:PATH = "$vcpkgPrefix\bin;$vcpkgPrefix\tools\pkgconf;$env:PATH"
+
+   cargo build --release --locked --target x86_64-pc-windows-msvc
+   cargo run -p klyntone-app --release --target x86_64-pc-windows-msvc
+   ```
+
+---
+
+## Wiki de Usuario
+
+> **¿Buscas guías de uso paso a paso?**
+> Visita el **[Wiki de Usuario de Klyntone](../../docs/wiki/es/Home.md)** para aprender a crear proyectos, editar pistas de audio y video, usar el Editor de muestras, configurar buses, trabajar con MIDI y plugins VST, y exportar tu mezcla final.
+
+---
+
+## Documentación Técnica
+
+La documentación para desarrolladores y mantenedores está disponible en inglés en **[docs/TECHNICAL.md](../../docs/TECHNICAL.md)**, donde se detallan la arquitectura del workspace, el escaneo interno de plugins, la integración fijada de yabridge, los flujos de iconos y fuentes, las opciones de CLI y los comandos de prueba.
+
+---
+
+## Licencia
+
+Klyntone es software libre bajo la licencia **GPL-3.0-or-later**. Consulta [LICENSE](../../LICENSE) y [THIRD_PARTY_LICENSES.md](../../THIRD_PARTY_LICENSES.md) para más detalles.

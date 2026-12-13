@@ -34,6 +34,7 @@ mod windows_bridge;
 use std::path::PathBuf;
 
 use app::KlyntoneApp;
+use klyntone_i18n::{Language, TextKey, set_language, tr, tr_fmt};
 use tracing_subscriber::EnvFilter;
 
 fn main() -> eframe::Result<()> {
@@ -47,6 +48,9 @@ fn main() -> eframe::Result<()> {
         .init();
     #[cfg(target_os = "windows")]
     platform::hang_watchdog::start_if_enabled();
+
+    let settings = settings::Settings::load();
+    set_language(settings.language.unwrap_or_else(Language::detect_system));
 
     let mut initial_project = None;
     let mut autoplay = false;
@@ -106,15 +110,15 @@ fn main() -> eframe::Result<()> {
             "--help" | "-h" => {
                 println!("Klyntone {}", env!("CARGO_PKG_VERSION"));
                 println!();
-                println!("Uso:");
-                println!("  klyntone [proyecto.klyntone]");
-                println!("  klyntone --project <proyecto.klyntone>");
-                println!("  klyntone --play [proyecto.klyntone]");
-                println!("  klyntone --project <proyecto> --export-audio <salida.wav>");
-                println!("  klyntone --project <proyecto> --export-video <salida.mp4>");
+                println!("{}", tr(TextKey::ModCliUsageHeader));
+                println!("{}", tr(TextKey::ModCliUsageProject));
+                println!("{}", tr(TextKey::ModCliUsageProjectFlag));
+                println!("{}", tr(TextKey::ModCliUsagePlay));
+                println!("{}", tr(TextKey::ModCliUsageExportAudio));
+                println!("{}", tr(TextKey::ModCliUsageExportVideo));
                 println!();
-                println!("Variables:");
-                println!("  RUST_LOG   Nivel de log (por ejemplo klyntone=debug)");
+                println!("{}", tr(TextKey::ModCliVarsHeader));
+                println!("{}", tr(TextKey::ModCliVarRustLog));
                 return Ok(());
             }
             "--version" | "-V" => {
@@ -125,12 +129,11 @@ fn main() -> eframe::Result<()> {
                 initial_project = Some(PathBuf::from(other));
             }
             other => {
-                eprintln!("Argumento desconocido: {other}");
+                eprintln!("{}", tr_fmt(TextKey::ModCliUnknownArg, &[("arg", other)]));
             }
         }
     }
 
-    let settings = settings::Settings::load();
     let wine_prefix = settings
         .windows_wine_prefix
         .clone()
@@ -144,7 +147,7 @@ fn main() -> eframe::Result<()> {
 
     if export_audio.is_some() || export_video.is_some() {
         let Some(project) = initial_project.as_ref() else {
-            eprintln!("Falta el proyecto: usá --project <proyecto.klyntone>");
+            eprintln!("{}", tr(TextKey::ModCliMissingProject));
             std::process::exit(2);
         };
         let result = if let Some(output) = &export_audio {
@@ -156,14 +159,21 @@ fn main() -> eframe::Result<()> {
         };
         match result {
             Ok(()) => {
+                let path = export_audio.or(export_video).unwrap();
                 println!(
-                    "Exportado: {}",
-                    export_audio.or(export_video).unwrap().display()
+                    "{}",
+                    tr_fmt(
+                        TextKey::ModCliExported,
+                        &[("path", &path.display().to_string())],
+                    )
                 );
                 return Ok(());
             }
             Err(error) => {
-                eprintln!("Error de exportación: {error}");
+                eprintln!(
+                    "{}",
+                    tr_fmt(TextKey::ModCliExportError, &[("error", &error.to_string())])
+                );
                 std::process::exit(1);
             }
         }

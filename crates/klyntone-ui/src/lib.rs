@@ -23,7 +23,8 @@ pub use gradient::{
     master_volume, paint_horizontal_gradient, paint_pill_gradient, paint_vertical_gradient,
 };
 pub use icons::{
-    IconSet, icon_button, icon_button_active, icon_button_framed, icon_label, paint_icon,
+    IconSet, icon_button, icon_button_active, icon_button_framed, icon_label, paint_badge,
+    paint_icon,
 };
 pub use knob::{Knob, knob_angle};
 pub use piano_roll::{PianoRoll, PreviewEvent};

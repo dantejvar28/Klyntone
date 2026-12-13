@@ -9,6 +9,7 @@ members = [
     "crates/klyntone-plugin-lv2",
     "crates/klyntone-plugin-vst2",
     "crates/klyntone-ui",
+    "crates/klyntone-i18n",
     "crates/klyntone-app",
 ]
 

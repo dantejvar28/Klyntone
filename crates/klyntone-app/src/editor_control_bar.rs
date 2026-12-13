@@ -11,6 +11,7 @@
 //! slightly below the editor) to reach it.
 
 use eframe::egui;
+use klyntone_i18n::{TextKey, tr};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarAction {
@@ -21,7 +22,11 @@ pub enum BarAction {
 
 /// Label of the visibility button: "Mostrar" while the X11 window is hidden.
 pub fn visibility_label(hidden: bool) -> &'static str {
-    if hidden { "Mostrar" } else { "Minimizar" }
+    if hidden {
+        tr(TextKey::ModEditorBarShow)
+    } else {
+        tr(TextKey::ModEditorBarMinimize)
+    }
 }
 
 /// Action of the visibility button for the current editor state.
@@ -52,7 +57,7 @@ pub fn show(
                 if ui.button(visibility_label(hidden)).clicked() {
                     action = Some(visibility_action(hidden));
                 }
-                if ui.button("Cerrar").clicked() {
+                if ui.button(tr(TextKey::ModEditorBarClose)).clicked() {
                     action = Some(BarAction::Close);
                 }
             });
@@ -66,9 +71,17 @@ mod tests {
 
     #[test]
     fn visibility_button_follows_hidden_state() {
-        assert_eq!(visibility_label(false), "Minimizar");
+        assert_eq!(visibility_label(false), tr(TextKey::ModEditorBarMinimize));
         assert_eq!(visibility_action(false), BarAction::Hide);
-        assert_eq!(visibility_label(true), "Mostrar");
+        assert_eq!(visibility_label(true), tr(TextKey::ModEditorBarShow));
         assert_eq!(visibility_action(true), BarAction::Show);
+        assert_eq!(
+            klyntone_i18n::tr_lang(klyntone_i18n::Language::En, TextKey::ModEditorBarMinimize),
+            "Minimize"
+        );
+        assert_eq!(
+            klyntone_i18n::tr_lang(klyntone_i18n::Language::En, TextKey::ModEditorBarShow),
+            "Show"
+        );
     }
 }

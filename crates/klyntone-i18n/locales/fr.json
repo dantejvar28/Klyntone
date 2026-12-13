@@ -1,0 +1,19 @@
+{
+  "lang.menu_tooltip": "Changer la langue de l'interface",
+  "lang.selector_heading": "Langue de l'interface",
+  "lang.settings_hint": "Les changements s'appliquent immédiatement aux menus, panneaux et boîtes de dialogue.",
+  "lang.settings_label": "Langue de l'interface",
+  "lang.settings_section": "Langue",
+  "menu.edit": "Édition",
+  "menu.file": "Fichier",
+  "menu.help": "Aide",
+  "menu.language": "Langue",
+  "menu.track": "Piste",
+  "menu.view": "Affichage",
+  "status.language_changed": "Langue modifiée en {lang}",
+  "welcome.can_change_later": "Vous pouvez la modifier à tout moment depuis la barre supérieure ou les Paramètres.",
+  "welcome.continue": "Continuer",
+  "welcome.detected_badge": "Langue du système",
+  "welcome.subtitle": "Sélectionnez la langue de l'interface pour Klyntone.",
+  "welcome.title_multi": "Choisissez votre langue"
+}

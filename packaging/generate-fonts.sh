@@ -13,17 +13,19 @@
 # static file per weight (docs/ui-redesign-plan.md §4). Variable fonts are never
 # loaded at runtime.
 #
-# Output (checked into the repository, ~1.7 MB total):
+# Output (checked into the repository, ~9.7 MB total):
 #
 #   assets/fonts/Inter-Regular.ttf               Inter 4.1, weight 400
 #   assets/fonts/Inter-Medium.ttf                Inter 4.1, weight 500
 #   assets/fonts/Inter-SemiBold.ttf              Inter 4.1, weight 600
 #   assets/fonts/JetBrainsMono-Regular.ttf       JetBrains Mono 2.304, weight 400
 #   assets/fonts/JetBrainsMono-Medium.ttf        JetBrains Mono 2.304, weight 500
+#   assets/fonts/NotoSansSC-Regular.otf          Noto Sans SC Sans2.004, weight 400 (CJK fallback)
 #   assets/fonts/Inter-OFL.txt                   SIL Open Font License 1.1
 #   assets/fonts/JetBrainsMono-OFL.txt           SIL Open Font License 1.1
+#   assets/fonts/NotoSansSC-OFL.txt              SIL Open Font License 1.1
 #
-# The licenses are mandatory: both families are distributed under the SIL Open
+# The licenses are mandatory: all families are distributed under the SIL Open
 # Font License 1.1 and must ship next to the binaries.
 #
 # Usage
@@ -31,12 +33,14 @@
 #   packaging/generate-fonts.sh              # instantiate from local variable fonts
 #   packaging/generate-fonts.sh --download   # fetch the pinned official releases
 #
-# The `--download` mode uses the official static TrueType builds and verifies the
-# SHA-256 of each archive, so it is reproducible without fontTools:
+# The `--download` mode uses the official static builds and verifies the SHA-256
+# of each archive, so it is reproducible without fontTools:
 #
 #   Inter 4.1       https://github.com/rsms/inter/releases/tag/v4.1
 #   JetBrains Mono 2.304
 #                  https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304
+#   Noto Sans SC Sans2.004
+#                  https://github.com/notofonts/noto-cjk/releases/tag/Sans2.004
 #
 # The committed files were produced with `--download`; the default mode produces
 # byte-different but metrically equivalent instances with fontTools.
@@ -51,10 +55,13 @@ trap 'rm -rf "$WORK_DIR"' EXIT
 
 INTER_VERSION="4.1"
 JB_MONO_VERSION="2.304"
+NOTO_SC_VERSION="Sans2.004"
 INTER_ZIP_URL="https://github.com/rsms/inter/releases/download/v${INTER_VERSION}/Inter-${INTER_VERSION}.zip"
 JB_MONO_ZIP_URL="https://github.com/JetBrains/JetBrainsMono/releases/download/v${JB_MONO_VERSION}/JetBrainsMono-${JB_MONO_VERSION}.zip"
+NOTO_SC_ZIP_URL="https://github.com/notofonts/noto-cjk/releases/download/${NOTO_SC_VERSION}/18_NotoSansSC.zip"
 INTER_ZIP_SHA256="9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e"
 JB_MONO_ZIP_SHA256="6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf"
+NOTO_SC_ZIP_SHA256="4d107c09ada479d3e48b6e78c83835773cbd9214bf6e12cdb7b60f8e068292ec"
 
 require_cmd() {
     if ! command -v "$1" >/dev/null 2>&1; then
@@ -73,6 +80,23 @@ verify_sha256() {
         echo "  actual:   $actual" >&2
         exit 1
     fi
+}
+
+download_noto_sans_sc() {
+    require_cmd curl
+    require_cmd unzip
+    require_cmd sha256sum
+
+    echo "Downloading Noto Sans SC ${NOTO_SC_VERSION}…"
+    curl -fsSL --retry 3 -o "$WORK_DIR/noto-sc.zip" "$NOTO_SC_ZIP_URL"
+    verify_sha256 "$WORK_DIR/noto-sc.zip" "$NOTO_SC_ZIP_SHA256"
+
+    unzip -qo "$WORK_DIR/noto-sc.zip" \
+        "NotoSansSC-Regular.otf" \
+        "LICENSE" -d "$WORK_DIR/noto-sc"
+
+    install -m 0644 "$WORK_DIR/noto-sc/NotoSansSC-Regular.otf" "$OUT_DIR/"
+    install -m 0644 "$WORK_DIR/noto-sc/LICENSE" "$OUT_DIR/NotoSansSC-OFL.txt"
 }
 
 download_releases() {
@@ -105,6 +129,8 @@ download_releases() {
     install -m 0644 "$WORK_DIR/jbmono/fonts/ttf/JetBrainsMono-Medium.ttf" "$OUT_DIR/"
     install -m 0644 "$WORK_DIR/inter/LICENSE.txt" "$OUT_DIR/Inter-OFL.txt"
     install -m 0644 "$WORK_DIR/jbmono/OFL.txt" "$OUT_DIR/JetBrainsMono-OFL.txt"
+
+    download_noto_sans_sc
 }
 
 instance_from_variable_fonts() {
@@ -144,6 +170,10 @@ instance_from_variable_fonts() {
         install -m 0644 "$WORK_DIR/$output" "$OUT_DIR/$output"
     done
 
+    if [[ ! -f "$OUT_DIR/NotoSansSC-Regular.otf" || ! -f "$OUT_DIR/NotoSansSC-OFL.txt" ]]; then
+        download_noto_sans_sc
+    fi
+
     # Licenses: prefer the copies that ship with the system fonts, fall back to
     # the canonical upstream files.
     local inter_license="$SOURCE_DIR/Inter-OFL.txt"
@@ -163,6 +193,8 @@ download_licenses_only() {
         "https://raw.githubusercontent.com/rsms/inter/v${INTER_VERSION}/LICENSE.txt"
     curl -fsSL --retry 3 -o "$OUT_DIR/JetBrainsMono-OFL.txt" \
         "https://raw.githubusercontent.com/JetBrains/JetBrainsMono/v${JB_MONO_VERSION}/OFL.txt"
+    curl -fsSL --retry 3 -o "$OUT_DIR/NotoSansSC-OFL.txt" \
+        "https://raw.githubusercontent.com/notofonts/noto-cjk/${NOTO_SC_VERSION}/LICENSE"
 }
 
 main() {

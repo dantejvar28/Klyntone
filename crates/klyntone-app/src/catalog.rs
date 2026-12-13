@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+use klyntone_i18n::{TextKey, tr, tr_fmt};
+
 use crate::platform::setup;
 
 /// Target selected at compile time, used to shape the catalog.
@@ -29,10 +31,10 @@ pub enum CatalogCategory {
 impl CatalogCategory {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Instrument => "Instrumento",
-            Self::Effect => "Efecto",
-            Self::Drums => "Batería",
-            Self::Orchestra => "Orquesta",
+            Self::Instrument => tr(TextKey::ModCatalogCatInstrument),
+            Self::Effect => tr(TextKey::ModCatalogCatEffect),
+            Self::Drums => tr(TextKey::ModCatalogCatDrums),
+            Self::Orchestra => tr(TextKey::ModCatalogCatOrchestra),
         }
     }
 }
@@ -51,13 +53,13 @@ pub enum CatalogFilter {
 impl CatalogFilter {
     pub fn label(self) -> &'static str {
         match self {
-            Self::All => "Todos",
-            Self::Instruments => "Instrumentos",
-            Self::Effects => "Efectos",
-            Self::Drums => "Baterías",
-            Self::Orchestra => "Orquesta",
-            Self::Lv2 => "LV2",
-            Self::Installed => "Instalados",
+            Self::All => tr(TextKey::ModCatalogFilterAll),
+            Self::Instruments => tr(TextKey::ModCatalogFilterInstruments),
+            Self::Effects => tr(TextKey::ModCatalogFilterEffects),
+            Self::Drums => tr(TextKey::ModCatalogFilterDrums),
+            Self::Orchestra => tr(TextKey::ModCatalogFilterOrchestra),
+            Self::Lv2 => tr(TextKey::ModCatalogFilterLv2),
+            Self::Installed => tr(TextKey::ModCatalogFilterInstalled),
         }
     }
 
@@ -108,6 +110,44 @@ pub struct CatalogEntry {
     pub match_names: &'static [&'static str],
     pub size: &'static str,
     pub orchestra: bool,
+}
+
+impl CatalogEntry {
+    /// Localized entry description resolved dynamically for the active language.
+    pub fn localized_description(&self) -> &'static str {
+        match self.id {
+            "surge-xt" => tr(TextKey::ModCatalogDescSurgeXt),
+            "dexed" => tr(TextKey::ModCatalogDescDexed),
+            "ob-xf" => tr(TextKey::ModCatalogDescObXf),
+            "odin2" => tr(TextKey::ModCatalogDescOdin2),
+            "cardinal" => tr(TextKey::ModCatalogDescCardinal),
+            "sfizz" => tr(TextKey::ModCatalogDescSfizz),
+            "drumgizmo" => tr(TextKey::ModCatalogDescDrumgizmo),
+            "geonkick" => tr(TextKey::ModCatalogDescGeonkick),
+            "lsp-plugins" => tr(TextKey::ModCatalogDescLspPlugins),
+            "dragonfly-reverb" => tr(TextKey::ModCatalogDescDragonflyReverb),
+            "zam-plugins" => tr(TextKey::ModCatalogDescZamPlugins),
+            "aida-x" => tr(TextKey::ModCatalogDescAidaX),
+            "master-me" => tr(TextKey::ModCatalogDescMasterMe),
+            "calf" => tr(TextKey::ModCatalogDescCalf),
+            "x42" => tr(TextKey::ModCatalogDescX42),
+            "distrho-ports" => tr(TextKey::ModCatalogDescDistrhoPorts),
+            "vsco2" => tr(TextKey::ModCatalogDescVsco2),
+            "sonatina" => tr(TextKey::ModCatalogDescSonatina),
+            "vpo" => tr(TextKey::ModCatalogDescVpo),
+            "vcsl" => tr(TextKey::ModCatalogDescVcsl),
+            "nbo" => tr(TextKey::ModCatalogDescNbo),
+            _ => self.description,
+        }
+    }
+
+    /// Localized license string for entries with non-SPDX descriptions.
+    pub fn localized_license(&self) -> &'static str {
+        match self.id {
+            "vpo" => tr(TextKey::ModCatalogLicenseMixed),
+            _ => self.license,
+        }
+    }
 }
 
 const ALL_ENTRIES: &[CatalogEntry] = &[
@@ -499,29 +539,30 @@ pub fn is_orchestra_installed(id: &str) -> bool {
 
 pub fn install_packages(packages: &[String]) -> Result<String, String> {
     if packages.is_empty() {
-        return Err("no hay paquetes para instalar".to_string());
+        return Err(tr(TextKey::ModCatalogNoPackages).to_string());
     }
     if !PACKAGE_MANAGER {
         return Err(manual_download_hint(packages));
     }
     let packages_ref: Vec<&str> = packages.iter().map(String::as_str).collect();
-    setup::install_packages(&packages_ref).map(|_| format!("Instalados: {}", packages.join(", ")))
+    setup::install_packages(&packages_ref).map(|_| {
+        let joined = packages.join(", ");
+        tr_fmt(TextKey::ModCatalogPackagesInstalled, &[("packages", &joined)])
+    })
 }
 
 /// Message for targets without a package manager: one official page per entry.
 fn manual_download_hint(packages: &[String]) -> String {
-    let mut lines = vec![
-        "Windows no usa un gestor de paquetes. Descargá cada plugin desde su página oficial:"
-            .to_string(),
-    ];
+    let mut lines = vec![tr(TextKey::ModCatalogWinManualHeader).to_string()];
     for package in packages {
         let entry = ALL_ENTRIES
             .iter()
             .find(|entry| entry.package == Some(package.as_str()));
         match entry.and_then(|entry| entry.url) {
             Some(url) => lines.push(format!("· {package}: {url}")),
-            None => lines.push(format!(
-                "· {package}: consultá la página oficial del fabricante"
+            None => lines.push(tr_fmt(
+                TextKey::ModCatalogWinManualVendor,
+                &[("package", package)],
             )),
         }
     }
@@ -558,7 +599,7 @@ mod tests {
             assert!(command.contains("pacman -S --needed"));
         } else {
             assert!(
-                command.contains("Windows no usa un gestor de paquetes"),
+                command.contains(tr(TextKey::ModCatalogWinManualHeader)),
                 "unexpected command: {command}"
             );
         }

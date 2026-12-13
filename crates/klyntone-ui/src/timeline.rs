@@ -12,6 +12,7 @@ use klyntone_core::{
     beat_grid_samples, clamp_waveform_scale, envelope_value_at, format_ruler, format_timecode,
     insert_envelope_point, remove_envelope_point, snap_samples,
 };
+use klyntone_i18n::{TextKey, tr, tr_fmt};
 use klyntone_media::PeakPyramid;
 
 use crate::gradient::paint_vertical_gradient;
@@ -321,11 +322,13 @@ fn format_envelope_value(kind: EnvelopeKind, value: f32) -> String {
         EnvelopeKind::Pan => {
             let value = clamp_envelope_value(kind, value);
             if value.abs() < 0.005 {
-                "Pan centro".to_string()
+                tr(TextKey::UiTimelinePanCenter).to_string()
             } else if value < 0.0 {
-                format!("Pan {:.0}% izq", -value * 100.0)
+                let pct = format!("{:.0}", -value * 100.0);
+                tr_fmt(TextKey::UiTimelinePanLeft, &[("pct", &pct)])
             } else {
-                format!("Pan {:.0}% der", value * 100.0)
+                let pct = format!("{:.0}", value * 100.0);
+                tr_fmt(TextKey::UiTimelinePanRight, &[("pct", &pct)])
             }
         }
     }
@@ -1182,11 +1185,16 @@ impl<'a> TimelineWidget<'a> {
             pos2(rect.left(), rect.bottom() - SCROLLBAR_HEIGHT),
             rect.max,
         );
-        let footer_text = format!(
-            "{}  ·  {} px/s  ·  {} pistas",
-            format_timecode(self.playhead, sample_rate),
-            self.state.pixels_per_second.round() as i64,
-            self.project.tracks.len()
+        let timecode = format_timecode(self.playhead, sample_rate);
+        let pps_str = (self.state.pixels_per_second.round() as i64).to_string();
+        let tracks_str = self.project.tracks.len().to_string();
+        let footer_text = tr_fmt(
+            TextKey::UiTimelineFooterInfo,
+            &[
+                ("timecode", &timecode),
+                ("pps", &pps_str),
+                ("tracks", &tracks_str),
+            ],
         );
         let footer_galley = painter.layout_no_wrap(footer_text, font_ui(11.0), palette::N7);
         let footer_text_left = footer_rect.left() + 8.0;
@@ -1481,10 +1489,14 @@ impl<'a> TimelineWidget<'a> {
                 CornerRadius::same(4),
                 with_opacity(palette::N0, 0.75),
             );
+            let scale_str = format!("{:.1}", gesture.preview_scale);
             painter.text(
                 badge.center(),
                 Align2::CENTER_CENTER,
-                format!("Onda {:.1}×", gesture.preview_scale),
+                tr_fmt(
+                    TextKey::UiTimelineWaveformScaleBadge,
+                    &[("scale", &scale_str)],
+                ),
                 font_ui(11.0),
                 palette::N9,
             );
@@ -1540,8 +1552,13 @@ impl<'a> TimelineWidget<'a> {
                     100.0
                 };
                 let remaining = (max_scroll_y - self.state.scroll_y).max(0.0);
+                let percent_str = format!("{percent:.0}");
+                let remaining_str = format!("{remaining:.0}");
                 let galley = painter.layout_no_wrap(
-                    format!("Vista {:.0}% · {:.0} px abajo", percent, remaining),
+                    tr_fmt(
+                        TextKey::UiTimelineVscrollBadge,
+                        &[("percent", &percent_str), ("remaining", &remaining_str)],
+                    ),
                     font_data(10.0),
                     palette::N9,
                 );
@@ -1569,7 +1586,7 @@ impl<'a> TimelineWidget<'a> {
             painter.text(
                 pos2(lanes_rect.center().x, lanes_rect.center().y - 44.0),
                 Align2::CENTER_CENTER,
-                "Importá audio o video para comenzar",
+                tr(TextKey::UiTimelineEmptyPrompt),
                 font_ui_semibold(16.0),
                 palette::N7,
             );
@@ -1621,7 +1638,7 @@ impl<'a> TimelineWidget<'a> {
                     empty_button_rect.center().y,
                 ),
                 Align2::LEFT_CENTER,
-                "Agregar pista de audio",
+                tr(TextKey::UiTimelineEmptyAddAudioTrack),
                 font_ui_medium(14.0),
                 palette::N9,
             );
@@ -1665,7 +1682,7 @@ impl<'a> TimelineWidget<'a> {
             painter.text(
                 pos2(add_footer_rect.right() + 12.0, add_footer_rect.center().y),
                 Align2::LEFT_CENTER,
-                "Añadir pista",
+                tr(TextKey::UiTimelineAddTrackLabel),
                 font_ui_medium(12.0),
                 palette::N7,
             );
@@ -1696,7 +1713,9 @@ impl<'a> TimelineWidget<'a> {
                 Rect::from_center_size(add_button_rect.center(), vec2(16.0, 16.0)),
                 palette::N9,
             );
-            add_response.clone().on_hover_text("Agregar pista (Ctrl+T)");
+            add_response
+                .clone()
+                .on_hover_text(tr(TextKey::UiTimelineAddTrackTooltip));
 
             let add_clicked = add_response.clicked()
                 || (response.clicked()
@@ -3114,7 +3133,7 @@ impl<'a> TimelineWidget<'a> {
             let controls_y = clipped_header.bottom() - 12.0;
             if clipped_header.height() >= 46.0 {
                 let meta_font = font_ui(11.0);
-                let meta = format!("{} · {:.1} dB", track.kind.label(), track.gain_db);
+                let meta = format!("{} · {:.1} dB", track_kind_label(track.kind), track.gain_db);
                 let meta = ellipsize(
                     painter,
                     &meta,
@@ -3534,7 +3553,7 @@ impl<'a> TimelineWidget<'a> {
         painter.text(
             area.center(),
             Align2::CENTER_CENTER,
-            "VIDEO",
+            tr(TextKey::UiTimelineVideoPlaceholder),
             font_ui(11.0),
             palette::N8,
         );
@@ -3923,48 +3942,57 @@ fn track_menu_entries(
     entries
 }
 
+fn track_kind_label(kind: TrackKind) -> &'static str {
+    match kind {
+        TrackKind::Audio => tr(TextKey::UiTimelineTrackKindAudio),
+        TrackKind::Instrument => tr(TextKey::UiTimelineTrackKindInstrument),
+        TrackKind::Video => tr(TextKey::UiTimelineTrackKindVideo),
+        TrackKind::Bus => tr(TextKey::UiTimelineTrackKindBus),
+    }
+}
+
 fn track_menu_label(entry: TrackMenuEntry, track: &klyntone_core::Track) -> &'static str {
     match entry {
-        TrackMenuEntry::Rename => "Renombrar pista…",
-        TrackMenuEntry::Duplicate => "Duplicar pista",
+        TrackMenuEntry::Rename => tr(TextKey::UiTimelineMenuRenameTrack),
+        TrackMenuEntry::Duplicate => tr(TextKey::UiTimelineMenuDuplicateTrack),
         TrackMenuEntry::Delete => {
             if track.clips.is_empty() && track.midi_clips.is_empty() {
-                "Eliminar pista"
+                tr(TextKey::UiTimelineMenuDeleteTrack)
             } else {
-                "Eliminar pista…"
+                tr(TextKey::UiTimelineMenuDeleteTrackConfirm)
             }
         }
-        TrackMenuEntry::MoveUp => "Mover arriba",
-        TrackMenuEntry::MoveDown => "Mover abajo",
+        TrackMenuEntry::MoveUp => tr(TextKey::UiTimelineMenuMoveUp),
+        TrackMenuEntry::MoveDown => tr(TextKey::UiTimelineMenuMoveDown),
         TrackMenuEntry::ToggleMute => {
             if track.muted {
-                "Quitar silencio"
+                tr(TextKey::UiTimelineMenuUnmute)
             } else {
-                "Silenciar"
+                tr(TextKey::UiTimelineMenuMute)
             }
         }
         TrackMenuEntry::ToggleSolo => {
             if track.solo {
-                "Quitar solo"
+                tr(TextKey::UiTimelineMenuUnsolo)
             } else {
-                "Solo"
+                tr(TextKey::UiTimelineMenuSolo)
             }
         }
         TrackMenuEntry::ToggleArm => {
             if track.armed {
-                "Desarmar"
+                tr(TextKey::UiTimelineMenuDisarm)
             } else {
-                "Armar"
+                tr(TextKey::UiTimelineMenuArm)
             }
         }
-        TrackMenuEntry::HeightSmall => "Altura: pequeña",
-        TrackMenuEntry::HeightMedium => "Altura: media",
-        TrackMenuEntry::HeightLarge => "Altura: grande",
-        TrackMenuEntry::ResetWaveformScale => "Restablecer amplitud de onda",
-        TrackMenuEntry::OpenEditor => "Abrir piano roll",
-        TrackMenuEntry::OpenClip => "Abrir clip",
-        TrackMenuEntry::AddTrackAfter => "Añadir pista después",
-        TrackMenuEntry::Color => "Color de pista",
+        TrackMenuEntry::HeightSmall => tr(TextKey::UiTimelineMenuHeightSmall),
+        TrackMenuEntry::HeightMedium => tr(TextKey::UiTimelineMenuHeightMedium),
+        TrackMenuEntry::HeightLarge => tr(TextKey::UiTimelineMenuHeightLarge),
+        TrackMenuEntry::ResetWaveformScale => tr(TextKey::UiTimelineMenuResetWaveformScale),
+        TrackMenuEntry::OpenEditor => tr(TextKey::UiTimelineMenuOpenPianoRoll),
+        TrackMenuEntry::OpenClip => tr(TextKey::UiTimelineMenuOpenClip),
+        TrackMenuEntry::AddTrackAfter => tr(TextKey::UiTimelineMenuAddTrackAfter),
+        TrackMenuEntry::Color => tr(TextKey::UiTimelineMenuTrackColor),
     }
 }
 
@@ -4116,7 +4144,7 @@ fn track_context_menu_ui(
                         TrackKind::Video,
                         TrackKind::Bus,
                     ] {
-                        if ui.button(kind.label()).clicked() {
+                        if ui.button(track_kind_label(kind)).clicked() {
                             actions.push(TimelineAction::SelectTrack(Some(track.id)));
                             actions.push(TimelineAction::AddTrack {
                                 kind,
@@ -4159,14 +4187,14 @@ fn track_context_menu_ui(
 
 fn empty_context_menu_ui(ui: &mut Ui, actions: &mut Vec<TimelineAction>) {
     ui.set_min_width(200.0);
-    ui.menu_button("Añadir pista", |ui| {
+    ui.menu_button(tr(TextKey::UiTimelineAddTrackLabel), |ui| {
         for kind in [
             TrackKind::Audio,
             TrackKind::Instrument,
             TrackKind::Video,
             TrackKind::Bus,
         ] {
-            if ui.button(kind.label()).clicked() {
+            if ui.button(track_kind_label(kind)).clicked() {
                 actions.push(TimelineAction::AddTrack {
                     kind,
                     after_selected: false,
@@ -4180,24 +4208,24 @@ fn empty_context_menu_ui(ui: &mut Ui, actions: &mut Vec<TimelineAction>) {
 fn add_track_menu_ui(ui: &mut Ui, after_selected: &mut bool) -> Option<TrackKind> {
     ui.set_min_width(220.0);
     let mut chosen = None;
-    if ui.button("Pista de audio").clicked() {
+    if ui.button(tr(TextKey::UiTimelineAddAudioTrack)).clicked() {
         chosen = Some(TrackKind::Audio);
         ui.close();
     }
-    if ui.button("Pista de instrumento").clicked() {
+    if ui.button(tr(TextKey::UiTimelineAddInstrumentTrack)).clicked() {
         chosen = Some(TrackKind::Instrument);
         ui.close();
     }
-    if ui.button("Pista de video").clicked() {
+    if ui.button(tr(TextKey::UiTimelineAddVideoTrack)).clicked() {
         chosen = Some(TrackKind::Video);
         ui.close();
     }
-    if ui.button("Pista de bus").clicked() {
+    if ui.button(tr(TextKey::UiTimelineAddBusTrack)).clicked() {
         chosen = Some(TrackKind::Bus);
         ui.close();
     }
     ui.separator();
-    ui.checkbox(after_selected, "Insertar después de la seleccionada");
+    ui.checkbox(after_selected, tr(TextKey::UiTimelineInsertAfterSelected));
     chosen
 }
 
@@ -4649,33 +4677,39 @@ mod tests {
         let mut track = klyntone_core::Track::new(TrackKind::Audio, "Audio");
         assert_eq!(
             track_menu_label(TrackMenuEntry::Rename, &track),
-            "Renombrar pista…"
+            tr(TextKey::UiTimelineMenuRenameTrack)
         );
         assert_eq!(
             track_menu_label(TrackMenuEntry::Delete, &track),
-            "Eliminar pista"
+            tr(TextKey::UiTimelineMenuDeleteTrack)
         );
         assert_eq!(
             track_menu_label(TrackMenuEntry::ToggleMute, &track),
-            "Silenciar"
+            tr(TextKey::UiTimelineMenuMute)
         );
-        assert_eq!(track_menu_label(TrackMenuEntry::ToggleSolo, &track), "Solo");
-        assert_eq!(track_menu_label(TrackMenuEntry::ToggleArm, &track), "Armar");
+        assert_eq!(
+            track_menu_label(TrackMenuEntry::ToggleSolo, &track),
+            tr(TextKey::UiTimelineMenuSolo)
+        );
+        assert_eq!(
+            track_menu_label(TrackMenuEntry::ToggleArm, &track),
+            tr(TextKey::UiTimelineMenuArm)
+        );
         assert_eq!(
             track_menu_label(TrackMenuEntry::HeightSmall, &track),
-            "Altura: pequeña"
+            tr(TextKey::UiTimelineMenuHeightSmall)
         );
         assert_eq!(
             track_menu_label(TrackMenuEntry::HeightMedium, &track),
-            "Altura: media"
+            tr(TextKey::UiTimelineMenuHeightMedium)
         );
         assert_eq!(
             track_menu_label(TrackMenuEntry::HeightLarge, &track),
-            "Altura: grande"
+            tr(TextKey::UiTimelineMenuHeightLarge)
         );
         assert_eq!(
             track_menu_label(TrackMenuEntry::ResetWaveformScale, &track),
-            "Restablecer amplitud de onda"
+            tr(TextKey::UiTimelineMenuResetWaveformScale)
         );
 
         track.muted = true;
@@ -4683,21 +4717,21 @@ mod tests {
         track.armed = true;
         assert_eq!(
             track_menu_label(TrackMenuEntry::ToggleMute, &track),
-            "Quitar silencio"
+            tr(TextKey::UiTimelineMenuUnmute)
         );
         assert_eq!(
             track_menu_label(TrackMenuEntry::ToggleSolo, &track),
-            "Quitar solo"
+            tr(TextKey::UiTimelineMenuUnsolo)
         );
         assert_eq!(
             track_menu_label(TrackMenuEntry::ToggleArm, &track),
-            "Desarmar"
+            tr(TextKey::UiTimelineMenuDisarm)
         );
 
         track.clips.push(Clip::new(AssetId::new(), "clip", 0, 100));
         assert_eq!(
             track_menu_label(TrackMenuEntry::Delete, &track),
-            "Eliminar pista…"
+            tr(TextKey::UiTimelineMenuDeleteTrackConfirm)
         );
     }
 
@@ -5343,14 +5377,17 @@ mod tests {
             format_envelope_value(EnvelopeKind::Volume, 10f32.powf(-12.0 / 20.0)),
             "-12.0 dB"
         );
-        assert_eq!(format_envelope_value(EnvelopeKind::Pan, 0.0), "Pan centro");
+        assert_eq!(
+            format_envelope_value(EnvelopeKind::Pan, 0.0),
+            tr(TextKey::UiTimelinePanCenter)
+        );
         assert_eq!(
             format_envelope_value(EnvelopeKind::Pan, 0.35),
-            "Pan 35% der"
+            tr_fmt(TextKey::UiTimelinePanRight, &[("pct", "35")])
         );
         assert_eq!(
             format_envelope_value(EnvelopeKind::Pan, -0.35),
-            "Pan 35% izq"
+            tr_fmt(TextKey::UiTimelinePanLeft, &[("pct", "35")])
         );
     }
 

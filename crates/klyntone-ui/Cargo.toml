@@ -8,6 +8,7 @@ license.workspace = true
 klyntone-core = { path = "../klyntone-core" }
 klyntone-media = { path = "../klyntone-media" }
 klyntone-dsp = { path = "../klyntone-dsp" }
+klyntone-i18n = { path = "../klyntone-i18n" }
 egui = { workspace = true }
 serde = { workspace = true }
 image = { workspace = true }

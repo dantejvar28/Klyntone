@@ -1,4 +1,5 @@
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use klyntone_i18n::{TextKey, tr};
 use serde::{Deserialize, Serialize};
 
 use crate::theme::{font_data, font_ui, font_ui_semibold, palette, radius};
@@ -17,11 +18,11 @@ pub enum VideoPanelPosition {
 impl VideoPanelPosition {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Bottom => "Abajo",
-            Self::Top => "Arriba",
-            Self::Right => "Derecha",
-            Self::Left => "Izquierda",
-            Self::Hidden => "Oculto",
+            Self::Bottom => tr(TextKey::UiVideoBottom),
+            Self::Top => tr(TextKey::UiVideoTop),
+            Self::Right => tr(TextKey::UiVideoRight),
+            Self::Left => tr(TextKey::UiVideoLeft),
+            Self::Hidden => tr(TextKey::UiVideoHidden),
         }
     }
 
@@ -169,14 +170,14 @@ impl VideoMonitor {
         painter.text(
             pos2(center.x, center.y + 18.0),
             Align2::CENTER_CENTER,
-            "Importá un video para previsualizarlo",
+            tr(TextKey::UiVideoImportHint),
             font_ui(11.0),
             palette::N7,
         );
         painter.text(
             pos2(center.x, rect.bottom() - 18.0),
             Align2::CENTER_CENTER,
-            "MONITOR DE VIDEO",
+            tr(TextKey::UiVideoMonitorTitle),
             font_ui_semibold(10.0),
             palette::N7,
         );

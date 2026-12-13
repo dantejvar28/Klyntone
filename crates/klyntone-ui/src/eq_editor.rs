@@ -11,6 +11,7 @@ use egui::{
 };
 
 use klyntone_dsp::biquad::{BiquadCoefficients, FilterKind, combined_magnitude_db};
+use klyntone_i18n::{TextKey, tr, tr_fmt};
 
 use crate::theme::{font_data, palette};
 
@@ -314,13 +315,14 @@ impl<'a> EqEditor<'a> {
         };
 
         let active = &self.state.bands[self.state.active_band];
+        let band_index = (self.state.active_band + 1).to_string();
         ui.horizontal(|ui| {
             ui.colored_label(
                 BANDS[self.state.active_band].color,
-                format!("Banda {}", self.state.active_band + 1),
+                tr_fmt(TextKey::UiEqBandNumber, &[("index", &band_index)]),
             );
             ui.label(
-                RichText::new(BANDS[self.state.active_band].name)
+                RichText::new(band_label(BANDS[self.state.active_band].kind))
                     .small()
                     .color(palette::N7),
             );
@@ -336,14 +338,22 @@ impl<'a> EqEditor<'a> {
             );
         });
         ui.label(
-            RichText::new(
-                "Arrastrá los puntos: horizontal = frecuencia, vertical = ganancia · rueda = Q · doble click = reset",
-            )
-            .small()
-            .color(palette::N7),
+            RichText::new(tr(TextKey::UiEqHelpHint))
+                .small()
+                .color(palette::N7),
         );
 
         response
+    }
+}
+
+/// Localized label for a filter kind in the EQ status line.
+fn band_label(kind: FilterKind) -> &'static str {
+    match kind {
+        FilterKind::LowShelf => tr(TextKey::UiEqBandLowShelf),
+        FilterKind::Peak => tr(TextKey::UiEqBandPeak),
+        FilterKind::HighShelf => tr(TextKey::UiEqBandHighShelf),
+        _ => "",
     }
 }
 

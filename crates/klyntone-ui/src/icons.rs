@@ -20,6 +20,14 @@ macro_rules! icon_set {
         pub struct IconSet {
             /// Brand wordmark. Not part of the regenerated UI icon set.
             pub logo: TextureHandle,
+            /// Neutral language badge for English (`assets/icons/lang/en.png`).
+            pub lang_en: TextureHandle,
+            /// Neutral language badge for French (`assets/icons/lang/fr.png`).
+            pub lang_fr: TextureHandle,
+            /// Neutral language badge for Spanish (`assets/icons/lang/es.png`).
+            pub lang_es: TextureHandle,
+            /// Neutral language badge for Simplified Chinese (`assets/icons/lang/zh.png`).
+            pub lang_zh: TextureHandle,
             $(
                 #[doc = concat!("`assets/icons/src/24/", $file, ".svg`")]
                 pub $field: TextureHandle,
@@ -33,6 +41,26 @@ macro_rules! icon_set {
                         ctx,
                         "logo",
                         include_bytes!("../../../assets/icons/png/logo.png"),
+                    ),
+                    lang_en: load(
+                        ctx,
+                        "lang-en",
+                        include_bytes!("../../../assets/icons/lang/en.png"),
+                    ),
+                    lang_fr: load(
+                        ctx,
+                        "lang-fr",
+                        include_bytes!("../../../assets/icons/lang/fr.png"),
+                    ),
+                    lang_es: load(
+                        ctx,
+                        "lang-es",
+                        include_bytes!("../../../assets/icons/lang/es.png"),
+                    ),
+                    lang_zh: load(
+                        ctx,
+                        "lang-zh",
+                        include_bytes!("../../../assets/icons/lang/zh.png"),
                     ),
                     $(
                         $field: load(
@@ -117,6 +145,7 @@ icon_set! {
     external_link => "external-link",
     copy => "copy",
     refresh => "refresh",
+    globe => "globe",
 }
 
 fn load(ctx: &Context, name: &str, bytes: &[u8]) -> TextureHandle {
@@ -147,6 +176,11 @@ pub fn paint_icon(painter: &Painter, texture: &TextureHandle, rect: Rect, tint: 
         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
         tint,
     );
+}
+
+/// Paints a full-colour badge texture without tinting its palette.
+pub fn paint_badge(painter: &Painter, texture: &TextureHandle, rect: Rect) {
+    paint_icon(painter, texture, rect, Color32::WHITE);
 }
 
 /// Square icon button with a hover/pressed background.
@@ -255,4 +289,25 @@ fn icon_button_impl(
     } else {
         CursorIcon::Default
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_set_loads_globe_and_language_badges() {
+        let ctx = Context::default();
+        let icons = IconSet::load(&ctx);
+
+        assert_eq!(icons.globe.size(), [32, 32]);
+        for badge in [
+            &icons.lang_en,
+            &icons.lang_fr,
+            &icons.lang_es,
+            &icons.lang_zh,
+        ] {
+            assert_eq!(badge.size(), [64, 44]);
+        }
+    }
 }

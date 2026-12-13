@@ -16,6 +16,7 @@ rtrb = { workspace = true }
 klyntone-media = { path = "../klyntone-media" }
 klyntone-plugin = { path = "../klyntone-plugin" }
 klyntone-ui = { path = "../klyntone-ui" }
+klyntone-i18n = { path = "../klyntone-i18n" }
 klyntone-plugin-vst2 = { path = "../klyntone-plugin-vst2" }
 klyntone-plugin-lv2 = { path = "../klyntone-plugin-lv2" }
 vst3-host = { workspace = true, default-features = false, features = ["process-isolation"] }

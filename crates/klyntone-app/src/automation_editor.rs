@@ -2,6 +2,7 @@
 
 use egui::{Align2, Color32, CornerRadius, FontId, Sense, Stroke, Ui, pos2, vec2};
 use klyntone_core::AutomationLane;
+use klyntone_i18n::{TextKey, tr, tr_fmt};
 
 use klyntone_ui::theme::{ACCENT, ACCENT_WARM, BG_DARKEST, GRID, GRID_FAINT, TEXT_DIM};
 
@@ -41,7 +42,7 @@ pub fn show_automation_curve(
             .color(TEXT_DIM),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Eliminar lane").clicked() {
+            if ui.button(tr(TextKey::ModAutomationDeleteLane)).clicked() {
                 action = AutomationEditorAction::Delete;
             }
         });
@@ -210,10 +211,11 @@ pub fn show_automation_curve(
         state.reset_drag();
     }
     if action == AutomationEditorAction::None && !lane.points.is_empty() {
+        let count = lane.points.len().to_string();
         painter.text(
             pos2(inner.right() - 2.0, inner.bottom() - 2.0),
             Align2::RIGHT_BOTTOM,
-            format!("{} puntos", lane.points.len()),
+            tr_fmt(TextKey::ModAutomationPointCount, &[("count", &count)]),
             FontId::monospace(9.0),
             TEXT_DIM,
         );

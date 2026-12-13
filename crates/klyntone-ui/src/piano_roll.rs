@@ -4,6 +4,7 @@ use egui::{
     Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use klyntone_core::{ClipId, MidiNote, MidiNoteId, TrackId};
+use klyntone_i18n::{TextKey, tr, tr_fmt};
 
 use crate::theme::{font_data, palette};
 
@@ -403,7 +404,7 @@ impl Default for PianoRoll {
             window_pos: None,
             default_duration: 1.0,
             snap: 0.25,
-            status: "Lápiz: click añade · borde derecho dura · Shift selecciona".to_string(),
+            status: tr(TextKey::UiPianoRollStatusDefaultHint).to_string(),
             footer_height: None,
             view_height: 260.0,
         }
@@ -449,7 +450,7 @@ impl PianoRoll {
         self.scrollbar_drag = None;
         self.playhead_beat = None;
         self.follow_playhead = true;
-        self.status = "Lápiz: click añade · borde derecho dura · Shift selecciona".to_string();
+        self.status = tr(TextKey::UiPianoRollStatusDefaultHint).to_string();
     }
 
     /// Frames the real note range on the next layout.
@@ -589,7 +590,8 @@ impl PianoRoll {
         self.pixels_per_semitone = target;
         self.scroll_pitch = (self.scroll_pitch + (old_visible - new_visible) * 0.5)
             .clamp(0.0, (127.0 - new_visible).max(0.0));
-        self.status = format!("Zoom vertical: {target:.0} px/sem");
+        let value = format!("{target:.0}");
+        self.status = tr_fmt(TextKey::UiPianoRollStatusVerticalZoom, &[("value", &value)]);
     }
 
     /// Frames the min/max pitch of the current notes with a small margin.
@@ -612,7 +614,13 @@ impl PianoRoll {
         let center = (min as f32 + max as f32) * 0.5;
         self.pixels_per_semitone = target;
         self.scroll_pitch = (center - new_visible * 0.5).clamp(0.0, (127.0 - new_visible).max(0.0));
-        self.status = format!("Rango ajustado: notas {min}–{max} ({target:.0} px/sem)");
+        let min_str = min.to_string();
+        let max_str = max.to_string();
+        let value_str = format!("{target:.0}");
+        self.status = tr_fmt(
+            TextKey::UiPianoRollStatusRangeFitted,
+            &[("min", &min_str), ("max", &max_str), ("value", &value_str)],
+        );
         true
     }
 
@@ -668,9 +676,9 @@ impl PianoRoll {
 
     pub fn title(&self) -> String {
         if self.title.is_empty() {
-            "Piano roll".to_string()
+            tr(TextKey::UiPianoRollTitle).to_string()
         } else {
-            format!("Piano roll · {}", self.title)
+            tr_fmt(TextKey::UiPianoRollTitleClip, &[("title", &self.title)])
         }
     }
 
@@ -683,12 +691,13 @@ impl PianoRoll {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&self.status).small().color(palette::N7));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let notes_str = self.notes.len().to_string();
+                let bpm_str = self.bpm.to_string();
+                let beats_str = format!("{:.2}", self.duration_beats);
                 ui.label(
-                    RichText::new(format!(
-                        "{} notas · {} BPM · {:.2} beats",
-                        self.notes.len(),
-                        self.bpm,
-                        self.duration_beats
+                    RichText::new(tr_fmt(
+                        TextKey::UiPianoRollFooterStats,
+                        &[("notes", &notes_str), ("bpm", &bpm_str), ("beats", &beats_str)],
                     ))
                     .small()
                     .color(palette::N7),
@@ -707,23 +716,23 @@ impl PianoRoll {
             // they did not line up at the same height (§7.13).
             ui.spacing_mut().button_padding = vec2(8.0, 3.0);
             ui.spacing_mut().interact_size.y = TOOLBAR_CONTROL_HEIGHT;
-            ui.label("Herramienta");
+            ui.label(tr(TextKey::UiPianoRollLabelTool));
             if ui
-                .selectable_label(self.tool == Tool::Draw, "Lápiz")
+                .selectable_label(self.tool == Tool::Draw, tr(TextKey::UiPianoRollToolDraw))
                 .on_hover_text("Shift+D")
                 .clicked()
             {
                 self.tool = Tool::Draw;
             }
             if ui
-                .selectable_label(self.tool == Tool::Select, "Seleccionar")
+                .selectable_label(self.tool == Tool::Select, tr(TextKey::UiPianoRollToolSelect))
                 .on_hover_text("Shift+S")
                 .clicked()
             {
                 self.tool = Tool::Select;
             }
             if ui
-                .selectable_label(self.tool == Tool::Erase, "Borrar")
+                .selectable_label(self.tool == Tool::Erase, tr(TextKey::UiPianoRollToolErase))
                 .on_hover_text("Shift+E")
                 .clicked()
             {
@@ -731,29 +740,35 @@ impl PianoRoll {
             }
             ui.separator();
             if ui
-                .add_enabled(!self.undo.is_empty(), egui::Button::new("Deshacer"))
+                .add_enabled(
+                    !self.undo.is_empty(),
+                    egui::Button::new(tr(TextKey::UiPianoRollBtnUndo)),
+                )
                 .clicked()
             {
                 self.undo();
             }
             if ui
-                .add_enabled(!self.redo.is_empty(), egui::Button::new("Rehacer"))
+                .add_enabled(
+                    !self.redo.is_empty(),
+                    egui::Button::new(tr(TextKey::UiPianoRollBtnRedo)),
+                )
                 .clicked()
             {
                 self.redo();
             }
-            if !docked && ui.button("Dock inferior").clicked() {
+            if !docked && ui.button(tr(TextKey::UiPianoRollBtnDockBottom)).clicked() {
                 self.pending_dock = true;
             }
             ui.separator();
-            ui.label("Duración");
+            ui.label(tr(TextKey::UiPianoRollLabelDuration));
             ui.add(
                 egui::DragValue::new(&mut self.default_duration)
                     .speed(0.05)
                     .range(0.25..=16.0)
-                    .suffix(" beats"),
+                    .suffix(tr(TextKey::UiPianoRollBeatsSuffix)),
             );
-            ui.label("Snap");
+            ui.label(tr(TextKey::UiPianoRollLabelSnap));
             egui::ComboBox::from_id_salt("piano_snap")
                 .selected_text(format!("1/{}", (4.0 / self.snap).round() as i32))
                 .show_ui(ui, |ui| {
@@ -765,68 +780,74 @@ impl PianoRoll {
                         );
                     }
                 });
-            if ui.button("Duplicar").clicked() {
+            if ui.button(tr(TextKey::UiPianoRollBtnDuplicate)).clicked() {
                 self.duplicate_selected();
             }
-            if ui.button("Eliminar").clicked() {
+            if ui.button(tr(TextKey::UiPianoRollBtnDelete)).clicked() {
                 self.delete_selected();
             }
             if ui
-                .button("Cuantizar")
-                .on_hover_text("Ajustar inicio y duración a la grilla Snap")
+                .button(tr(TextKey::UiPianoRollBtnQuantize))
+                .on_hover_text(tr(TextKey::UiPianoRollQuantizeTooltip))
                 .clicked()
             {
                 self.quantize_selected();
             }
             ui.separator();
-            ui.label("Zoom vertical");
+            ui.label(tr(TextKey::UiPianoRollLabelVerticalZoom));
             if ui
                 .add_enabled(
                     self.pixels_per_semitone > MIN_PIXELS_PER_SEMITONE + 0.05,
                     egui::Button::new("−"),
                 )
-                .on_hover_text("Alejar el piano (Ctrl+Shift+rueda sobre la grilla)")
+                .on_hover_text(tr(TextKey::UiPianoRollZoomOutTooltip))
                 .clicked()
             {
                 self.zoom_vertical_centered(1.0 / VERTICAL_ZOOM_STEP);
             }
+            let pps_str = format!("{:.0}", self.pixels_per_semitone);
             ui.label(
-                RichText::new(format!("{:.0} px/sem", self.pixels_per_semitone))
-                    .small()
-                    .color(palette::N7),
+                RichText::new(tr_fmt(
+                    TextKey::UiPianoRollPxPerSemitone,
+                    &[("value", &pps_str)],
+                ))
+                .small()
+                .color(palette::N7),
             );
             if ui
                 .add_enabled(
                     self.pixels_per_semitone < MAX_PIXELS_PER_SEMITONE - 0.05,
                     egui::Button::new("+"),
                 )
-                .on_hover_text("Acercar el piano (Ctrl+Shift+rueda sobre la grilla)")
+                .on_hover_text(tr(TextKey::UiPianoRollZoomInTooltip))
                 .clicked()
             {
                 self.zoom_vertical_centered(VERTICAL_ZOOM_STEP);
             }
             if ui
-                .button("Ajustar rango")
-                .on_hover_text("Encuadrar el rango de notas del clip con margen")
+                .button(tr(TextKey::UiPianoRollBtnFitRange))
+                .on_hover_text(tr(TextKey::UiPianoRollFitRangeTooltip))
                 .clicked()
             {
                 self.pending_fit_range = true;
             }
+            let default_pps_str = format!("{DEFAULT_PIXELS_PER_SEMITONE:.0}");
             if ui
                 .add_enabled(
                     (self.pixels_per_semitone - DEFAULT_PIXELS_PER_SEMITONE).abs() > 0.05,
                     egui::Button::new("↺"),
                 )
-                .on_hover_text(format!(
-                    "Volver al zoom vertical por defecto ({DEFAULT_PIXELS_PER_SEMITONE:.0} px/sem)"
+                .on_hover_text(tr_fmt(
+                    TextKey::UiPianoRollResetZoomTooltip,
+                    &[("value", &default_pps_str)],
                 ))
                 .clicked()
             {
                 self.set_pixels_per_semitone_centered(DEFAULT_PIXELS_PER_SEMITONE);
             }
             ui.separator();
-            ui.checkbox(&mut self.follow_playhead, "Seguir")
-                .on_hover_text("Desplazar la vista para mantener el playhead visible");
+            ui.checkbox(&mut self.follow_playhead, tr(TextKey::UiPianoRollChkFollow))
+                .on_hover_text(tr(TextKey::UiPianoRollFollowTooltip));
         });
     }
 
@@ -845,10 +866,15 @@ impl PianoRoll {
         }
         if changed == 0 {
             self.undo.pop();
-            self.status = "No hay notas para cuantizar".to_string();
+            self.status = tr(TextKey::UiPianoRollStatusNoNotesQuantize).to_string();
         } else {
             self.pending_apply = true;
-            self.status = format!("{changed} nota(s) cuantizada(s) a {grid} beats");
+            let count_str = changed.to_string();
+            let grid_str = grid.to_string();
+            self.status = tr_fmt(
+                TextKey::UiPianoRollStatusQuantized,
+                &[("count", &count_str), ("grid", &grid_str)],
+            );
         }
     }
 
@@ -884,7 +910,7 @@ impl PianoRoll {
         if self.pending_fit_range {
             self.pending_fit_range = false;
             if !self.fit_pitch_range(grid.height()) {
-                self.status = "No hay notas para ajustar el rango".to_string();
+                self.status = tr(TextKey::UiPianoRollStatusNoNotesFit).to_string();
             }
         }
 
@@ -1226,19 +1252,23 @@ impl PianoRoll {
                     (_, Some(id)) => {
                         if shift {
                             self.toggle_selected(id);
-                            self.status =
-                                format!("{} nota(s) seleccionada(s)", self.selected.len());
+                            let count = self.selected.len().to_string();
+                            self.status = tr_fmt(
+                                TextKey::UiPianoRollStatusSelectedCount,
+                                &[("count", &count)],
+                            );
                         } else {
                             self.selected.clear();
                             self.selected.insert(id);
-                            self.status = "Nota seleccionada".to_string();
+                            self.status = tr(TextKey::UiPianoRollStatusNoteSelected).to_string();
                         }
                     }
                     (Tool::Draw, None) => self.add_note(pointer, grid, ppb, pps),
                     (Tool::Select, None) => {
                         if !shift {
                             self.selected.clear();
-                            self.status = "Selección vacía".to_string();
+                            self.status =
+                                tr(TextKey::UiPianoRollStatusSelectionCleared).to_string();
                         }
                     }
                     (Tool::Erase, None) => {}
@@ -1305,7 +1335,9 @@ impl PianoRoll {
                             self.notes.push(note);
                         }
                         self.selected = copies.iter().map(|note| note.id).collect();
-                        self.status = format!("{} nota(s) copiada(s)", copies.len());
+                        let count = copies.len().to_string();
+                        self.status =
+                            tr_fmt(TextKey::UiPianoRollStatusCopiedCount, &[("count", &count)]);
                         self.drag = Some(NoteDrag {
                             kind,
                             pointer_start: pointer,
@@ -1384,13 +1416,21 @@ impl PianoRoll {
         if response.drag_stopped() {
             if self.drag.take().is_some() {
                 self.pending_apply = true;
-                self.status = format!("{} nota(s) modificada(s)", self.selected.len());
+                let count = self.selected.len().to_string();
+                self.status = tr_fmt(
+                    TextKey::UiPianoRollStatusModifiedCount,
+                    &[("count", &count)],
+                );
             }
             if self.marquee.take().is_some() {
                 if let Some(pointer) = response.interact_pointer_pos() {
                     self.update_marquee(pointer, grid, ppb, pps);
                 }
-                self.status = format!("{} nota(s) seleccionada(s)", self.selected.len());
+                let count = self.selected.len().to_string();
+                self.status = tr_fmt(
+                    TextKey::UiPianoRollStatusSelectedCount,
+                    &[("count", &count)],
+                );
             }
             self.press = None;
         }
@@ -1411,10 +1451,15 @@ impl PianoRoll {
         {
             let beat = x_to_beat(pointer.x);
             let pitch = y_to_pitch(pointer.y).round() as i32;
+            let beat_str = format!("{beat:.2}");
+            let pitch_str = pitch.to_string();
             painter.text(
                 pos2(rect.right() - 8.0, ruler.top() + 3.0),
                 Align2::RIGHT_TOP,
-                format!("{:.2} beats · nota {}", beat, pitch),
+                tr_fmt(
+                    TextKey::UiPianoRollHoverInfo,
+                    &[("beat", &beat_str), ("pitch", &pitch_str)],
+                ),
                 font_data(10.0),
                 palette::N7,
             );
@@ -1438,10 +1483,14 @@ impl PianoRoll {
 
         if pressed(egui::Key::Escape) || (command && shift && pressed(egui::Key::A)) {
             self.selected.clear();
-            self.status = "Selección vacía".to_string();
+            self.status = tr(TextKey::UiPianoRollStatusSelectionCleared).to_string();
         } else if command && pressed(egui::Key::A) {
             self.selected = self.notes.iter().map(|note| note.id).collect();
-            self.status = format!("{} nota(s) seleccionada(s)", self.selected.len());
+            let count = self.selected.len().to_string();
+            self.status = tr_fmt(
+                TextKey::UiPianoRollStatusSelectedCount,
+                &[("count", &count)],
+            );
         }
 
         if command && pressed(egui::Key::C) {
@@ -1718,7 +1767,12 @@ impl PianoRoll {
         self.selected.clear();
         self.selected.insert(note.id);
         self.pending_apply = true;
-        self.status = format!("Nota {} en beat {:.2}", pitch, beat);
+        let pitch_str = pitch.to_string();
+        let beat_str = format!("{beat:.2}");
+        self.status = tr_fmt(
+            TextKey::UiPianoRollStatusNoteAdded,
+            &[("pitch", &pitch_str), ("beat", &beat_str)],
+        );
         self.notes.push(note);
     }
 
@@ -1733,7 +1787,7 @@ impl PianoRoll {
         self.notes.retain(|note| note.id != id);
         self.selected.remove(&id);
         self.pending_apply = true;
-        self.status = "Nota eliminada".to_string();
+        self.status = tr(TextKey::UiPianoRollStatusNoteDeleted).to_string();
     }
 
     fn copy_selected(&mut self) {
@@ -1743,7 +1797,8 @@ impl PianoRoll {
             .filter(|note| self.selected.contains(&note.id))
             .cloned()
             .collect();
-        self.status = format!("{} nota(s) copiada(s)", self.clipboard.len());
+        let count = self.clipboard.len().to_string();
+        self.status = tr_fmt(TextKey::UiPianoRollStatusCopiedCount, &[("count", &count)]);
     }
 
     fn paste_clipboard(&mut self, anchor: Option<(f64, i32)>) {
@@ -1792,7 +1847,11 @@ impl PianoRoll {
         let count = pasted.len();
         self.notes.extend(pasted);
         self.pending_apply = true;
-        self.status = format!("{count} nota(s) pegada(s)");
+        let count_str = count.to_string();
+        self.status = tr_fmt(
+            TextKey::UiPianoRollStatusPastedCount,
+            &[("count", &count_str)],
+        );
     }
 
     fn duplicate_selected(&mut self) {
@@ -1832,7 +1891,11 @@ impl PianoRoll {
         let count = copies.len();
         self.notes.extend(copies);
         self.pending_apply = true;
-        self.status = format!("{count} nota(s) duplicada(s)");
+        let count_str = count.to_string();
+        self.status = tr_fmt(
+            TextKey::UiPianoRollStatusDuplicatedCount,
+            &[("count", &count_str)],
+        );
     }
 
     fn delete_selected(&mut self) {
@@ -1843,7 +1906,7 @@ impl PianoRoll {
         self.notes.retain(|note| !self.selected.contains(&note.id));
         self.selected.clear();
         self.pending_apply = true;
-        self.status = "Nota eliminada".to_string();
+        self.status = tr(TextKey::UiPianoRollStatusNoteDeleted).to_string();
     }
 
     fn move_selection(&mut self, semitones: i32) {
@@ -1857,7 +1920,11 @@ impl PianoRoll {
             }
         }
         self.pending_apply = true;
-        self.status = format!("Selección movida {semitones} semitonos");
+        let semi_str = semitones.to_string();
+        self.status = tr_fmt(
+            TextKey::UiPianoRollStatusMovedSemitones,
+            &[("semitones", &semi_str)],
+        );
     }
 
     fn nudge_selection(&mut self, beats: f64) {
@@ -1893,7 +1960,11 @@ impl PianoRoll {
             }
         }
         self.pending_apply = true;
-        self.status = format!("Selección movida {delta:.2} beats");
+        let beats_str = format!("{delta:.2}");
+        self.status = tr_fmt(
+            TextKey::UiPianoRollStatusMovedBeats,
+            &[("beats", &beats_str)],
+        );
     }
 
     fn push_undo(&mut self) {
@@ -1909,7 +1980,7 @@ impl PianoRoll {
             self.redo.push(std::mem::replace(&mut self.notes, previous));
             self.selected.clear();
             self.pending_apply = true;
-            self.status = "Deshecho".to_string();
+            self.status = tr(TextKey::UiPianoRollStatusUndone).to_string();
         }
     }
 
@@ -1918,7 +1989,7 @@ impl PianoRoll {
             self.undo.push(std::mem::replace(&mut self.notes, next));
             self.selected.clear();
             self.pending_apply = true;
-            self.status = "Rehecho".to_string();
+            self.status = tr(TextKey::UiPianoRollStatusRedone).to_string();
         }
     }
 }

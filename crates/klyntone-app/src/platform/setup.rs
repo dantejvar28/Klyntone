@@ -14,6 +14,8 @@
 
 use std::path::{Path, PathBuf};
 
+use klyntone_i18n::{TextKey, tr, tr_fmt};
+
 /// winetricks verb that installs Arial, Times New Roman, Courier New, etc.
 pub const WINETRICKS_FONTS_VERB: &str = "corefonts";
 
@@ -24,7 +26,13 @@ const MAX_OUTPUT_CHARS: usize = 2_048;
 /// Shown when an installation action has no native Windows equivalent.
 #[cfg(target_os = "windows")]
 pub const WINDOWS_INSTALL_HINT: &str = "Windows no usa un gestor de paquetes. \
-     Descargá el plugin desde la página oficial del fabricante e instalalo de forma nativa.";
+     Descarga el plugin desde la página oficial del fabricante e instálalo de forma nativa.";
+
+/// Localized hint when an installation action has no native Windows equivalent.
+#[cfg(target_os = "windows")]
+pub fn windows_install_hint() -> &'static str {
+    tr(TextKey::ModSetupWindowsInstallHint)
+}
 
 #[cfg(target_os = "linux")]
 const LIBRARY_DIRS: [&str; 5] = [
@@ -51,6 +59,41 @@ pub struct DepSpec {
     pub name: &'static str,
     pub description: &'static str,
     pub kind: DepKind,
+}
+
+impl DepSpec {
+    /// Localized display name for this dependency in the active language.
+    pub fn localized_name(&self) -> &'static str {
+        dep_localized_name(self.id, self.name)
+    }
+
+    /// Localized description for this dependency in the active language.
+    pub fn localized_description(&self) -> &'static str {
+        dep_localized_description(self.id, self.description)
+    }
+}
+
+/// Resolves the localized display name for dependency `id`, falling back to `fallback`.
+pub fn dep_localized_name(id: &str, fallback: &'static str) -> &'static str {
+    match id {
+        "corefonts" => tr(TextKey::ModSetupDepCorefontsName),
+        _ => fallback,
+    }
+}
+
+/// Resolves the localized description for dependency `id`, falling back to `fallback`.
+pub fn dep_localized_description(id: &str, fallback: &'static str) -> &'static str {
+    match id {
+        "wine" => tr(TextKey::ModSetupDepWineDesc),
+        "winetricks" => tr(TextKey::ModSetupDepWinetricksDesc),
+        "yabridge" => tr(TextKey::ModSetupDepYabridgeDesc),
+        "yabridgectl" => tr(TextKey::ModSetupDepYabridgectlDesc),
+        "ffmpeg" => tr(TextKey::ModSetupDepFfmpegDesc),
+        "rubberband" => tr(TextKey::ModSetupDepRubberbandDesc),
+        "lilv" => tr(TextKey::ModSetupDepLilvDesc),
+        "corefonts" => tr(TextKey::ModSetupDepCorefontsDesc),
+        _ => fallback,
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -222,7 +265,7 @@ pub fn install_packages(packages: &[&str]) -> Result<String, String> {
 /// Nothing is installed on Windows; point the user at the vendor page.
 #[cfg(target_os = "windows")]
 pub fn install_packages(_packages: &[&str]) -> Result<String, String> {
-    Err(WINDOWS_INSTALL_HINT.to_string())
+    Err(windows_install_hint().to_string())
 }
 
 /// Runs `winetricks` inside the Wine prefix on Linux.
@@ -236,10 +279,7 @@ pub fn run_winetricks(verb: &str, wine_prefix: &Path) -> Result<String, String> 
 /// winetricks and Wine do not exist on Windows.
 #[cfg(target_os = "windows")]
 pub fn run_winetricks(_verb: &str, _wine_prefix: &Path) -> Result<String, String> {
-    Err(
-        "winetricks no aplica en este target: las fuentes de Windows las provee el sistema operativo."
-            .to_string(),
-    )
+    Err(tr(TextKey::ModSetupWinetricksNotApplicable).to_string())
 }
 
 /// Downloads and extracts an orchestra library by running its installer script.
@@ -254,23 +294,32 @@ pub fn install_orchestra(
     _url: Option<&str>,
 ) -> Result<String, String> {
     let path = std::env::temp_dir().join(format!("klyntone-install-orchestra-{id}.sh"));
-    std::fs::write(&path, script)
-        .map_err(|error| format!("no se pudo preparar el instalador: {error}"))?;
+    std::fs::write(&path, script).map_err(|error| {
+        tr_fmt(
+            TextKey::ModCatalogErrPrepareInstaller,
+            &[("error", &error.to_string())],
+        )
+    })?;
     let output = std::process::Command::new("sh")
         .arg(&path)
         .arg(id)
         .output()
-        .map_err(|error| format!("no se pudo ejecutar el instalador: {error}"))?;
+        .map_err(|error| {
+            tr_fmt(
+                TextKey::ModCatalogErrRunInstaller,
+                &[("error", &error.to_string())],
+            )
+        })?;
     let _ = std::fs::remove_file(&path);
     if output.status.success() {
-        Ok(format!(
-            "Librería orquestal instalada en {}",
-            target.display()
+        Ok(tr_fmt(
+            TextKey::ModCatalogOrchestraInstalled,
+            &[("path", &target.display().to_string())],
         ))
     } else {
-        Err(format!(
-            "La descarga falló:\n{}",
-            String::from_utf8_lossy(&output.stderr).trim()
+        Err(tr_fmt(
+            TextKey::ModCatalogDownloadFailed,
+            &[("error", String::from_utf8_lossy(&output.stderr).trim())],
         ))
     }
 }
@@ -282,11 +331,11 @@ pub fn install_orchestra(
     target: &Path,
     url: Option<&str>,
 ) -> Result<String, String> {
-    Err(format!(
-        "La descarga automática no está disponible en Windows. Descargá la librería desde {} y \
-         descomprimila en {}.",
-        url.unwrap_or("la página oficial del fabricante"),
-        target.display()
+    let url = url.unwrap_or_else(|| tr(TextKey::ModCatalogVendorOfficialPage));
+    let path = target.display().to_string();
+    Err(tr_fmt(
+        TextKey::ModCatalogWinOrchestraManual,
+        &[("url", url), ("path", &path)],
     ))
 }
 
@@ -294,13 +343,17 @@ pub fn install_orchestra(
 fn run_captured(mut command: std::process::Command, manual: String) -> Result<String, String> {
     match command.output() {
         Ok(output) if output.status.success() => Ok(success_text(&output)),
-        Ok(output) => Err(format!(
-            "Falló (código {}). Ejecutá a mano:\n{manual}\n{}",
-            output.status.code().unwrap_or(-1),
-            captured_text(&output)
-        )),
-        Err(error) => Err(format!(
-            "No se pudo ejecutar: {error}. Ejecutá a mano:\n{manual}"
+        Ok(output) => {
+            let code = output.status.code().unwrap_or(-1).to_string();
+            let text = captured_text(&output);
+            Err(tr_fmt(
+                TextKey::ModSetupCmdFailed,
+                &[("code", &code), ("manual", &manual), ("output", &text)],
+            ))
+        }
+        Err(error) => Err(tr_fmt(
+            TextKey::ModSetupCmdExecError,
+            &[("error", &error.to_string()), ("manual", &manual)],
         )),
     }
 }
@@ -309,9 +362,9 @@ fn run_captured(mut command: std::process::Command, manual: String) -> Result<St
 fn success_text(output: &std::process::Output) -> String {
     let text = captured_text(output);
     if text.is_empty() {
-        "Listo.".to_string()
+        tr(TextKey::ModSetupDone).to_string()
     } else {
-        format!("Listo.\n{text}")
+        tr_fmt(TextKey::ModSetupDoneWithOutput, &[("output", &text)])
     }
 }
 

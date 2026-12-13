@@ -24,6 +24,15 @@ dependencias relevantes; los textos completos están en sus propios proyectos.
   Apache-2.0 según el crate.
 - **PipeWire/ALSA/JACK**: licencias del sistema.
 
+## Fuentes
+
+- **Inter** (4.1): SIL Open Font License 1.1. Texto completo en
+  `assets/fonts/Inter-OFL.txt`.
+- **JetBrains Mono** (2.304): SIL Open Font License 1.1. Texto completo en
+  `assets/fonts/JetBrainsMono-OFL.txt`.
+- **Noto Sans SC / Noto Sans CJK** (Sans 2.004, `notofonts/noto-cjk`): SIL Open
+  Font License 1.1. Texto completo en `assets/fonts/NotoSansSC-OFL.txt`.
+
 ## Marcas
 
 VST es una marca registrada de Steinberg Media Technologies GmbH. Klyntone no

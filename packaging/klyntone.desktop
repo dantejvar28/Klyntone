@@ -1,7 +1,15 @@
 [Desktop Entry]
 Name=Klyntone
 GenericName=Audio and video editor
-Comment=Editor de audio multipista con timeline de video y plugins VST/VSTi
+GenericName[en]=Audio and video editor
+GenericName[fr]=Éditeur audio et vidéo
+GenericName[es]=Editor de audio y video
+GenericName[zh_CN]=音频和视频编辑器
+Comment=Multitrack audio editor with video timeline and VST/VSTi plugins
+Comment[en]=Multitrack audio editor with video timeline and VST/VSTi plugins
+Comment[fr]=Éditeur audio multipiste avec timeline vidéo et plugins VST/VSTi
+Comment[es]=Editor de audio multipista con línea de tiempo de video y plugins VST/VSTi
+Comment[zh_CN]=支持视频时间线和 VST/VSTi 插件的多轨音频编辑器
 Exec=klyntone %f
 TryExec=klyntone
 Icon=klyntone

@@ -4,6 +4,7 @@
 //! [`crate::settings::Settings`] when the user accepts, so the last choice is
 //! remembered across sessions.
 
+use klyntone_i18n::{TextKey, tr};
 use klyntone_media::{EncodeFormat, EncoderSupport};
 use serde::{Deserialize, Serialize};
 
@@ -40,12 +41,12 @@ impl ExportFormat {
     /// Text shown in the format combo.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Wav16 => "WAV · 16-bit PCM",
-            Self::Wav24 => "WAV · 24-bit PCM",
-            Self::Wav32f => "WAV · 32-bit float",
-            Self::Flac => "FLAC · sin pérdida",
-            Self::Ogg => "OGG · Vorbis",
-            Self::Mp3 => "MP3 · LAME",
+            Self::Wav16 => tr(TextKey::ModExportFmtWav16),
+            Self::Wav24 => tr(TextKey::ModExportFmtWav24),
+            Self::Wav32f => tr(TextKey::ModExportFmtWav32f),
+            Self::Flac => tr(TextKey::ModExportFmtFlac),
+            Self::Ogg => tr(TextKey::ModExportFmtOgg),
+            Self::Mp3 => tr(TextKey::ModExportFmtMp3),
         }
     }
 
@@ -106,8 +107,8 @@ pub enum ExportChannels {
 impl ExportChannels {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Stereo => "Estéreo",
-            Self::Mono => "Mono (downmix)",
+            Self::Stereo => tr(TextKey::ModExportChStereo),
+            Self::Mono => tr(TextKey::ModExportChMono),
         }
     }
 }
@@ -196,8 +197,12 @@ mod tests {
         assert_eq!(ExportFormat::Mp3.encode_format(), Some(EncodeFormat::Mp3));
         assert!(ExportFormat::Wav16.is_available(EncoderSupport::default()));
         assert!(!ExportFormat::Mp3.is_available(EncoderSupport::default()));
-        assert_eq!(ExportChannels::Stereo.label(), "Estéreo");
-        assert_eq!(ExportChannels::Mono.label(), "Mono (downmix)");
+        assert_eq!(ExportChannels::Stereo.label(), tr(TextKey::ModExportChStereo));
+        assert_eq!(ExportChannels::Mono.label(), tr(TextKey::ModExportChMono));
+        assert_eq!(
+            klyntone_i18n::tr_lang(klyntone_i18n::Language::En, TextKey::ModExportChStereo),
+            "Stereo"
+        );
     }
 
     #[test]

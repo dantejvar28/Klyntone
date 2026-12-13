@@ -11,7 +11,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+use klyntone_i18n::{TextKey, tr, tr_fmt};
+
 pub const INSTALLER_CANCELLED: &str = "Instalación cancelada por el usuario";
+
+pub fn installer_cancelled() -> &'static str {
+    tr(TextKey::ModBridgeInstallerCancelled)
+}
 pub const WINETRICKS_FONTS_VERB: &str = "corefonts";
 pub const WINETRICKS_EXTRA_FONTS_VERB: &str = "tahoma";
 pub const YABRIDGE_LAST_RELEASE_WITHOUT_WINE10_FIX: [u64; 3] = [5, 1, 1];
@@ -43,9 +49,9 @@ pub struct AppLaunchOutcome {
 
 impl AppLaunchOutcome {
     pub fn summary(&self) -> String {
-        format!(
-            "«{}» no se puede lanzar con Wine en este target.",
-            self.app.display()
+        tr_fmt(
+            TextKey::ModBridgeWinAppNotSupported,
+            &[("path", &self.app.display().to_string())],
         )
     }
 }
@@ -70,7 +76,7 @@ pub fn status() -> BridgeStatus {
     BridgeStatus {
         yabridgectl: None,
         runtime: None,
-        version: Some("yabridge no aplica: los plugins de Windows se cargan nativos".to_string()),
+        version: Some(tr(TextKey::ModBridgeWinStatusVersion).to_string()),
         wine: None,
         yabridge_home: None,
         wine_prefix: default_wine_prefix(),
@@ -109,9 +115,9 @@ pub fn list_installed_apps(_wine_prefix: &Path) -> Vec<InstalledApp> {
 }
 
 pub fn run_windows_app(app: &Path, _wine_prefix: &Path) -> Result<AppLaunchOutcome, String> {
-    Err(format!(
-        "Wine no aplica en este target: «{}» no se puede lanzar con Wine. Instalá la aplicación de Windows de forma nativa.",
-        app.display()
+    Err(tr_fmt(
+        TextKey::ModBridgeWinErrRunApp,
+        &[("path", &app.display().to_string())],
     ))
 }
 
@@ -125,9 +131,9 @@ pub enum InstallerKind {
 impl InstallerKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Exe => "instalador .exe",
-            Self::Msi => "paquete .msi",
-            Self::Bat => "script .bat",
+            Self::Exe => tr(TextKey::ModBridgeKindExe),
+            Self::Msi => tr(TextKey::ModBridgeKindMsi),
+            Self::Bat => tr(TextKey::ModBridgeKindBat),
         }
     }
 }
@@ -142,9 +148,9 @@ pub enum InstallerStage {
 impl InstallerStage {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Starting => "Iniciando…",
-            Self::Running => "Ejecutando instalador…",
-            Self::Syncing => "Sincronizando…",
+            Self::Starting => tr(TextKey::ModBridgeWinStageStarting),
+            Self::Running => tr(TextKey::ModBridgeStageRunning),
+            Self::Syncing => tr(TextKey::ModBridgeWinStageSyncing),
         }
     }
 }
@@ -174,9 +180,9 @@ pub struct InstallerOutcome {
 
 impl InstallerOutcome {
     pub fn summary(&self) -> String {
-        format!(
-            "{} no se ejecutó con Wine: los instaladores de Windows no aplican en este target.",
-            self.installer.display()
+        tr_fmt(
+            TextKey::ModBridgeWinInstallerSummary,
+            &[("path", &self.installer.display().to_string())],
         )
     }
 }
@@ -195,38 +201,29 @@ pub fn run_installer_with_cancel(
     _cancel: &AtomicBool,
     _on_stage: &mut dyn FnMut(InstallerStage),
 ) -> Result<InstallerOutcome, String> {
-    Err(format!(
-        "Wine no aplica en este target: no se puede ejecutar «{}» con Wine. Instalá el plugin de Windows de forma nativa.",
-        installer.display()
+    Err(tr_fmt(
+        TextKey::ModBridgeWinErrRunInstaller,
+        &[("path", &installer.display().to_string())],
     ))
 }
 
 pub fn add_plugin_dir(_wine_prefix: &Path, directory: &Path) -> Result<String, String> {
-    Err(format!(
-        "yabridge no aplica en este target: no hace falta agregar «{}» al puente. Los plugins de Windows se escanean nativos.",
-        directory.display()
+    Err(tr_fmt(
+        TextKey::ModBridgeWinErrAddDir,
+        &[("path", &directory.display().to_string())],
     ))
 }
 
 pub fn sync(_wine_prefix: &Path) -> Result<String, String> {
-    Err(
-        "yabridge no aplica en este target: los plugins de Windows se cargan nativos y no hay puentes que sincronizar."
-            .to_string(),
-    )
+    Err(tr(TextKey::ModBridgeWinErrSync).to_string())
 }
 
 pub fn install_bridge() -> Result<String, String> {
-    Err(
-        "yabridge y Wine no aplican en este target: los plugins de Windows se cargan nativos."
-            .to_string(),
-    )
+    Err(tr(TextKey::ModBridgeWinErrInstallBridge).to_string())
 }
 
 pub fn instalar_fuentes_windows(_wine_prefix: &Path) -> Result<String, String> {
-    Err(
-        "winetricks no aplica en este target: las fuentes de Windows se instalan con el sistema operativo."
-            .to_string(),
-    )
+    Err(tr(TextKey::ModBridgeWinErrFonts).to_string())
 }
 
 pub fn contar_fuentes_windows(_wine_prefix: &Path) -> usize {

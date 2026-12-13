@@ -12,6 +12,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
+use klyntone_i18n::{TextKey, tr, tr_fmt};
+
 use crate::platform::setup;
 
 pub use crate::platform::setup::DepKind;
@@ -32,9 +34,9 @@ pub enum DepStatus {
 impl DepStatus {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Installed => "OK",
-            Self::Missing => "Falta",
-            Self::Unknown => "No se pudo comprobar",
+            Self::Installed => tr(TextKey::ModSetupStatusOk),
+            Self::Missing => tr(TextKey::ModSetupStatusMissing),
+            Self::Unknown => tr(TextKey::ModSetupStatusUnknown),
         }
     }
 
@@ -51,6 +53,18 @@ pub struct Dependency {
     pub description: &'static str,
     pub kind: DepKind,
     pub status: DepStatus,
+}
+
+impl Dependency {
+    /// Localized display name resolved dynamically for the active language.
+    pub fn localized_name(&self) -> &'static str {
+        setup::dep_localized_name(self.id, self.name)
+    }
+
+    /// Localized description resolved dynamically for the active language.
+    pub fn localized_description(&self) -> &'static str {
+        setup::dep_localized_description(self.id, self.description)
+    }
 }
 
 /// Detects every dependency using the real process environment.
@@ -224,14 +238,15 @@ pub fn build_install_plan(dependencies: &[Dependency]) -> Vec<InstallStep> {
 
     let mut steps = Vec::new();
     if !packages.is_empty() {
+        let joined = packages.join(", ");
         steps.push(InstallStep {
-            title: format!("Paquetes del sistema ({})", packages.join(", ")),
+            title: tr_fmt(TextKey::ModSetupStepPackages, &[("packages", &joined)]),
             kind: InstallStepKind::Pacman { packages },
         });
     }
     for verb in verbs {
         steps.push(InstallStep {
-            title: format!("Componente de Windows: {verb}"),
+            title: tr_fmt(TextKey::ModSetupStepWinetricks, &[("verb", verb)]),
             kind: InstallStepKind::Winetricks { verb },
         });
     }

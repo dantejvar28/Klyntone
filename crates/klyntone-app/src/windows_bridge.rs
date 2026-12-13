@@ -13,8 +13,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use klyntone_i18n::{TextKey, tr, tr_fmt};
+
 /// Message returned when the user cancels a running installer.
 pub const INSTALLER_CANCELLED: &str = "Instalación cancelada por el usuario";
+
+/// Localized message returned when the user cancels a running installer.
+pub fn installer_cancelled() -> &'static str {
+    tr(TextKey::ModBridgeInstallerCancelled)
+}
 
 /// Cap for the installer output kept in memory for the UI log.
 const MAX_CAPTURED_OUTPUT: usize = 64 * 1024;
@@ -87,11 +94,12 @@ impl AppLaunchOutcome {
     pub fn summary(&self) -> String {
         let name = display_name(&self.app);
         if self.still_running {
-            format!("Se abrió «{name}». Dejala abierta mientras descargás el contenido.")
+            tr_fmt(TextKey::ModBridgeAppOpened, &[("name", &name)])
         } else {
-            format!(
-                "«{name}» se cerró inmediatamente (código {}). Si no llegó a abrirse, revisá la salida de Wine.",
-                self.exit_code.unwrap_or(-1)
+            let code = self.exit_code.unwrap_or(-1).to_string();
+            tr_fmt(
+                TextKey::ModBridgeAppExitedImmediately,
+                &[("name", &name), ("code", &code)],
             )
         }
     }
@@ -301,13 +309,9 @@ pub fn bridge_input_warning(status: &BridgeStatus) -> Option<BridgeInputWarning>
     let wine = dotted(&wine);
     Some(BridgeInputWarning {
         signature: format!("{yabridge}/{wine}"),
-        message: format!(
-            "yabridge {yabridge} + Wine {wine}: los editores de plugins de Windows se abren pero \
-             no reciben clicks (checkbox, botones y perillas no responden). Wine cambió el \
-             embebido de ventanas en la 9.22 y las releases de yabridge hasta la 5.1.1 no lo \
-             manejan. Arreglo: compilá yabridge desde git (ya trae el fix) o usá Wine 9.21 o \
-             anterior. Mientras tanto, arrastrá la ventana del editor cerca de la esquina \
-             superior izquierda. Si ya compilaste yabridge desde git, ignorá este aviso."
+        message: tr_fmt(
+            TextKey::ModBridgeInputWarning,
+            &[("yabridge", &yabridge), ("wine", &wine)],
         ),
     })
 }
@@ -344,7 +348,10 @@ pub fn windows_plugin_dirs_in_prefix(wine_prefix: &Path) -> Vec<PathBuf> {
 fn display_name(path: &Path) -> String {
     path.file_stem()
         .and_then(|name| name.to_str())
-        .unwrap_or_else(|| path.to_str().unwrap_or("aplicación"))
+        .unwrap_or_else(|| {
+            path.to_str()
+                .unwrap_or_else(|| tr(TextKey::ModBridgeDefaultAppName))
+        })
         .to_string()
 }
 
@@ -440,9 +447,9 @@ pub fn build_run_app_command(
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
     {
-        return Err(format!(
-            "La aplicación no es un ejecutable .exe de Windows: {}",
-            app.display()
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrNotExe,
+            &[("path", &app.display().to_string())],
         ));
     }
     let mut command = Command::new(wine);
@@ -460,10 +467,8 @@ pub fn build_run_app_command(
 pub fn run_windows_app(app: &Path, wine_prefix: &Path) -> Result<AppLaunchOutcome, String> {
     let app = prepare_app(app)?;
     validate_wine_prefix(wine_prefix)?;
-    let wine = find_in_path("wine").ok_or_else(|| {
-        "Wine no está instalado o no está en PATH. Instalalo con el botón «Instalar yabridge + Wine» o con el gestor de paquetes de tu distribución."
-            .to_string()
-    })?;
+    let wine = find_in_path("wine")
+        .ok_or_else(|| tr(TextKey::ModBridgeErrWineNotFound).to_string())?;
     let mut command = build_run_app_command(&wine, &app, wine_prefix)?;
     // Piped output would need draining for as long as the app lives; these
     // managers are GUI apps, so a quick start is all we need to report.
@@ -477,9 +482,12 @@ pub fn run_windows_app(app: &Path, wine_prefix: &Path) -> Result<AppLaunchOutcom
         "launching Windows app with Wine"
     );
     let mut child = command.spawn().map_err(|error| {
-        format!(
-            "No se pudo abrir «{}» con Wine: {error}",
-            display_name(&app)
+        tr_fmt(
+            TextKey::ModBridgeErrLaunchApp,
+            &[
+                ("name", &display_name(&app)),
+                ("error", &error.to_string()),
+            ],
         )
     })?;
 
@@ -494,10 +502,10 @@ pub fn run_windows_app(app: &Path, wine_prefix: &Path) -> Result<AppLaunchOutcom
                 });
             }
             Ok(Some(status)) => {
-                return Err(format!(
-                    "«{}» se cerró al arrancar con código {}. Abrila de nuevo o revisá la salida de Wine.",
-                    display_name(&app),
-                    status.code().unwrap_or(-1)
+                let code = status.code().unwrap_or(-1).to_string();
+                return Err(tr_fmt(
+                    TextKey::ModBridgeErrAppCrashedOnStart,
+                    &[("name", &display_name(&app)), ("code", &code)],
                 ));
             }
             Ok(None) => {
@@ -514,9 +522,12 @@ pub fn run_windows_app(app: &Path, wine_prefix: &Path) -> Result<AppLaunchOutcom
                 std::thread::sleep(Duration::from_millis(100));
             }
             Err(error) => {
-                return Err(format!(
-                    "No se pudo comprobar si «{}» sigue abierta: {error}",
-                    display_name(&app)
+                return Err(tr_fmt(
+                    TextKey::ModBridgeErrCheckAppRunning,
+                    &[
+                        ("name", &display_name(&app)),
+                        ("error", &error.to_string()),
+                    ],
                 ));
             }
         }
@@ -525,15 +536,18 @@ pub fn run_windows_app(app: &Path, wine_prefix: &Path) -> Result<AppLaunchOutcom
 
 fn prepare_app(app: &Path) -> Result<PathBuf, String> {
     if app.as_os_str().is_empty() {
-        return Err("Elegí una aplicación de Windows para abrir.".to_string());
+        return Err(tr(TextKey::ModBridgeErrChooseApp).to_string());
     }
     if !app.exists() {
-        return Err(format!("La aplicación no existe: {}", app.display()));
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrAppNotExist,
+            &[("path", &app.display().to_string())],
+        ));
     }
     if !app.is_file() {
-        return Err(format!(
-            "La ruta de la aplicación no es un archivo: {}",
-            app.display()
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrAppNotFile,
+            &[("path", &app.display().to_string())],
         ));
     }
     if !app
@@ -541,9 +555,9 @@ fn prepare_app(app: &Path) -> Result<PathBuf, String> {
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
     {
-        return Err(format!(
-            "La aplicación no es un ejecutable .exe de Windows: {}",
-            app.display()
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrNotExe,
+            &[("path", &app.display().to_string())],
         ));
     }
     Ok(std::fs::canonicalize(app).unwrap_or_else(|_| app.to_path_buf()))
@@ -613,9 +627,10 @@ fn missing_content_warning_in(roots: &[PathBuf], plugin_names: &[String]) -> Opt
     if missing.is_empty() {
         None
     } else {
-        Some(format!(
-            "El plugin de {} está puenteado, pero no se encontró su carpeta de datos. Abrí la aplicación gestora, iniciá sesión y descargá el contenido.",
-            missing.join(" y ")
+        let libraries = missing.join(tr(TextKey::ModBridgeListAnd));
+        Some(tr_fmt(
+            TextKey::ModBridgeMissingContentWarning,
+            &[("libraries", &libraries)],
         ))
     }
 }
@@ -630,9 +645,9 @@ pub enum InstallerKind {
 impl InstallerKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Exe => "instalador .exe",
-            Self::Msi => "paquete .msi",
-            Self::Bat => "script .bat",
+            Self::Exe => tr(TextKey::ModBridgeKindExe),
+            Self::Msi => tr(TextKey::ModBridgeKindMsi),
+            Self::Bat => tr(TextKey::ModBridgeKindBat),
         }
     }
 
@@ -663,9 +678,9 @@ pub enum InstallerStage {
 impl InstallerStage {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Starting => "Iniciando Wine…",
-            Self::Running => "Ejecutando instalador…",
-            Self::Syncing => "Sincronizando puentes…",
+            Self::Starting => tr(TextKey::ModBridgeStageStarting),
+            Self::Running => tr(TextKey::ModBridgeStageRunning),
+            Self::Syncing => tr(TextKey::ModBridgeStageSyncing),
         }
     }
 }
@@ -696,15 +711,19 @@ pub struct InstallerOutcome {
 
 impl InstallerOutcome {
     pub fn summary(&self) -> String {
-        let mut text = format!(
-            "{} se ejecutó con Wine ({}).",
-            self.display_name(),
-            self.kind.label()
+        let mut text = tr_fmt(
+            TextKey::ModBridgeOutcomeRan,
+            &[
+                ("name", &self.display_name()),
+                ("kind", self.kind.label()),
+            ],
         );
         if self.auto_added_dirs.is_empty() {
-            text.push_str("\nNo se agregaron carpetas de plugins nuevas.");
+            text.push('\n');
+            text.push_str(tr(TextKey::ModBridgeOutcomeNoDirs));
         } else {
-            text.push_str("\nCarpetas agregadas a yabridgectl:");
+            text.push('\n');
+            text.push_str(tr(TextKey::ModBridgeOutcomeAddedDirs));
             for directory in &self.auto_added_dirs {
                 text.push_str("\n  ");
                 text.push_str(&directory.display().to_string());
@@ -712,22 +731,30 @@ impl InstallerOutcome {
         }
         match &self.bridge_sync {
             BridgeSync::NotInstalled => {
-                text.push_str("\nyabridgectl no está instalado: no se sincronizaron puentes.");
+                text.push('\n');
+                text.push_str(tr(TextKey::ModBridgeOutcomeNoYabridgectl));
             }
             BridgeSync::Synced(output) if output.is_empty() => {
-                text.push_str("\nPuentes sincronizados con yabridgectl sync.");
+                text.push('\n');
+                text.push_str(tr(TextKey::ModBridgeOutcomeSynced));
             }
             BridgeSync::Synced(output) => {
-                text.push_str("\nPuentes sincronizados con yabridgectl sync:\n");
+                text.push('\n');
+                text.push_str(tr(TextKey::ModBridgeOutcomeSyncedWithOutput));
+                text.push('\n');
                 text.push_str(output);
             }
             BridgeSync::Failed(error) => {
-                text.push_str("\nEl instalador terminó bien, pero `yabridgectl sync` falló:\n");
+                text.push('\n');
+                text.push_str(tr(TextKey::ModBridgeOutcomeSyncFailed));
+                text.push('\n');
                 text.push_str(error);
             }
         }
         if !self.output.is_empty() {
-            text.push_str("\n\nSalida del instalador:\n");
+            text.push_str("\n\n");
+            text.push_str(tr(TextKey::ModBridgeInstallerOutputHeader));
+            text.push('\n');
             text.push_str(&self.output);
         }
         text
@@ -737,7 +764,11 @@ impl InstallerOutcome {
         self.installer
             .file_name()
             .and_then(|name| name.to_str())
-            .unwrap_or_else(|| self.installer.to_str().unwrap_or("instalador"))
+            .unwrap_or_else(|| {
+                self.installer
+                    .to_str()
+                    .unwrap_or_else(|| tr(TextKey::ModBridgeDefaultInstallerName))
+            })
             .to_string()
     }
 }
@@ -749,13 +780,9 @@ pub fn content_manager_hint(installer: &Path) -> Option<&'static str> {
         .to_string_lossy()
         .to_ascii_lowercase();
     if name.contains("spitfire") || name.contains("labs") {
-        Some(
-            "Spitfire Audio: el instalador solo deja el plugin. BBC SO y LABS descargan las muestras con la Spitfire Audio App y tu cuenta; abrila dentro del prefijo Wine para completar la instalación.",
-        )
+        Some(tr(TextKey::ModBridgeHintSpitfire))
     } else if name.contains("kontakt") || name.contains("native instruments") {
-        Some(
-            "Native Instruments: Kontakt y sus librerías descargan el contenido con Native Access y una cuenta. Klyntone solo ejecuta el instalador y puentea los VST3 resultantes.",
-        )
+        Some(tr(TextKey::ModBridgeHintNativeInstruments))
     } else {
         None
     }
@@ -770,9 +797,9 @@ pub fn installer_kind(installer: &Path) -> Result<InstallerKind, String> {
         Some("exe") => Ok(InstallerKind::Exe),
         Some("msi") => Ok(InstallerKind::Msi),
         Some("bat" | "cmd") => Ok(InstallerKind::Bat),
-        _ => Err(format!(
-            "Extensión no soportada en {}: elegí un instalador .exe, .msi o .bat.",
-            installer.display()
+        _ => Err(tr_fmt(
+            TextKey::ModBridgeErrUnsupportedExt,
+            &[("path", &installer.display().to_string())],
         )),
     }
 }
@@ -806,18 +833,22 @@ pub fn installer_exit_error(
     let name = installer
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("instalador");
+        .unwrap_or_else(|| tr(TextKey::ModBridgeDefaultInstallerName));
     if let Some(signal) = signal {
-        return Some(format!(
-            "El instalador «{name}» terminó por la señal {signal}. Si lo cerraste a la fuerza, volvé a intentarlo."
+        let signal = signal.to_string();
+        return Some(tr_fmt(
+            TextKey::ModBridgeErrInstallerSignal,
+            &[("name", name), ("signal", &signal)],
         ));
     }
     let code = code.unwrap_or(-1);
     if matches!(code, 0 | 1641 | 3010) {
         None
     } else {
-        Some(format!(
-            "El instalador «{name}» terminó con código {code}. Revisá la salida para ver el error."
+        let code = code.to_string();
+        Some(tr_fmt(
+            TextKey::ModBridgeErrInstallerCode,
+            &[("name", name), ("code", &code)],
         ))
     }
 }
@@ -843,10 +874,8 @@ pub fn run_installer_with_cancel(
 ) -> Result<InstallerOutcome, String> {
     let installer = prepare_installer(installer)?;
     validate_wine_prefix(wine_prefix)?;
-    let wine = find_in_path("wine").ok_or_else(|| {
-        "Wine no está instalado o no está en PATH. Instalalo con el botón «Instalar yabridge + Wine» o con el gestor de paquetes de tu distribución."
-            .to_string()
-    })?;
+    let wine = find_in_path("wine")
+        .ok_or_else(|| tr(TextKey::ModBridgeErrWineNotFound).to_string())?;
     let kind = installer_kind(&installer)?;
     on_stage(InstallerStage::Starting);
     tracing::info!(
@@ -864,9 +893,12 @@ pub fn run_installer_with_cancel(
     // the Wine helpers and the actual installer it launches.
     command.process_group(0);
     let mut child = command.spawn().map_err(|error| {
-        format!(
-            "No se pudo ejecutar Wine con {}: {error}",
-            installer.display()
+        tr_fmt(
+            TextKey::ModBridgeErrRunWine,
+            &[
+                ("path", &installer.display().to_string()),
+                ("error", &error.to_string()),
+            ],
         )
     })?;
     on_stage(InstallerStage::Running);
@@ -893,7 +925,8 @@ pub fn run_installer_with_cancel(
         return Err(if output.is_empty() {
             error
         } else {
-            format!("{error}\n\nSalida del instalador:\n{output}")
+            let header = tr(TextKey::ModBridgeInstallerOutputHeader);
+            format!("{error}\n\n{header}\n{output}")
         });
     }
 
@@ -926,12 +959,15 @@ pub fn run_installer_with_cancel(
 
 fn prepare_installer(installer: &Path) -> Result<PathBuf, String> {
     if !installer.exists() {
-        return Err(format!("El instalador no existe: {}", installer.display()));
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrInstallerNotExist,
+            &[("path", &installer.display().to_string())],
+        ));
     }
     if !installer.is_file() {
-        return Err(format!(
-            "La ruta del instalador no es un archivo: {}",
-            installer.display()
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrInstallerNotFile,
+            &[("path", &installer.display().to_string())],
         ));
     }
     installer_kind(installer)?;
@@ -940,27 +976,27 @@ fn prepare_installer(installer: &Path) -> Result<PathBuf, String> {
 
 fn validate_wine_prefix(wine_prefix: &Path) -> Result<(), String> {
     if wine_prefix.as_os_str().is_empty() {
-        return Err("Elegí una carpeta para el prefijo Wine.".to_string());
+        return Err(tr(TextKey::ModBridgeErrChoosePrefix).to_string());
     }
     if wine_prefix.exists() && !wine_prefix.is_dir() {
-        return Err(format!(
-            "El prefijo Wine no es una carpeta: {}",
-            wine_prefix.display()
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrPrefixNotDir,
+            &[("path", &wine_prefix.display().to_string())],
         ));
     }
     if !wine_prefix.is_absolute() {
-        return Err(format!(
-            "El prefijo Wine debe ser una ruta absoluta: {}",
-            wine_prefix.display()
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrPrefixNotAbs,
+            &[("path", &wine_prefix.display().to_string())],
         ));
     }
     if !wine_prefix.exists()
         && let Some(parent) = wine_prefix.parent()
         && !parent.is_dir()
     {
-        return Err(format!(
-            "La carpeta contenedora del prefijo Wine no existe: {}",
-            parent.display()
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrPrefixParentNotExist,
+            &[("path", &parent.display().to_string())],
         ));
     }
     Ok(())
@@ -1012,12 +1048,17 @@ fn wait_with_cancel(child: &mut Child, cancel: &AtomicBool) -> Result<ExitStatus
     loop {
         if cancel.load(Ordering::Relaxed) {
             terminate_process_tree(child);
-            return Err(INSTALLER_CANCELLED.to_string());
+            return Err(installer_cancelled().to_string());
         }
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => std::thread::sleep(Duration::from_millis(150)),
-            Err(error) => return Err(format!("No se pudo esperar al instalador: {error}")),
+            Err(error) => {
+                return Err(tr_fmt(
+                    TextKey::ModBridgeErrWaitInstaller,
+                    &[("error", &error.to_string())],
+                ));
+            }
         }
     }
 }
@@ -1092,13 +1133,16 @@ fn directory_has_windows_plugins(directory: &Path) -> bool {
 
 pub fn add_plugin_dir(wine_prefix: &Path, directory: &Path) -> Result<String, String> {
     if !directory.is_dir() {
-        return Err(format!("La carpeta no existe: {}", directory.display()));
+        return Err(tr_fmt(
+            TextKey::ModBridgeErrDirNotExist,
+            &[("path", &directory.display().to_string())],
+        ));
     }
     if !directory_has_windows_plugins(directory) {
-        return Err("La carpeta no contiene DLL/VST3 de Windows".to_string());
+        return Err(tr(TextKey::ModBridgeErrNoWinPlugins).to_string());
     }
-    let yabridgectl =
-        find_in_path("yabridgectl").ok_or_else(|| "yabridgectl no está instalado".to_string())?;
+    let yabridgectl = find_in_path("yabridgectl")
+        .ok_or_else(|| tr(TextKey::ModBridgeErrYabridgectlNotInstalled).to_string())?;
     let output = run_command(
         &yabridgectl,
         &["add", &directory.to_string_lossy()],
@@ -1108,8 +1152,8 @@ pub fn add_plugin_dir(wine_prefix: &Path, directory: &Path) -> Result<String, St
 }
 
 pub fn sync(wine_prefix: &Path) -> Result<String, String> {
-    let yabridgectl =
-        find_in_path("yabridgectl").ok_or_else(|| "yabridgectl no está instalado".to_string())?;
+    let yabridgectl = find_in_path("yabridgectl")
+        .ok_or_else(|| tr(TextKey::ModBridgeErrYabridgectlNotInstalled).to_string())?;
     // A bundled build lives outside the paths `yabridgectl` auto-detects, so
     // point it there first.  The chainloaders themselves find the host through
     // `PATH`, but `yabridgectl` also hashes the host it *thinks* it is using.
@@ -1126,19 +1170,13 @@ pub fn sync(wine_prefix: &Path) -> Result<String, String> {
 pub fn install_bridge() -> Result<String, String> {
     let bundled_bridge = active_bridge_home().is_some() && find_in_path("yabridgectl").is_some();
     if find_in_path("yabridgectl").is_some() && find_in_path("wine").is_some() {
-        return Ok("yabridge y Wine ya están instalados".to_string());
+        return Ok(tr(TextKey::ModBridgeAlreadyInstalled).to_string());
     }
     let Some(pkexec) = find_in_path("pkexec") else {
-        return Err(
-            "No se encontró pkexec. Instalá yabridge y wine con el gestor de paquetes de tu distribución."
-                .to_string(),
-        );
+        return Err(tr(TextKey::ModBridgeErrNoPkexec).to_string());
     };
     let Some(pacman) = find_in_path("pacman") else {
-        return Err(
-            "Este instalador automático es para Arch/Manjaro/CachyOS. En otras distribuciones instalá yabridge y wine manualmente."
-                .to_string(),
-        );
+        return Err(tr(TextKey::ModBridgeErrNotArchBridge).to_string());
     };
     let packages: &[&str] = if bundled_bridge {
         &["-S", "--needed", "wine"]
@@ -1149,7 +1187,12 @@ pub fn install_bridge() -> Result<String, String> {
         .arg(pacman)
         .args(packages)
         .output()
-        .map_err(|error| format!("No se pudo ejecutar pkexec: {error}"))?;
+        .map_err(|error| {
+            tr_fmt(
+                TextKey::ModBridgeErrRunPkexec,
+                &[("error", &error.to_string())],
+            )
+        })?;
     let text = command_text(&output);
     if output.status.success() {
         Ok(text)
@@ -1179,16 +1222,10 @@ pub fn plan_winetricks_setup(
         return Ok(WinetricksSetup::Ready);
     }
     let Some(pkexec) = pkexec else {
-        return Err(
-            "No se encontró winetricks ni pkexec. Instalá el paquete «winetricks» con el gestor de paquetes de tu distribución."
-                .to_string(),
-        );
+        return Err(tr(TextKey::ModBridgeErrWinetricksNoPkexec).to_string());
     };
     let Some(pacman) = pacman else {
-        return Err(
-            "No se encontró winetricks y este instalador automático es para Arch/Manjaro/CachyOS. Instalá el paquete «winetricks» a mano con tu gestor de paquetes."
-                .to_string(),
-        );
+        return Err(tr(TextKey::ModBridgeErrWinetricksNotArch).to_string());
     };
     Ok(WinetricksSetup::InstallWithPacman {
         pkexec: pkexec.to_path_buf(),
@@ -1278,10 +1315,7 @@ fn winetricks_display_wrapper() -> Result<Option<PathBuf>, String> {
     if let Some(xvfb_run) = find_in_path("xvfb-run") {
         return Ok(Some(xvfb_run));
     }
-    Err(
-        "winetricks necesita un entorno gráfico (DISPLAY) y no se encontró xvfb-run. Iniciá Klyntone desde tu sesión de escritorio o instalá xorg-server-xvfb."
-            .to_string(),
-    )
+    Err(tr(TextKey::ModBridgeErrWinetricksNoDisplay).to_string())
 }
 
 fn winetricks_display_error_hint(error: &str) -> Option<&'static str> {
@@ -1290,9 +1324,7 @@ fn winetricks_display_error_hint(error: &str) -> Option<&'static str> {
         .iter()
         .any(|needle| lower.contains(needle))
     {
-        Some(
-            "winetricks necesita una ventana (DISPLAY). Iniciá Klyntone desde tu sesión de escritorio o instalá xorg-server-xvfb.",
-        )
+        Some(tr(TextKey::ModBridgeHintWinetricksDisplay))
     } else {
         None
     }
@@ -1305,13 +1337,19 @@ fn wait_with_timeout(child: &mut Child, timeout: Duration) -> Result<ExitStatus,
             Ok(Some(status)) => return Ok(status),
             Ok(None) if started.elapsed() >= timeout => {
                 terminate_process_tree(child);
-                return Err(format!(
-                    "winetricks tardó más de {} minutos y se canceló.",
-                    timeout.as_secs() / 60
+                let minutes = (timeout.as_secs() / 60).to_string();
+                return Err(tr_fmt(
+                    TextKey::ModBridgeErrWinetricksTimeout,
+                    &[("minutes", &minutes)],
                 ));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
-            Err(error) => return Err(format!("No se pudo esperar a winetricks: {error}")),
+            Err(error) => {
+                return Err(tr_fmt(
+                    TextKey::ModBridgeErrWaitWinetricks,
+                    &[("error", &error.to_string())],
+                ));
+            }
         }
     }
 }
@@ -1346,9 +1384,12 @@ fn run_winetricks_verb(
     // Give winetricks its own process group so a timeout also kills the Wine
     // helpers it may have started.
     command.process_group(0);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("No se pudo ejecutar winetricks: {error}"))?;
+    let mut child = command.spawn().map_err(|error| {
+        tr_fmt(
+            TextKey::ModBridgeErrRunWinetricks,
+            &[("error", &error.to_string())],
+        )
+    })?;
 
     let captured = Arc::new(Mutex::new(String::new()));
     let mut readers = Vec::new();
@@ -1370,11 +1411,17 @@ fn run_winetricks_verb(
     if status.success() {
         Ok(output)
     } else {
-        let code = status.code().unwrap_or(-1);
+        let code = status.code().unwrap_or(-1).to_string();
         Err(if output.is_empty() {
-            format!("winetricks «{verb}» falló con código {code}.")
+            tr_fmt(
+                TextKey::ModBridgeErrWinetricksCode,
+                &[("verb", verb), ("code", &code)],
+            )
         } else {
-            format!("winetricks «{verb}» falló con código {code}:\n{output}")
+            tr_fmt(
+                TextKey::ModBridgeErrWinetricksCodeOutput,
+                &[("verb", verb), ("code", &code), ("output", &output)],
+            )
         })
     }
 }
@@ -1393,9 +1440,8 @@ pub fn instalar_fuentes_windows(wine_prefix: &Path) -> Result<String, String> {
 
     let mut notes = Vec::new();
     let winetricks = match setup {
-        WinetricksSetup::Ready => {
-            find_in_path("winetricks").ok_or_else(|| "winetricks no está en PATH.".to_string())?
-        }
+        WinetricksSetup::Ready => find_in_path("winetricks")
+            .ok_or_else(|| tr(TextKey::ModBridgeErrWinetricksNotInPath).to_string())?,
         WinetricksSetup::InstallWithPacman { pkexec, pacman } => {
             tracing::info!(
                 pkexec = %pkexec.display(),
@@ -1405,20 +1451,25 @@ pub fn instalar_fuentes_windows(wine_prefix: &Path) -> Result<String, String> {
             let output = build_winetricks_install_command(&pkexec, &pacman)
                 .output()
                 .map_err(|error| {
-                    format!("No se pudo ejecutar pkexec para instalar winetricks: {error}")
+                    tr_fmt(
+                        TextKey::ModBridgeErrPkexecWinetricks,
+                        &[("error", &error.to_string())],
+                    )
                 })?;
             let text = command_text(&output);
             if !output.status.success() {
                 return Err(if text.is_empty() {
-                    "No se pudo instalar winetricks: pkexec/pacman falló sin salida. Instalá el paquete «winetricks» a mano.".to_string()
+                    tr(TextKey::ModBridgeErrInstallWinetricksNoOut).to_string()
                 } else {
-                    format!("No se pudo instalar winetricks:\n{text}")
+                    tr_fmt(
+                        TextKey::ModBridgeErrInstallWinetricksOut,
+                        &[("output", &text)],
+                    )
                 });
             }
-            notes.push("winetricks se instaló con pacman.".to_string());
+            notes.push(tr(TextKey::ModBridgeNoteWinetricksInstalled).to_string());
             find_in_path("winetricks").ok_or_else(|| {
-                "pacman instaló winetricks, pero no aparece en PATH. Cerrá y reabrí Klyntone."
-                    .to_string()
+                tr(TextKey::ModBridgeErrWinetricksNotInPathRestart).to_string()
             })?
         }
     };
@@ -1438,9 +1489,12 @@ pub fn instalar_fuentes_windows(wine_prefix: &Path) -> Result<String, String> {
         Err(error) => {
             let installed = contar_fuentes_windows(wine_prefix);
             if installed == 0 {
-                let mut message = format!(
-                    "No se pudieron instalar las fuentes de Windows en {}: {error}",
-                    fonts_dir.display()
+                let mut message = tr_fmt(
+                    TextKey::ModBridgeErrInstallFonts,
+                    &[
+                        ("path", &fonts_dir.display().to_string()),
+                        ("error", &error),
+                    ],
                 );
                 if let Some(hint) = winetricks_display_error_hint(&error) {
                     message.push('\n');
@@ -1448,8 +1502,9 @@ pub fn instalar_fuentes_windows(wine_prefix: &Path) -> Result<String, String> {
                 }
                 return Err(message);
             }
-            notes.push(format!(
-                "corefonts terminó con un error, pero quedaron {installed} fuente(s): {error}"
+            notes.push(tr_fmt(
+                TextKey::ModBridgeNoteCorefontsPartial,
+                &[("count", &installed.to_string()), ("error", &error)],
             ));
         }
     }
@@ -1462,29 +1517,36 @@ pub fn instalar_fuentes_windows(wine_prefix: &Path) -> Result<String, String> {
         FONTS_EXTRA_TIMEOUT,
     ) {
         Ok(_) => None,
-        Err(error) => Some(format!("Tahoma no se pudo instalar (opcional): {error}")),
+        Err(error) => Some(tr_fmt(
+            TextKey::ModBridgeNoteTahomaFailed,
+            &[("error", &error)],
+        )),
     };
 
     let count = contar_fuentes_windows(wine_prefix);
     if count == 0 {
-        let mut message = format!(
-            "winetricks terminó, pero no aparecieron fuentes en {}.",
-            fonts_dir.display()
+        let mut message = tr_fmt(
+            TextKey::ModBridgeErrNoFontsFound,
+            &[("path", &fonts_dir.display().to_string())],
         );
         if !corefonts_output.is_empty() {
-            message.push_str("\n\nSalida de winetricks:\n");
+            message.push_str("\n\n");
+            message.push_str(tr(TextKey::ModBridgeWinetricksOutputHeader));
+            message.push('\n');
             message.push_str(output_tail(&corefonts_output, 4000));
         }
         return Err(message);
     }
 
-    let mut summary = format!(
-        "Fuentes de Windows instaladas: {count} archivo(s) en {}.",
-        fonts_dir.display()
+    let mut summary = tr_fmt(
+        TextKey::ModBridgeFontsInstalledSummary,
+        &[
+            ("count", &count.to_string()),
+            ("path", &fonts_dir.display().to_string()),
+        ],
     );
-    summary.push_str(
-        "\nCerrá y volvé a abrir la app del plugin (por ej. Spitfire) para que use las fuentes nuevas.",
-    );
+    summary.push('\n');
+    summary.push_str(tr(TextKey::ModBridgeFontsRestartNote));
     for note in notes {
         summary.push('\n');
         summary.push_str(&note);
@@ -1494,7 +1556,9 @@ pub fn instalar_fuentes_windows(wine_prefix: &Path) -> Result<String, String> {
         summary.push_str(&note);
     }
     if !corefonts_output.is_empty() {
-        summary.push_str("\n\nSalida de winetricks:\n");
+        summary.push_str("\n\n");
+        summary.push_str(tr(TextKey::ModBridgeWinetricksOutputHeader));
+        summary.push('\n');
         summary.push_str(output_tail(&corefonts_output, 4000));
     }
     tracing::info!(prefix = %wine_prefix.display(), count, "Windows fonts installed");
@@ -1596,7 +1660,15 @@ fn run_command(program: &Path, args: &[&str], wine_prefix: &Path) -> Result<Stri
         .args(args)
         .env("WINEPREFIX", wine_prefix)
         .output()
-        .map_err(|error| format!("No se pudo ejecutar {}: {error}", program.display()))?;
+        .map_err(|error| {
+            tr_fmt(
+                TextKey::ModBridgeErrRunProgram,
+                &[
+                    ("program", &program.display().to_string()),
+                    ("error", &error.to_string()),
+                ],
+            )
+        })?;
     let text = command_text(&output);
     if output.status.success() {
         Ok(text)
@@ -1865,8 +1937,15 @@ mod tests {
 
     #[test]
     fn unsupported_extensions_are_rejected() {
-        let error = installer_kind(Path::new("/tmp/plugin.AppImage")).unwrap_err();
-        assert!(error.contains("Extensión no soportada"));
+        let path = Path::new("/tmp/plugin.AppImage");
+        let error = installer_kind(path).unwrap_err();
+        assert_eq!(
+            error,
+            tr_fmt(
+                TextKey::ModBridgeErrUnsupportedExt,
+                &[("path", &path.display().to_string())],
+            )
+        );
     }
 
     #[test]
@@ -1877,17 +1956,35 @@ mod tests {
         assert!(installer_exit_error(installer, Some(1641), None).is_none());
 
         let error = installer_exit_error(installer, Some(1), None).unwrap();
-        assert!(error.contains("código 1"));
+        assert_eq!(
+            error,
+            tr_fmt(
+                TextKey::ModBridgeErrInstallerCode,
+                &[("name", "Spitfire Installer.exe"), ("code", "1")],
+            )
+        );
 
         let error = installer_exit_error(installer, None, Some(9)).unwrap();
-        assert!(error.contains("señal 9"));
+        assert_eq!(
+            error,
+            tr_fmt(
+                TextKey::ModBridgeErrInstallerSignal,
+                &[("name", "Spitfire Installer.exe"), ("signal", "9")],
+            )
+        );
     }
 
     #[test]
     fn missing_installer_fails_before_launching_wine() {
         let installer = Path::new("/nonexistent/klyntone/Spitfire Installer.exe");
         let error = run_installer(installer, Path::new("/tmp")).unwrap_err();
-        assert!(error.contains("no existe"));
+        assert_eq!(
+            error,
+            tr_fmt(
+                TextKey::ModBridgeErrInstallerNotExist,
+                &[("path", &installer.display().to_string())],
+            )
+        );
     }
 
     #[test]
@@ -1935,13 +2032,26 @@ mod tests {
         let root = temp_dir("run-app-errors");
         let prefix = root.join("prefix");
 
-        let error = run_windows_app(&root.join("missing.exe"), &prefix).unwrap_err();
-        assert!(error.contains("no existe"));
+        let missing = root.join("missing.exe");
+        let error = run_windows_app(&missing, &prefix).unwrap_err();
+        assert_eq!(
+            error,
+            tr_fmt(
+                TextKey::ModBridgeErrAppNotExist,
+                &[("path", &missing.display().to_string())],
+            )
+        );
 
         let script = root.join("tool.bat");
         std::fs::write(&script, b"stub").unwrap();
         let error = run_windows_app(&script, &prefix).unwrap_err();
-        assert!(error.contains("no es un ejecutable .exe"));
+        assert_eq!(
+            error,
+            tr_fmt(
+                TextKey::ModBridgeErrNotExe,
+                &[("path", &script.display().to_string())],
+            )
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
