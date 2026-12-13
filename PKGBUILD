@@ -69,7 +69,7 @@ build() {
     --buildtype=release \
     -Dbitbridge=false
   ninja -C "$srcdir/yabridge/build"
-  ( cd "$srcdir/yabridge/tools/yabridgectl" && cargo build --release )
+  ( cd "$srcdir/yabridge/tools/yabridgectl" && CARGO_TARGET_DIR="$srcdir/yabridge/tools/yabridgectl/target" cargo build --release )
 }
 
 package() {

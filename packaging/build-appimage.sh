@@ -21,6 +21,7 @@ cargo build --release --locked
 
 rm -rf "$APPDIR"
 install -Dm755 target/release/klyntone "$APPDIR/usr/bin/klyntone"
+install -Dm644 packaging/klyntone.desktop "$APPDIR/klyntone.desktop"
 install -Dm644 packaging/klyntone.desktop "$APPDIR/usr/share/applications/klyntone.desktop"
 install -Dm644 packaging/klyntone.svg "$APPDIR/usr/share/icons/hicolor/scalable/apps/klyntone.svg"
 for size in 16 22 24 32 48 64 96 128 256 512; do
