@@ -31,6 +31,7 @@ pub enum ExportStage {
 }
 
 impl ExportStage {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Rendering => "Renderizando la mezcla…",

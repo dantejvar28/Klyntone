@@ -25,6 +25,9 @@ Si estás editando el audio de un video:
 1. Ve a **Archivo → Exportar video…**.
 2. Klyntone conservará la imagen de tu video original y la combinará con toda tu mezcla de audio (voces, música, efectos y automatizaciones) en un archivo **MP4** listo para publicar.
 
+![Cadena de efectos en el canal Master antes de exportar la mezcla](../../screenshots/f4-master-fx.png)
+*Procesamiento final en el canal Master antes de exportar tu mezcla de audio o video.*
+
 ---
 
 ## Atajos de teclado principales

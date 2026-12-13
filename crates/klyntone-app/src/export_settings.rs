@@ -39,6 +39,7 @@ impl ExportFormat {
     ];
 
     /// Text shown in the format combo.
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Wav16 => tr(TextKey::ModExportFmtWav16),
@@ -105,6 +106,7 @@ pub enum ExportChannels {
 }
 
 impl ExportChannels {
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Self::Stereo => tr(TextKey::ModExportChStereo),
@@ -197,7 +199,10 @@ mod tests {
         assert_eq!(ExportFormat::Mp3.encode_format(), Some(EncodeFormat::Mp3));
         assert!(ExportFormat::Wav16.is_available(EncoderSupport::default()));
         assert!(!ExportFormat::Mp3.is_available(EncoderSupport::default()));
-        assert_eq!(ExportChannels::Stereo.label(), tr(TextKey::ModExportChStereo));
+        assert_eq!(
+            ExportChannels::Stereo.label(),
+            tr(TextKey::ModExportChStereo)
+        );
         assert_eq!(ExportChannels::Mono.label(), tr(TextKey::ModExportChMono));
         assert_eq!(
             klyntone_i18n::tr_lang(klyntone_i18n::Language::En, TextKey::ModExportChStereo),

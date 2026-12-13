@@ -15,6 +15,9 @@ Au tout premier lancement, Klyntone affiche l'écran **Choisissez votre langue**
 
 L'espace de travail de Klyntone est organisé de manière claire et modulable :
 
+![Vue d'ensemble de l'interface de Klyntone](../../screenshots/ui-redesign/main-after.png)
+*Vue d'ensemble de l'interface : barre de menus, barre de transport, timeline multipiste, panneau latéral et barre d'état.*
+
 1. **La barre de menus (tout en haut)**
    `Fichier · Édition · Piste · Affichage · Langue (🌐) · Aide`
    Elle regroupe toutes les actions principales : ouvrir/enregistrer un projet, importer ou exporter, ajouter des pistes, afficher le moniteur vidéo et accéder aux paramètres.

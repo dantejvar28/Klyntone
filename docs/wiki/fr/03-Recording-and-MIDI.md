@@ -19,6 +19,9 @@ Klyntone vous permet d'enregistrer des voix et des instruments acoustiques ou é
 
 Votre prise apparaît immédiatement sous forme de clip audio sur la timeline, prêt à être monté ou retouché.
 
+![Enregistrement audio sur une piste armée dans Klyntone](../../screenshots/f2-recording.png)
+*Enregistrement audio en direct sur une piste armée avec affichage de la forme d'onde.*
+
 ---
 
 ## Pistes d'instrument et choix d'un synthétiseur
@@ -65,6 +68,9 @@ Le **Piano roll** est l'éditeur visuel qui permet de dessiner, corriger et peau
   - Faites glisser une note pour changer sa hauteur ou sa position dans le temps.
   - Tirez le bord droit d'une note pour ajuster sa durée.
   - Ajustez la vélocité (force de frappe) en bas du Piano roll pour rendre votre jeu plus expressif.
+
+![Éditeur Piano roll ancré dans le dock inférieur](../../screenshots/piano-roll-dock.png)
+*Le Piano roll ancré dans le dock inférieur pour dessiner, déplacer et ajuster vos notes MIDI.*
 
 ---
 

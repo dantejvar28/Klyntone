@@ -39,6 +39,7 @@ impl ImportKind {
     }
 
     /// Upper-case noun used as the modal heading.
+    #[allow(dead_code)]
     pub fn heading(self) -> &'static str {
         match self {
             Self::Audio => "Importando audio",

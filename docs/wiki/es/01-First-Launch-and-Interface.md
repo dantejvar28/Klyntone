@@ -13,6 +13,9 @@ La primera vez que abres Klyntone verás la ventana **Elige tu idioma** con la i
 
 ## Partes principales de la ventana
 
+![Mapa de la interfaz principal de Klyntone](../../screenshots/ui-redesign/main-after.png)
+*Interfaz principal de Klyntone: barra superior, transporte, línea de tiempo multipista, monitor de video y paneles.*
+
 1. **Barra de menú superior**: `Archivo · Editar · Pista · Ver · Idioma (🌐) · Ayuda`.
 2. **Barra de transporte y controles**: incluye los botones **Ir al inicio**, **Reproducir / pausar** (`Espacio`), **Detener y volver al inicio**, **Grabar**, el ajuste de tempo (BPM), el botón **Ajustar a la cuadrícula**, el acceso al **Teclado MIDI** y el **volumen master** con su medidor de nivel.
 3. **Línea de tiempo (área central)**: a la izquierda están los encabezados de cada pista (nombre, silencio, solo, armado de grabación, volumen y panorama) y el botón **`+`** abajo para añadir pistas (`Ctrl+T`). A la derecha ves tus clips de audio, MIDI y miniaturas de video.

@@ -1478,20 +1478,17 @@ impl KlyntoneApp {
         apply_theme(&cc.egui_ctx);
         let settings = Settings::load();
         let detected_language = Language::detect_system();
-        let (
-            show_first_run_language,
-            first_run_selected_language,
-            first_run_detected_language,
-        ) = match settings.language {
-            Some(lang) => {
-                klyntone_i18n::set_language(lang);
-                (false, lang, detected_language)
-            }
-            None => {
-                klyntone_i18n::set_language(detected_language);
-                (true, detected_language, detected_language)
-            }
-        };
+        let (show_first_run_language, first_run_selected_language, first_run_detected_language) =
+            match settings.language {
+                Some(lang) => {
+                    klyntone_i18n::set_language(lang);
+                    (false, lang, detected_language)
+                }
+                None => {
+                    klyntone_i18n::set_language(detected_language);
+                    (true, detected_language, detected_language)
+                }
+            };
         let wine_prefix = settings
             .windows_wine_prefix
             .clone()
@@ -1700,20 +1697,17 @@ impl KlyntoneApp {
         auto_setup_check: bool,
     ) -> Self {
         apply_theme(ctx);
-        let (
-            show_first_run_language,
-            first_run_selected_language,
-            first_run_detected_language,
-        ) = match settings.language {
-            Some(lang) => {
-                klyntone_i18n::set_language(lang);
-                (false, lang, detected_language)
-            }
-            None => {
-                klyntone_i18n::set_language(detected_language);
-                (true, detected_language, detected_language)
-            }
-        };
+        let (show_first_run_language, first_run_selected_language, first_run_detected_language) =
+            match settings.language {
+                Some(lang) => {
+                    klyntone_i18n::set_language(lang);
+                    (false, lang, detected_language)
+                }
+                None => {
+                    klyntone_i18n::set_language(detected_language);
+                    (true, detected_language, detected_language)
+                }
+            };
         let (show_setup_check, pending_setup_check) = if show_first_run_language {
             (false, auto_setup_check)
         } else {
@@ -2098,11 +2092,14 @@ impl KlyntoneApp {
             );
             let track_id = track.id;
             self.history
-                .edit(tr(TextKey::PanelHistoryAddMidiTrackAndClip), move |project| {
-                    project.tracks.push(track);
-                    project.add_midi_clip(track_id, clip)?;
-                    Ok(())
-                })
+                .edit(
+                    tr(TextKey::PanelHistoryAddMidiTrackAndClip),
+                    move |project| {
+                        project.tracks.push(track);
+                        project.add_midi_clip(track_id, clip)?;
+                        Ok(())
+                    },
+                )
                 .map(|_| track_id)
         };
         match result {
@@ -2140,11 +2137,13 @@ impl KlyntoneApp {
             tr(TextKey::PanelDefaultMidiInstrumentTrackName),
         );
         let track_id = track.id;
-        let result = self.history.edit(tr(TextKey::PanelHistoryCreateMidiDemo), move |project| {
-            project.tracks.push(track);
-            project.add_midi_clip(track_id, clip)?;
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryCreateMidiDemo), move |project| {
+                project.tracks.push(track);
+                project.add_midi_clip(track_id, clip)?;
+                Ok(())
+            });
         if result.is_ok() {
             self.timeline.selected_track = Some(track_id);
             self.timeline.selected_midi = self
@@ -2198,10 +2197,12 @@ impl KlyntoneApp {
                     .map(|track| track.name.as_str())
                     .unwrap_or(tr(TextKey::PanelDefaultInstrumentFallback))
             );
-            let result = self.history.edit(tr(TextKey::PanelHistoryCreateMidiClip), move |project| {
-                project.add_midi_clip(track_id, clip)?;
-                Ok(())
-            });
+            let result =
+                self.history
+                    .edit(tr(TextKey::PanelHistoryCreateMidiClip), move |project| {
+                        project.add_midi_clip(track_id, clip)?;
+                        Ok(())
+                    });
             match result {
                 Ok(()) => clip_id,
                 Err(error) => {
@@ -2370,10 +2371,12 @@ impl KlyntoneApp {
             builtin: None,
             params: std::collections::BTreeMap::new(),
         };
-        let result = self.history.edit(tr(TextKey::PanelHistoryAddMasterFx), move |project| {
-            project.master_effects.push(slot);
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryAddMasterFx), move |project| {
+                project.master_effects.push(slot);
+                Ok(())
+            });
         if result.is_ok() {
             self.restart_audio_preserving_transport();
             self.set_status(tr_fmt(
@@ -2715,11 +2718,13 @@ impl KlyntoneApp {
             video: None,
         };
         let peaks = Arc::new(klyntone_media::compute_peaks(&audio.samples, channels));
-        let result = self.history.edit(tr(TextKey::PanelHistoryRecordAudio), move |project| {
-            project.add_asset(asset);
-            project.add_clip(track_id, Clip::new(asset_id, name, start, frames as i64))?;
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryRecordAudio), move |project| {
+                project.add_asset(asset);
+                project.add_clip(track_id, Clip::new(asset_id, name, start, frames as i64))?;
+                Ok(())
+            });
         match result {
             Ok(()) => {
                 self.audio_cache.insert(asset_id, Arc::new(audio.samples));
@@ -3017,7 +3022,9 @@ impl KlyntoneApp {
                 ImportKind::Audio => self.apply_audio_import(media),
                 ImportKind::Video => self.apply_video_import(ctx, media),
             },
-            Err(ImportFailure::Cancelled) => self.set_status(tr(TextKey::PanelStatusImportCancelled)),
+            Err(ImportFailure::Cancelled) => {
+                self.set_status(tr(TextKey::PanelStatusImportCancelled))
+            }
             Err(ImportFailure::Failed(message)) => self.set_status(message),
         }
         ctx.request_repaint();
@@ -3037,10 +3044,14 @@ impl KlyntoneApp {
         };
         let asset_id = AssetId::new();
         let start = self.snap_import_position();
-        let result: ProjectResult<()> = self.history.edit(tr(TextKey::PanelHistoryImportAudio), |project| {
-            crate::import::insert_audio_import(project, asset_id, path, &probe, &audio, start)?;
-            Ok(())
-        });
+        let result: ProjectResult<()> =
+            self.history
+                .edit(tr(TextKey::PanelHistoryImportAudio), |project| {
+                    crate::import::insert_audio_import(
+                        project, asset_id, path, &probe, &audio, start,
+                    )?;
+                    Ok(())
+                });
         match result {
             Ok(()) => {
                 self.audio_cache.insert(asset_id, Arc::new(audio.samples));
@@ -3083,17 +3094,19 @@ impl KlyntoneApp {
             return;
         }
         let asset_id = AssetId::new();
-        let result: ProjectResult<()> = self.history.edit(tr(TextKey::PanelHistoryImportVideo), |project| {
-            crate::import::insert_video_import(
-                project,
-                asset_id,
-                path,
-                video,
-                sample_rate,
-                duration_samples,
-                audio.as_ref(),
-            )
-        });
+        let result: ProjectResult<()> =
+            self.history
+                .edit(tr(TextKey::PanelHistoryImportVideo), |project| {
+                    crate::import::insert_video_import(
+                        project,
+                        asset_id,
+                        path,
+                        video,
+                        sample_rate,
+                        duration_samples,
+                        audio.as_ref(),
+                    )
+                });
         match result {
             Ok(()) => {
                 if let Some(audio) = audio {
@@ -3633,7 +3646,9 @@ impl KlyntoneApp {
                     &[("path", path_text.as_str())],
                 ));
             }
-            Err(ExportFailure::Cancelled) => self.set_status(tr(TextKey::PanelStatusExportCancelled)),
+            Err(ExportFailure::Cancelled) => {
+                self.set_status(tr(TextKey::PanelStatusExportCancelled))
+            }
             Err(ExportFailure::Failed(message)) => {
                 self.set_status(tr_fmt(
                     TextKey::PanelStatusExportError,
@@ -4005,7 +4020,10 @@ impl KlyntoneApp {
                                     );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         let (label, tone) = if installed {
-                                            (tr(TextKey::ModSetupStatusOk), ui_kit::ChipTone::Success)
+                                            (
+                                                tr(TextKey::ModSetupStatusOk),
+                                                ui_kit::ChipTone::Success,
+                                            )
                                         } else {
                                             (
                                                 tr(TextKey::ModSetupStatusMissing),
@@ -4356,10 +4374,12 @@ impl KlyntoneApp {
             return;
         };
         let at = self.playhead_samples();
-        let result = self.history.edit(tr(TextKey::PanelHistorySplitClip), |project| {
-            project.split_clip(track_id, clip_id, at)?;
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistorySplitClip), |project| {
+                project.split_clip(track_id, clip_id, at)?;
+                Ok(())
+            });
         match result {
             Ok(()) => {
                 self.rebuild_snapshot();
@@ -5221,10 +5241,12 @@ impl KlyntoneApp {
             });
 
         if bpm != self.history.project().tempo.bpm {
-            let _ = self.history.edit(tr(TextKey::AppHistoryChangeTempo), |project| {
-                project.tempo.bpm = bpm;
-                Ok(())
-            });
+            let _ = self
+                .history
+                .edit(tr(TextKey::AppHistoryChangeTempo), |project| {
+                    project.tempo.bpm = bpm;
+                    Ok(())
+                });
         }
         if snap != self.timeline.snap_enabled {
             self.timeline.snap_enabled = snap;
@@ -5336,10 +5358,12 @@ impl KlyntoneApp {
         };
         let had_plugins = !source.effects.is_empty() || source.instrument.is_some();
         let mut created = None;
-        let result = self.history.edit(tr(TextKey::UiTimelineMenuDuplicateTrack), |project| {
-            created = Some(duplicate_track_in_project(project, track)?);
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::UiTimelineMenuDuplicateTrack), |project| {
+                created = Some(duplicate_track_in_project(project, track)?);
+                Ok(())
+            });
         match result {
             Ok(()) => {
                 if let Some(created) = created {
@@ -5379,9 +5403,11 @@ impl KlyntoneApp {
             return;
         };
         let had_plugins = !track_ref.effects.is_empty() || track_ref.instrument.is_some();
-        let result = self.history.edit(tr(TextKey::UiTimelineMenuDeleteTrack), |project| {
-            remove_track_in_project(project, track)
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::UiTimelineMenuDeleteTrack), |project| {
+                remove_track_in_project(project, track)
+            });
         match result {
             Ok(()) => {
                 if self.timeline.selected_track == Some(track) {
@@ -5420,9 +5446,11 @@ impl KlyntoneApp {
     }
 
     fn move_track(&mut self, track: TrackId, delta: i32) {
-        let result = self.history.edit(tr(TextKey::PanelHistoryMoveTrack), |project| {
-            move_track_in_project(project, track, delta)
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryMoveTrack), |project| {
+                move_track_in_project(project, track, delta)
+            });
         match result {
             Ok(()) => self.rebuild_snapshot(),
             Err(error) => {
@@ -5436,12 +5464,14 @@ impl KlyntoneApp {
     }
 
     fn set_track_color(&mut self, track: TrackId, color: [u8; 3]) {
-        let _ = self.history.edit(tr(TextKey::PanelHistoryTrackColor), |project| {
-            if let Some(track) = project.track_mut(track) {
-                track.color = color;
-            }
-            Ok(())
-        });
+        let _ = self
+            .history
+            .edit(tr(TextKey::PanelHistoryTrackColor), |project| {
+                if let Some(track) = project.track_mut(track) {
+                    track.color = color;
+                }
+                Ok(())
+            });
     }
 
     fn handle_menu_action(&mut self, ctx: &egui::Context, action: MenuAction) {
@@ -5520,19 +5550,14 @@ impl KlyntoneApp {
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let mut tabs: Vec<(BottomDockTab, &str)> = vec![(
-                        BottomDockTab::Video,
-                        tr(TextKey::UiTimelineTrackKindVideo),
-                    )];
+                    let mut tabs: Vec<(BottomDockTab, &str)> =
+                        vec![(BottomDockTab::Video, tr(TextKey::UiTimelineTrackKindVideo))];
                     if self.piano_roll.is_open()
                         && self.settings.piano_roll_mode == PianoRollMode::Dock
                     {
                         tabs.push((BottomDockTab::PianoRoll, tr(TextKey::UiPianoRollTitle)));
                     }
-                    tabs.push((
-                        BottomDockTab::Keyboard,
-                        tr(TextKey::PanelDockTabKeyboard),
-                    ));
+                    tabs.push((BottomDockTab::Keyboard, tr(TextKey::PanelDockTabKeyboard)));
                     let names: Vec<&str> = tabs.iter().map(|(_, name)| *name).collect();
                     let active = tabs
                         .iter()
@@ -5995,18 +6020,20 @@ impl KlyntoneApp {
                         .color(theme::palette::N7),
                     );
                     if track != original {
-                        let _ = self.history.edit(tr(TextKey::PanelHistoryEditTrack), |project| {
-                            if let Some(slot) = project.track_mut(track_id) {
-                                slot.name = track.name;
-                                slot.gain_db = track.gain_db;
-                                slot.pan = track.pan;
-                                slot.muted = track.muted;
-                                slot.solo = track.solo;
-                                slot.armed = track.armed;
-                                slot.input = track.input;
-                            }
-                            Ok(())
-                        });
+                        let _ = self
+                            .history
+                            .edit(tr(TextKey::PanelHistoryEditTrack), |project| {
+                                if let Some(slot) = project.track_mut(track_id) {
+                                    slot.name = track.name;
+                                    slot.gain_db = track.gain_db;
+                                    slot.pan = track.pan;
+                                    slot.muted = track.muted;
+                                    slot.solo = track.solo;
+                                    slot.armed = track.armed;
+                                    slot.input = track.input;
+                                }
+                                Ok(())
+                            });
                         self.rebuild_snapshot();
                     }
                 } else if empty_state(
@@ -6177,15 +6204,17 @@ impl KlyntoneApp {
                         }
                     });
                     if clip != original {
-                        let _ = self.history.edit(tr(TextKey::PanelHistoryEditClip), |project| {
-                            if let Some(slot) = project.clip_mut(track_id, clip_id) {
-                                slot.name = clip.name;
-                                slot.fade_in = clip.fade_in;
-                                slot.fade_out = clip.fade_out;
-                                slot.gain_db = clip.gain_db;
-                            }
-                            Ok(())
-                        });
+                        let _ = self
+                            .history
+                            .edit(tr(TextKey::PanelHistoryEditClip), |project| {
+                                if let Some(slot) = project.clip_mut(track_id, clip_id) {
+                                    slot.name = clip.name;
+                                    slot.fade_in = clip.fade_in;
+                                    slot.fade_out = clip.fade_out;
+                                    slot.gain_db = clip.gain_db;
+                                }
+                                Ok(())
+                            });
                         self.rebuild_snapshot();
                     }
                 }
@@ -6298,10 +6327,12 @@ impl KlyntoneApp {
             self.open_piano_roll();
         }
         if delete_midi && let Some((track_id, clip_id)) = self.timeline.selected_midi {
-            let _ = self.history.edit(tr(TextKey::PanelHistoryDeleteMidi), |project| {
-                project.remove_midi_clip(track_id, clip_id)?;
-                Ok(())
-            });
+            let _ = self
+                .history
+                .edit(tr(TextKey::PanelHistoryDeleteMidi), |project| {
+                    project.remove_midi_clip(track_id, clip_id)?;
+                    Ok(())
+                });
             self.timeline.selected_midi = None;
             self.set_status(tr(TextKey::PanelStatusMidiClipDeleted));
         }
@@ -6628,10 +6659,12 @@ impl KlyntoneApp {
                     })
                     .inner;
                 if master_response.changed() {
-                    let _ = self.history.edit(tr(TextKey::PanelHistoryMasterGain), |project| {
-                        project.master_gain_db = master_gain;
-                        Ok(())
-                    });
+                    let _ = self
+                        .history
+                        .edit(tr(TextKey::PanelHistoryMasterGain), |project| {
+                            project.master_gain_db = master_gain;
+                            Ok(())
+                        });
                     if let Some(handle) = &self.handle {
                         handle.set_master_gain_db(master_gain);
                     }
@@ -6765,26 +6798,28 @@ impl KlyntoneApp {
 
     fn add_effect_slot(&mut self, target: PluginPickerTarget, slot: EffectSlot) {
         let slot_id = slot.id;
-        let result = self.history.edit(tr(TextKey::PanelHistoryAddPlugin), |project| match target {
-            PluginPickerTarget::Instrument(track_id) => {
-                let track = project
-                    .track_mut(track_id)
-                    .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?;
-                track.instrument = Some(slot);
-                Ok(())
-            }
-            PluginPickerTarget::TrackInserts(track_id) => {
-                let track = project
-                    .track_mut(track_id)
-                    .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?;
-                track.effects.push(slot);
-                Ok(())
-            }
-            PluginPickerTarget::MasterInserts => {
-                project.master_effects.push(slot);
-                Ok(())
-            }
-        });
+        let result =
+            self.history
+                .edit(tr(TextKey::PanelHistoryAddPlugin), |project| match target {
+                    PluginPickerTarget::Instrument(track_id) => {
+                        let track = project
+                            .track_mut(track_id)
+                            .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?;
+                        track.instrument = Some(slot);
+                        Ok(())
+                    }
+                    PluginPickerTarget::TrackInserts(track_id) => {
+                        let track = project
+                            .track_mut(track_id)
+                            .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?;
+                        track.effects.push(slot);
+                        Ok(())
+                    }
+                    PluginPickerTarget::MasterInserts => {
+                        project.master_effects.push(slot);
+                        Ok(())
+                    }
+                });
         match result {
             Ok(()) => {
                 self.plugin_picker = None;
@@ -6831,29 +6866,32 @@ impl KlyntoneApp {
     }
 
     fn remove_effect_slot(&mut self, target: EffectTarget, slot_id: PluginSlotId) {
-        let result = self.history.edit(tr(TextKey::PanelHistoryRemovePlugin), |project| match target {
-            EffectTarget::Track(track_id) => {
-                if let Some(track) = project.track_mut(track_id) {
-                    track.effects.retain(|slot| slot.id != slot_id);
+        let result = self.history.edit(
+            tr(TextKey::PanelHistoryRemovePlugin),
+            |project| match target {
+                EffectTarget::Track(track_id) => {
+                    if let Some(track) = project.track_mut(track_id) {
+                        track.effects.retain(|slot| slot.id != slot_id);
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            EffectTarget::Instrument(track_id) => {
-                if let Some(track) = project.track_mut(track_id)
-                    && track
-                        .instrument
-                        .as_ref()
-                        .is_some_and(|slot| slot.id == slot_id)
-                {
-                    track.instrument = None;
+                EffectTarget::Instrument(track_id) => {
+                    if let Some(track) = project.track_mut(track_id)
+                        && track
+                            .instrument
+                            .as_ref()
+                            .is_some_and(|slot| slot.id == slot_id)
+                    {
+                        track.instrument = None;
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            EffectTarget::Master => {
-                project.master_effects.retain(|slot| slot.id != slot_id);
-                Ok(())
-            }
-        });
+                EffectTarget::Master => {
+                    project.master_effects.retain(|slot| slot.id != slot_id);
+                    Ok(())
+                }
+            },
+        );
         if result.is_ok() {
             if self
                 .effect_editor
@@ -6866,62 +6904,68 @@ impl KlyntoneApp {
     }
 
     fn set_effect_bypassed(&mut self, target: EffectTarget, slot_id: PluginSlotId, bypassed: bool) {
-        let result = self.history.edit(tr(TextKey::PanelHistoryBypassPlugin), |project| match target {
-            EffectTarget::Track(track_id) => {
-                if let Some(slot) = project
-                    .track_mut(track_id)
-                    .and_then(|track| track.effects.iter_mut().find(|slot| slot.id == slot_id))
-                {
-                    slot.bypassed = bypassed;
+        let result = self.history.edit(
+            tr(TextKey::PanelHistoryBypassPlugin),
+            |project| match target {
+                EffectTarget::Track(track_id) => {
+                    if let Some(slot) = project
+                        .track_mut(track_id)
+                        .and_then(|track| track.effects.iter_mut().find(|slot| slot.id == slot_id))
+                    {
+                        slot.bypassed = bypassed;
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            EffectTarget::Instrument(track_id) => {
-                if let Some(slot) = project
-                    .track_mut(track_id)
-                    .and_then(|track| track.instrument.as_mut())
-                    .filter(|slot| slot.id == slot_id)
-                {
-                    slot.bypassed = bypassed;
+                EffectTarget::Instrument(track_id) => {
+                    if let Some(slot) = project
+                        .track_mut(track_id)
+                        .and_then(|track| track.instrument.as_mut())
+                        .filter(|slot| slot.id == slot_id)
+                    {
+                        slot.bypassed = bypassed;
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-            EffectTarget::Master => {
-                if let Some(slot) = project
-                    .master_effects
-                    .iter_mut()
-                    .find(|slot| slot.id == slot_id)
-                {
-                    slot.bypassed = bypassed;
+                EffectTarget::Master => {
+                    if let Some(slot) = project
+                        .master_effects
+                        .iter_mut()
+                        .find(|slot| slot.id == slot_id)
+                    {
+                        slot.bypassed = bypassed;
+                    }
+                    Ok(())
                 }
-                Ok(())
-            }
-        });
+            },
+        );
         if result.is_ok() {
             self.restart_audio_preserving_transport();
         }
     }
 
     fn move_effect_slot(&mut self, target: EffectTarget, slot_id: PluginSlotId, delta: isize) {
-        let result = self.history.edit(tr(TextKey::PanelHistoryReorderPlugins), |project| {
-            let slots = match target {
-                EffectTarget::Track(track_id) => project
-                    .track_mut(track_id)
-                    .map(|track| &mut track.effects)
-                    .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?,
-                EffectTarget::Instrument(_) => return Ok(()),
-                EffectTarget::Master => &mut project.master_effects,
-            };
-            let Some(index) = slots.iter().position(|slot| slot.id == slot_id) else {
-                return Ok(());
-            };
-            let destination =
-                (index as isize + delta).clamp(0, slots.len().saturating_sub(1) as isize) as usize;
-            if destination != index {
-                slots.swap(index, destination);
-            }
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryReorderPlugins), |project| {
+                let slots = match target {
+                    EffectTarget::Track(track_id) => project
+                        .track_mut(track_id)
+                        .map(|track| &mut track.effects)
+                        .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?,
+                    EffectTarget::Instrument(_) => return Ok(()),
+                    EffectTarget::Master => &mut project.master_effects,
+                };
+                let Some(index) = slots.iter().position(|slot| slot.id == slot_id) else {
+                    return Ok(());
+                };
+                let destination = (index as isize + delta)
+                    .clamp(0, slots.len().saturating_sub(1) as isize)
+                    as usize;
+                if destination != index {
+                    slots.swap(index, destination);
+                }
+                Ok(())
+            });
         if result.is_ok() {
             self.restart_audio_preserving_transport();
         }
@@ -6948,20 +6992,22 @@ impl KlyntoneApp {
                 value,
             });
         }
-        let _ = self.history.edit(tr(TextKey::PanelHistoryAdjustPlugin), |project| {
-            let slots = match target {
-                EffectTarget::Track(track_id) => project
-                    .track_mut(track_id)
-                    .map(|track| &mut track.effects)
-                    .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?,
-                EffectTarget::Instrument(_) => return Ok(()),
-                EffectTarget::Master => &mut project.master_effects,
-            };
-            if let Some(slot) = slots.iter_mut().find(|slot| slot.id == slot_id) {
-                slot.params.insert(param, value);
-            }
-            Ok(())
-        });
+        let _ = self
+            .history
+            .edit(tr(TextKey::PanelHistoryAdjustPlugin), |project| {
+                let slots = match target {
+                    EffectTarget::Track(track_id) => project
+                        .track_mut(track_id)
+                        .map(|track| &mut track.effects)
+                        .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?,
+                    EffectTarget::Instrument(_) => return Ok(()),
+                    EffectTarget::Master => &mut project.master_effects,
+                };
+                if let Some(slot) = slots.iter_mut().find(|slot| slot.id == slot_id) {
+                    slot.params.insert(param, value);
+                }
+                Ok(())
+            });
     }
 
     /// Sends a parameter change to the live audio processor without touching
@@ -6999,22 +7045,24 @@ impl KlyntoneApp {
         slot_id: PluginSlotId,
         values: &[(u32, f32)],
     ) {
-        let _ = self.history.edit(tr(TextKey::PanelHistoryAdjustEq), |project| {
-            let slots = match target {
-                EffectTarget::Track(track_id) => project
-                    .track_mut(track_id)
-                    .map(|track| &mut track.effects)
-                    .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?,
-                EffectTarget::Instrument(_) => return Ok(()),
-                EffectTarget::Master => &mut project.master_effects,
-            };
-            if let Some(slot) = slots.iter_mut().find(|slot| slot.id == slot_id) {
-                for (param, value) in values {
-                    slot.params.insert(*param, *value);
+        let _ = self
+            .history
+            .edit(tr(TextKey::PanelHistoryAdjustEq), |project| {
+                let slots = match target {
+                    EffectTarget::Track(track_id) => project
+                        .track_mut(track_id)
+                        .map(|track| &mut track.effects)
+                        .ok_or(klyntone_core::ProjectError::TrackNotFound(track_id))?,
+                    EffectTarget::Instrument(_) => return Ok(()),
+                    EffectTarget::Master => &mut project.master_effects,
+                };
+                if let Some(slot) = slots.iter_mut().find(|slot| slot.id == slot_id) {
+                    for (param, value) in values {
+                        slot.params.insert(*param, *value);
+                    }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            });
     }
 
     fn update_external_param(
@@ -7029,24 +7077,26 @@ impl KlyntoneApp {
         {
             tracing::debug!(%error, "external plugin parameter update failed");
         }
-        let _ = self.history.edit(tr(TextKey::PanelHistoryAdjustPlugin), |project| {
-            if let Some(slot) = match target {
-                EffectTarget::Track(track_id) => project
-                    .track_mut(track_id)
-                    .and_then(|track| track.effects.iter_mut().find(|slot| slot.id == slot_id)),
-                EffectTarget::Instrument(track_id) => project
-                    .track_mut(track_id)
-                    .and_then(|track| track.instrument.as_mut())
-                    .filter(|slot| slot.id == slot_id),
-                EffectTarget::Master => project
-                    .master_effects
-                    .iter_mut()
-                    .find(|slot| slot.id == slot_id),
-            } {
-                slot.params.insert(param, value);
-            }
-            Ok(())
-        });
+        let _ = self
+            .history
+            .edit(tr(TextKey::PanelHistoryAdjustPlugin), |project| {
+                if let Some(slot) = match target {
+                    EffectTarget::Track(track_id) => project
+                        .track_mut(track_id)
+                        .and_then(|track| track.effects.iter_mut().find(|slot| slot.id == slot_id)),
+                    EffectTarget::Instrument(track_id) => project
+                        .track_mut(track_id)
+                        .and_then(|track| track.instrument.as_mut())
+                        .filter(|slot| slot.id == slot_id),
+                    EffectTarget::Master => project
+                        .master_effects
+                        .iter_mut()
+                        .find(|slot| slot.id == slot_id),
+                } {
+                    slot.params.insert(param, value);
+                }
+                Ok(())
+            });
     }
 
     fn reset_builtin_params(&mut self, target: EffectTarget, slot: &EffectSlot) {
@@ -7449,9 +7499,10 @@ impl KlyntoneApp {
                 }
             } else {
                 let data = crate::plugin_state::load_state_file(path)?;
-                let plugin = self.plugin_instances.get(slot.id).ok_or_else(|| {
-                    tr(TextKey::PanelStatusPluginNotLoadedLoadPreset).to_string()
-                })?;
+                let plugin = self
+                    .plugin_instances
+                    .get(slot.id)
+                    .ok_or_else(|| tr(TextKey::PanelStatusPluginNotLoadedLoadPreset).to_string())?;
                 plugin.load_state(&data)?;
                 // The preset is newer than any state captured from a closed editor.
                 self.pending_plugin_states.remove(&slot.id);
@@ -7481,19 +7532,22 @@ impl KlyntoneApp {
     ) {
         let unit = unit.to_string();
         let mut created = None;
-        let result = self.history.edit(tr(TextKey::PanelHistoryCreateAutomation), |project| {
-            let id = project.ensure_automation_lane(target, name, min, max, default, unit);
-            let samples_per_beat = project.sample_rate as f64 * 60.0 / project.tempo.bpm.max(1.0);
-            let end = (project.duration_samples() as f64 / samples_per_beat).max(4.0);
-            if let Some(lane) = project.automation_lane_mut(id)
-                && lane.points.is_empty()
-            {
-                lane.set_point(0.0, value);
-                lane.set_point(end, value);
-            }
-            created = Some(id);
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryCreateAutomation), |project| {
+                let id = project.ensure_automation_lane(target, name, min, max, default, unit);
+                let samples_per_beat =
+                    project.sample_rate as f64 * 60.0 / project.tempo.bpm.max(1.0);
+                let end = (project.duration_samples() as f64 / samples_per_beat).max(4.0);
+                if let Some(lane) = project.automation_lane_mut(id)
+                    && lane.points.is_empty()
+                {
+                    lane.set_point(0.0, value);
+                    lane.set_point(end, value);
+                }
+                created = Some(id);
+                Ok(())
+            });
         if result.is_ok()
             && let Some(id) = created
         {
@@ -7526,27 +7580,29 @@ impl KlyntoneApp {
         if !changed {
             return;
         }
-        let _ = self.history.edit(tr(TextKey::PanelHistorySyncPlugin), |project| {
-            let slot = match target {
-                EffectTarget::Track(track_id) => project
-                    .track_mut(track_id)
-                    .and_then(|track| track.effects.iter_mut().find(|slot| slot.id == slot_id)),
-                EffectTarget::Instrument(track_id) => project
-                    .track_mut(track_id)
-                    .and_then(|track| track.instrument.as_mut())
-                    .filter(|slot| slot.id == slot_id),
-                EffectTarget::Master => project
-                    .master_effects
-                    .iter_mut()
-                    .find(|slot| slot.id == slot_id),
-            };
-            if let Some(slot) = slot {
-                for param in parameters {
-                    slot.params.insert(param.id, param.value);
+        let _ = self
+            .history
+            .edit(tr(TextKey::PanelHistorySyncPlugin), |project| {
+                let slot = match target {
+                    EffectTarget::Track(track_id) => project
+                        .track_mut(track_id)
+                        .and_then(|track| track.effects.iter_mut().find(|slot| slot.id == slot_id)),
+                    EffectTarget::Instrument(track_id) => project
+                        .track_mut(track_id)
+                        .and_then(|track| track.instrument.as_mut())
+                        .filter(|slot| slot.id == slot_id),
+                    EffectTarget::Master => project
+                        .master_effects
+                        .iter_mut()
+                        .find(|slot| slot.id == slot_id),
+                };
+                if let Some(slot) = slot {
+                    for param in parameters {
+                        slot.params.insert(param.id, param.value);
+                    }
                 }
-            }
-            Ok(())
-        });
+                Ok(())
+            });
     }
 
     fn close_native_editors(&mut self) {
@@ -8145,10 +8201,12 @@ impl KlyntoneApp {
         );
         clip.notes = clip_notes;
         let clip_id = clip.id;
-        let result = self.history.edit(tr(TextKey::PanelHistoryRecordMidi), move |project| {
-            project.add_midi_clip(track_id, clip)?;
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryRecordMidi), move |project| {
+                project.add_midi_clip(track_id, clip)?;
+                Ok(())
+            });
         match result {
             Ok(()) => {
                 self.timeline.selected_track = Some(track_id);
@@ -8279,12 +8337,14 @@ impl KlyntoneApp {
         match action {
             AutomationEditorAction::Changed => {
                 let updated = lane.clone();
-                let _ = self.history.edit(tr(TextKey::PanelHistoryEditAutomation), |project| {
-                    if let Some(lane) = project.automation_lane_mut(lane_id) {
-                        *lane = updated;
-                    }
-                    Ok(())
-                });
+                let _ = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryEditAutomation), |project| {
+                        if let Some(lane) = project.automation_lane_mut(lane_id) {
+                            *lane = updated;
+                        }
+                        Ok(())
+                    });
                 self.automation_store
                     .store(Arc::new(self.history.project().automation.clone()));
             }
@@ -8392,7 +8452,10 @@ impl KlyntoneApp {
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let mut bypassed = slot.bypassed;
-                if ui.checkbox(&mut bypassed, tr(TextKey::PanelEffectsBypass)).changed() {
+                if ui
+                    .checkbox(&mut bypassed, tr(TextKey::PanelEffectsBypass))
+                    .changed()
+                {
                     self.set_effect_bypassed(editor.target, slot.id, bypassed);
                 }
                 if icon_text_button(
@@ -8438,322 +8501,314 @@ impl KlyntoneApp {
                         self.reset_builtin_params(editor.target, &slot);
                     }
                 });
-                    if id == "parametric_eq" {
-                        if !self.eq_editor_state.is_dragging() {
-                            let defaults = EqEditorState::default();
-                            let bands: [EqBandValues; 3] = std::array::from_fn(|index| {
-                                let Some(ids) = klyntone_ui::band_param_ids(index) else {
-                                    return defaults.bands[index];
-                                };
-                                EqBandValues {
-                                    gain_db: slot
-                                        .params
-                                        .get(&ids.gain)
-                                        .copied()
-                                        .unwrap_or(defaults.bands[index].gain_db),
-                                    frequency: slot
-                                        .params
-                                        .get(&ids.frequency)
-                                        .copied()
-                                        .unwrap_or(defaults.bands[index].frequency),
-                                    q: slot
-                                        .params
-                                        .get(&ids.q)
-                                        .copied()
-                                        .unwrap_or(defaults.bands[index].q),
-                                }
-                            });
-                            self.eq_editor_state.bands = bands;
-                        }
-                        let sample_rate = self.history.project().sample_rate as f32;
-                        let result = EqEditor::new(&mut self.eq_editor_state)
-                            .sample_rate(sample_rate)
-                            .show(ui);
-                        let bands = self.eq_editor_state.bands;
-                        if result.changed || result.committed {
-                            let mut changes = Vec::with_capacity(9);
-                            for (index, band) in bands.iter().enumerate() {
-                                if let Some(ids) = klyntone_ui::band_param_ids(index) {
-                                    changes.push((ids.gain, band.gain_db));
-                                    changes.push((ids.frequency, band.frequency));
-                                    changes.push((ids.q, band.q));
-                                }
-                            }
-                            for (param, value) in &changes {
-                                self.push_builtin_param(editor.target, slot.id, *param, *value);
-                            }
-                            if result.committed {
-                                self.commit_builtin_params(editor.target, slot.id, &changes);
-                            }
-                        }
-                    }
-                    egui::CollapsingHeader::new(tr(TextKey::PanelEffectEditorKnobs))
-                        .default_open(id != "parametric_eq")
-                        .show(ui, |ui| {
-                            let mut values: Vec<(ParamDescriptor, f32)> = info
-                                .params
-                                .iter()
-                                .map(|param| {
-                                    (
-                                        *param,
-                                        slot.params.get(&param.id).copied().unwrap_or(param.default),
-                                    )
-                                })
-                                .collect();
-                            let mut changed = Vec::new();
-                            ui.horizontal_wrapped(|ui| {
-                                for (param, value) in &mut values {
-                                    let response = Knob::new(
-                                        value,
-                                        param.min,
-                                        param.max,
-                                        param.default,
-                                        param.name,
-                                    )
-                                    .unit(param.unit)
-                                    .size(56.0)
-                                    .decimals(if param.max - param.min > 100.0 { 0 } else { 2 })
-                                    .show(ui);
-                                    if response.changed() {
-                                        changed.push((param.id, *value));
-                                    }
-                                }
-                            });
-                            for (param, value) in changed {
-                                self.update_builtin_param(editor.target, slot.id, param, value);
+                if id == "parametric_eq" {
+                    if !self.eq_editor_state.is_dragging() {
+                        let defaults = EqEditorState::default();
+                        let bands: [EqBandValues; 3] = std::array::from_fn(|index| {
+                            let Some(ids) = klyntone_ui::band_param_ids(index) else {
+                                return defaults.bands[index];
+                            };
+                            EqBandValues {
+                                gain_db: slot
+                                    .params
+                                    .get(&ids.gain)
+                                    .copied()
+                                    .unwrap_or(defaults.bands[index].gain_db),
+                                frequency: slot
+                                    .params
+                                    .get(&ids.frequency)
+                                    .copied()
+                                    .unwrap_or(defaults.bands[index].frequency),
+                                q: slot
+                                    .params
+                                    .get(&ids.q)
+                                    .copied()
+                                    .unwrap_or(defaults.bands[index].q),
                             }
                         });
-                    if let Some(frame) = analysis.as_ref() {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(tr(TextKey::PanelEffectEditorLiveAnalysis))
-                                .small()
-                                .color(theme::TEXT_DIM),
-                        );
-                        paint_analysis(ui, frame);
+                        self.eq_editor_state.bands = bands;
                     }
-                } else {
-                    ui.separator();
-                    if native_editor_available {
-                        ui.label(
-                            RichText::new(tr(TextKey::PanelEffectEditorNativeHint))
-                                .small()
-                                .color(theme::TEXT_DIM),
-                        );
-                        if ui
-                            .button(tr(TextKey::PanelEffectEditorOpenNative))
-                            .on_hover_text(tr(TextKey::PanelEffectEditorOpenNativeTooltip))
-                            .clicked()
-                        {
-                            self.open_native_editor(slot.id);
-                        }
-                    } else {
-                        ui.label(
-                            RichText::new(tr(TextKey::PanelEffectEditorNoNativeHint))
-                                .small()
-                                .color(theme::TEXT_DIM),
-                        );
-                    }
-                    let mut parameter_changes = Vec::new();
-                    egui::CollapsingHeader::new(tr(TextKey::PanelEffectEditorParamsHeading))
-                        .default_open(!native_editor_available)
-                        .show(ui, |ui| {
-                            if external_parameters.is_empty() {
-                                ui.label(
-                                    RichText::new(tr(TextKey::PanelEffectEditorNoParams))
-                                        .small()
-                                        .color(theme::TEXT_DIM),
-                                );
-                                return;
+                    let sample_rate = self.history.project().sample_rate as f32;
+                    let result = EqEditor::new(&mut self.eq_editor_state)
+                        .sample_rate(sample_rate)
+                        .show(ui);
+                    let bands = self.eq_editor_state.bands;
+                    if result.changed || result.committed {
+                        let mut changes = Vec::with_capacity(9);
+                        for (index, band) in bands.iter().enumerate() {
+                            if let Some(ids) = klyntone_ui::band_param_ids(index) {
+                                changes.push((ids.gain, band.gain_db));
+                                changes.push((ids.frequency, band.frequency));
+                                changes.push((ids.q, band.q));
                             }
-                            egui::ScrollArea::vertical()
-                                .max_height(190.0)
-                                .show(ui, |ui| {
-                                    ui.horizontal_wrapped(|ui| {
-                                        for param in &external_parameters {
-                                            let mut value = param.value;
-                                            let response = Knob::new(
-                                                &mut value,
-                                                param.min,
-                                                param.max,
-                                                param.default,
-                                                &param.name,
-                                            )
-                                            .unit(&param.unit)
-                                            .size(50.0)
-                                            .decimals(if param.max - param.min > 20.0 {
-                                                1
-                                            } else {
-                                                2
-                                            })
-                                            .show(ui);
-                                            if response.changed() {
-                                                parameter_changes.push((param.id, value));
-                                            }
-                                        }
-                                    });
-                                });
-                        });
-                    for (param, value) in parameter_changes {
-                        self.update_external_param(editor.target, slot.id, param, value);
+                        }
+                        for (param, value) in &changes {
+                            self.push_builtin_param(editor.target, slot.id, *param, *value);
+                        }
+                        if result.committed {
+                            self.commit_builtin_params(editor.target, slot.id, &changes);
+                        }
                     }
                 }
-                if !automation_params.is_empty() {
+                egui::CollapsingHeader::new(tr(TextKey::PanelEffectEditorKnobs))
+                    .default_open(id != "parametric_eq")
+                    .show(ui, |ui| {
+                        let mut values: Vec<(ParamDescriptor, f32)> = info
+                            .params
+                            .iter()
+                            .map(|param| {
+                                (
+                                    *param,
+                                    slot.params.get(&param.id).copied().unwrap_or(param.default),
+                                )
+                            })
+                            .collect();
+                        let mut changed = Vec::new();
+                        ui.horizontal_wrapped(|ui| {
+                            for (param, value) in &mut values {
+                                let response = Knob::new(
+                                    value,
+                                    param.min,
+                                    param.max,
+                                    param.default,
+                                    param.name,
+                                )
+                                .unit(param.unit)
+                                .size(56.0)
+                                .decimals(if param.max - param.min > 100.0 { 0 } else { 2 })
+                                .show(ui);
+                                if response.changed() {
+                                    changed.push((param.id, *value));
+                                }
+                            }
+                        });
+                        for (param, value) in changed {
+                            self.update_builtin_param(editor.target, slot.id, param, value);
+                        }
+                    });
+                if let Some(frame) = analysis.as_ref() {
                     ui.separator();
                     ui.label(
-                        RichText::new(tr(TextKey::PanelInspectorAutomationSection))
+                        RichText::new(tr(TextKey::PanelEffectEditorLiveAnalysis))
                             .small()
                             .color(theme::TEXT_DIM),
                     );
-                    let selected_id = self
-                        .automation_choice
-                        .filter(|id| automation_params.iter().any(|param| param.id == *id))
-                        .unwrap_or(automation_params[0].id);
-                    let selected_name = automation_params
-                        .iter()
-                        .find(|param| param.id == selected_id)
-                        .map(|param| param.name.clone())
-                        .unwrap_or_default();
-                    let mut chosen = selected_id;
-                    egui::ComboBox::from_id_salt(("automation_param", slot.id))
-                        .selected_text(selected_name)
-                        .show_ui(ui, |ui| {
-                            for param in &automation_params {
-                                ui.selectable_value(&mut chosen, param.id, &param.name);
-                            }
-                        });
-                    if chosen != selected_id {
-                        self.automation_choice = Some(chosen);
-                    }
-                    let Some(param) = automation_params
-                        .iter()
-                        .find(|param| param.id == chosen)
-                    else {
-                        return;
-                    };
-                    let target = automation_target(param.id);
-                    let existing = self
-                        .history
-                        .project()
-                        .automation
-                        .iter()
-                        .find(|lane| lane.target == target)
-                        .map(|lane| lane.id);
-                    if let Some(lane_id) = existing {
-                        if icon_text_button(
-                            ui,
-                            &self.icons.curve,
-                            tr(TextKey::PanelEffectEditorOpenAutomation),
-                            true,
-                        )
-                        .clicked()
-                        {
-                            self.automation_editor_lane = Some(lane_id);
-                        }
-                    } else if icon_text_button(
-                        ui,
-                        &self.icons.curve,
-                        tr(TextKey::PanelEffectEditorCreateAutomation),
-                        true,
-                    )
-                    .clicked()
-                    {
-                        let name = format!("{} · {}", slot.name, param.name);
-                        let min = param.min;
-                        let max = param.max;
-                        let default = param.default;
-                        let unit = param.unit.clone();
-                        let value = param.value;
-                        let mut created = None;
-                        let result = self.history.edit(tr(TextKey::PanelHistoryCreateAutomation), |project| {
-                            let id = project.ensure_automation_lane(
-                                target, name, min, max, default, unit,
-                            );
-                            let samples_per_beat = project.sample_rate as f64 * 60.0
-                                / project.tempo.bpm.max(1.0);
-                            let end = (project.duration_samples() as f64
-                                / samples_per_beat)
-                                .max(4.0);
-                            if let Some(lane) = project.automation_lane_mut(id)
-                                && lane.points.is_empty()
-                            {
-                                lane.set_point(0.0, value);
-                                lane.set_point(end, value);
-                            }
-                            created = Some(id);
-                            Ok(())
-                        });
-                        if result.is_ok()
-                            && let Some(id) = created
-                        {
-                            self.automation_editor_lane = Some(id);
-                            self.automation_store.store(Arc::new(
-                                self.history.project().automation.clone(),
-                            ));
-                        }
-                    }
+                    paint_analysis(ui, frame);
                 }
+            } else {
+                ui.separator();
+                if native_editor_available {
+                    ui.label(
+                        RichText::new(tr(TextKey::PanelEffectEditorNativeHint))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                    if ui
+                        .button(tr(TextKey::PanelEffectEditorOpenNative))
+                        .on_hover_text(tr(TextKey::PanelEffectEditorOpenNativeTooltip))
+                        .clicked()
+                    {
+                        self.open_native_editor(slot.id);
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(tr(TextKey::PanelEffectEditorNoNativeHint))
+                            .small()
+                            .color(theme::TEXT_DIM),
+                    );
+                }
+                let mut parameter_changes = Vec::new();
+                egui::CollapsingHeader::new(tr(TextKey::PanelEffectEditorParamsHeading))
+                    .default_open(!native_editor_available)
+                    .show(ui, |ui| {
+                        if external_parameters.is_empty() {
+                            ui.label(
+                                RichText::new(tr(TextKey::PanelEffectEditorNoParams))
+                                    .small()
+                                    .color(theme::TEXT_DIM),
+                            );
+                            return;
+                        }
+                        egui::ScrollArea::vertical()
+                            .max_height(190.0)
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    for param in &external_parameters {
+                                        let mut value = param.value;
+                                        let response = Knob::new(
+                                            &mut value,
+                                            param.min,
+                                            param.max,
+                                            param.default,
+                                            &param.name,
+                                        )
+                                        .unit(&param.unit)
+                                        .size(50.0)
+                                        .decimals(if param.max - param.min > 20.0 { 1 } else { 2 })
+                                        .show(ui);
+                                        if response.changed() {
+                                            parameter_changes.push((param.id, value));
+                                        }
+                                    }
+                                });
+                            });
+                    });
+                for (param, value) in parameter_changes {
+                    self.update_external_param(editor.target, slot.id, param, value);
+                }
+            }
+            if !automation_params.is_empty() {
                 ui.separator();
                 ui.label(
-                    RichText::new(tr(TextKey::PanelEffectEditorPresetsHeading))
+                    RichText::new(tr(TextKey::PanelInspectorAutomationSection))
                         .small()
                         .color(theme::TEXT_DIM),
                 );
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.preset_name)
-                            .hint_text(tr(TextKey::PanelEffectEditorPresetNameHint))
-                            .desired_width(180.0),
-                    );
+                let selected_id = self
+                    .automation_choice
+                    .filter(|id| automation_params.iter().any(|param| param.id == *id))
+                    .unwrap_or(automation_params[0].id);
+                let selected_name = automation_params
+                    .iter()
+                    .find(|param| param.id == selected_id)
+                    .map(|param| param.name.clone())
+                    .unwrap_or_default();
+                let mut chosen = selected_id;
+                egui::ComboBox::from_id_salt(("automation_param", slot.id))
+                    .selected_text(selected_name)
+                    .show_ui(ui, |ui| {
+                        for param in &automation_params {
+                            ui.selectable_value(&mut chosen, param.id, &param.name);
+                        }
+                    });
+                if chosen != selected_id {
+                    self.automation_choice = Some(chosen);
+                }
+                let Some(param) = automation_params.iter().find(|param| param.id == chosen) else {
+                    return;
+                };
+                let target = automation_target(param.id);
+                let existing = self
+                    .history
+                    .project()
+                    .automation
+                    .iter()
+                    .find(|lane| lane.target == target)
+                    .map(|lane| lane.id);
+                if let Some(lane_id) = existing {
                     if icon_text_button(
                         ui,
-                        &self.icons.preset_save,
-                        tr(TextKey::PanelEffectEditorSavePreset),
+                        &self.icons.curve,
+                        tr(TextKey::PanelEffectEditorOpenAutomation),
                         true,
                     )
                     .clicked()
                     {
-                        self.save_preset(editor.target, &slot);
+                        self.automation_editor_lane = Some(lane_id);
                     }
-                });
-                let presets = self.preset_files(&slot);
-                if !presets.is_empty() {
-                    let fallback_preset = tr(TextKey::PanelDefaultPresetFallback);
-                    let selected = self
-                        .preset_choice
-                        .clone()
-                        .filter(|path| presets.contains(path))
-                        .unwrap_or_else(|| presets[0].clone());
-                    let selected_label = selected
-                        .file_stem()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or(fallback_preset)
-                        .to_string();
-                    let mut chosen = selected.clone();
-                    egui::ComboBox::from_id_salt(("preset_choice", slot.id))
-                        .selected_text(selected_label)
-                        .show_ui(ui, |ui| {
-                            for preset in &presets {
-                                let label = preset
-                                    .file_stem()
-                                    .and_then(|name| name.to_str())
-                                    .unwrap_or(fallback_preset);
-                                ui.selectable_value(&mut chosen, preset.clone(), label);
-                            }
-                        });
-                    self.preset_choice = Some(chosen.clone());
-                    if icon_text_button(
-                        ui,
-                        &self.icons.preset_load,
-                        tr(TextKey::PanelEffectEditorLoadPreset),
-                        true,
-                    )
-                    .clicked()
+                } else if icon_text_button(
+                    ui,
+                    &self.icons.curve,
+                    tr(TextKey::PanelEffectEditorCreateAutomation),
+                    true,
+                )
+                .clicked()
+                {
+                    let name = format!("{} · {}", slot.name, param.name);
+                    let min = param.min;
+                    let max = param.max;
+                    let default = param.default;
+                    let unit = param.unit.clone();
+                    let value = param.value;
+                    let mut created = None;
+                    let result =
+                        self.history
+                            .edit(tr(TextKey::PanelHistoryCreateAutomation), |project| {
+                                let id = project
+                                    .ensure_automation_lane(target, name, min, max, default, unit);
+                                let samples_per_beat =
+                                    project.sample_rate as f64 * 60.0 / project.tempo.bpm.max(1.0);
+                                let end =
+                                    (project.duration_samples() as f64 / samples_per_beat).max(4.0);
+                                if let Some(lane) = project.automation_lane_mut(id)
+                                    && lane.points.is_empty()
+                                {
+                                    lane.set_point(0.0, value);
+                                    lane.set_point(end, value);
+                                }
+                                created = Some(id);
+                                Ok(())
+                            });
+                    if result.is_ok()
+                        && let Some(id) = created
                     {
-                        self.load_preset(editor.target, &slot, &chosen);
+                        self.automation_editor_lane = Some(id);
+                        self.automation_store
+                            .store(Arc::new(self.history.project().automation.clone()));
                     }
                 }
+            }
+            ui.separator();
+            ui.label(
+                RichText::new(tr(TextKey::PanelEffectEditorPresetsHeading))
+                    .small()
+                    .color(theme::TEXT_DIM),
+            );
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.preset_name)
+                        .hint_text(tr(TextKey::PanelEffectEditorPresetNameHint))
+                        .desired_width(180.0),
+                );
+                if icon_text_button(
+                    ui,
+                    &self.icons.preset_save,
+                    tr(TextKey::PanelEffectEditorSavePreset),
+                    true,
+                )
+                .clicked()
+                {
+                    self.save_preset(editor.target, &slot);
+                }
             });
+            let presets = self.preset_files(&slot);
+            if !presets.is_empty() {
+                let fallback_preset = tr(TextKey::PanelDefaultPresetFallback);
+                let selected = self
+                    .preset_choice
+                    .clone()
+                    .filter(|path| presets.contains(path))
+                    .unwrap_or_else(|| presets[0].clone());
+                let selected_label = selected
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or(fallback_preset)
+                    .to_string();
+                let mut chosen = selected.clone();
+                egui::ComboBox::from_id_salt(("preset_choice", slot.id))
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        for preset in &presets {
+                            let label = preset
+                                .file_stem()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or(fallback_preset);
+                            ui.selectable_value(&mut chosen, preset.clone(), label);
+                        }
+                    });
+                self.preset_choice = Some(chosen.clone());
+                if icon_text_button(
+                    ui,
+                    &self.icons.preset_load,
+                    tr(TextKey::PanelEffectEditorLoadPreset),
+                    true,
+                )
+                .clicked()
+                {
+                    self.load_preset(editor.target, &slot, &chosen);
+                }
+            }
+        });
         if !open {
             self.effect_editor = None;
         }
@@ -8805,9 +8860,11 @@ impl KlyntoneApp {
                 });
         });
         if chosen != output {
-            let result = self.history.edit(tr(TextKey::PanelHistoryChangeOutput), |project| {
-                project.set_track_output(track_id, chosen)
-            });
+            let result = self
+                .history
+                .edit(tr(TextKey::PanelHistoryChangeOutput), |project| {
+                    project.set_track_output(track_id, chosen)
+                });
             match result {
                 Ok(()) => self.restart_audio_preserving_transport(),
                 Err(error) => {
@@ -9047,11 +9104,7 @@ impl KlyntoneApp {
                 if all_installed {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui_kit::chip(
-                            ui,
-                            tr(TextKey::ModSetupStatusOk),
-                            ui_kit::ChipTone::Success,
-                        );
+                        ui_kit::chip(ui, tr(TextKey::ModSetupStatusOk), ui_kit::ChipTone::Success);
                         ui.label(
                             RichText::new(tr(TextKey::PanelSetupAllReady))
                                 .font(theme::font_ui(11.5))
@@ -9103,7 +9156,10 @@ impl KlyntoneApp {
                             let (label, tone) = if *success {
                                 (tr(TextKey::ModSetupStatusOk), ui_kit::ChipTone::Success)
                             } else {
-                                (tr(TextKey::PanelSetupResultFailed), ui_kit::ChipTone::Danger)
+                                (
+                                    tr(TextKey::PanelSetupResultFailed),
+                                    ui_kit::ChipTone::Danger,
+                                )
                             };
                             ui_kit::chip(ui, label, tone);
                             ui.label(
@@ -9762,11 +9818,13 @@ impl KlyntoneApp {
                         ui.label(RichText::new(wine).small().color(theme::TEXT_DIM));
                     }
                 });
-                let input_warning = windows_bridge::bridge_input_warning(&self.windows_bridge_status)
-                    .filter(|warning| {
-                        self.settings.bridge_input_warning_dismissed.as_deref()
-                            != Some(warning.signature.as_str())
-                    });
+                let input_warning = windows_bridge::bridge_input_warning(
+                    &self.windows_bridge_status,
+                )
+                .filter(|warning| {
+                    self.settings.bridge_input_warning_dismissed.as_deref()
+                        != Some(warning.signature.as_str())
+                });
                 if let Some(warning) = input_warning {
                     ui.add_space(2.0);
                     ui.label(
@@ -9774,13 +9832,17 @@ impl KlyntoneApp {
                             .small()
                             .color(theme::palette::WARNING),
                     );
-                    if ui.small_button(tr(TextKey::PanelBridgeHideWarning)).clicked() {
+                    if ui
+                        .small_button(tr(TextKey::PanelBridgeHideWarning))
+                        .clicked()
+                    {
                         self.settings.bridge_input_warning_dismissed = Some(warning.signature);
                         self.settings.save();
                     }
                 }
                 ui.horizontal_wrapped(|ui| {
-                    let prefix_display = self.windows_bridge_status.wine_prefix.display().to_string();
+                    let prefix_display =
+                        self.windows_bridge_status.wine_prefix.display().to_string();
                     ui.label(
                         RichText::new(tr_fmt(
                             TextKey::PanelBridgeWinePrefix,
@@ -9889,9 +9951,8 @@ impl KlyntoneApp {
                                 .color(theme::palette::DANGER),
                         );
                     }
-                    let can_install_fonts = !self.fonts_busy
-                        && !self.windows_bridge_busy
-                        && !self.installer_busy;
+                    let can_install_fonts =
+                        !self.fonts_busy && !self.windows_bridge_busy && !self.installer_busy;
                     if ui
                         .add_enabled(
                             can_install_fonts,
@@ -9903,7 +9964,9 @@ impl KlyntoneApp {
                     }
                     if self.fonts_busy {
                         ui.spinner();
-                        ui.label(RichText::new(tr(TextKey::PanelBridgeInstallingWinetricks)).small());
+                        ui.label(
+                            RichText::new(tr(TextKey::PanelBridgeInstallingWinetricks)).small(),
+                        );
                     }
                 });
                 ui.label(
@@ -9949,7 +10012,9 @@ impl KlyntoneApp {
                 );
                 let selected_installer = self.settings.last_windows_installer.clone();
                 ui.horizontal(|ui| {
-                    if ui.button(tr(TextKey::PanelBridgePickInstallerBtn)).clicked()
+                    if ui
+                        .button(tr(TextKey::PanelBridgePickInstallerBtn))
+                        .clicked()
                         && let Some(file) = rfd::FileDialog::new()
                             .set_title(tr(TextKey::PanelFileDialogPickInstaller))
                             .add_filter(
@@ -9985,11 +10050,7 @@ impl KlyntoneApp {
                     .as_deref()
                     .and_then(windows_bridge::content_manager_hint)
                 {
-                    ui.label(
-                        RichText::new(hint)
-                            .small()
-                            .color(theme::palette::WARNING),
-                    );
+                    ui.label(RichText::new(hint).small().color(theme::palette::WARNING));
                 }
                 ui.horizontal(|ui| {
                     let prefix = self
@@ -10020,7 +10081,9 @@ impl KlyntoneApp {
                         self.start_windows_installer(installer);
                     }
                     if self.installer_busy
-                        && ui.button(tr(TextKey::PanelBridgeCancelInstallBtn)).clicked()
+                        && ui
+                            .button(tr(TextKey::PanelBridgeCancelInstallBtn))
+                            .clicked()
                     {
                         self.cancel_windows_installer();
                     }
@@ -10195,16 +10258,18 @@ impl KlyntoneApp {
                             .color(theme::TEXT_DIM),
                     );
                 } else {
-                    egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
-                        for directory in &common_dirs {
-                            ui.horizontal(|ui| {
-                                ui.label(directory.display().to_string());
-                                if ui.small_button(tr(TextKey::PanelBridgeAddBtn)).clicked() {
-                                    self.start_windows_bridge_add(directory.clone());
-                                }
-                            });
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(140.0)
+                        .show(ui, |ui| {
+                            for directory in &common_dirs {
+                                ui.horizontal(|ui| {
+                                    ui.label(directory.display().to_string());
+                                    if ui.small_button(tr(TextKey::PanelBridgeAddBtn)).clicked() {
+                                        self.start_windows_bridge_add(directory.clone());
+                                    }
+                                });
+                            }
+                        });
                 }
                 ui.separator();
                 ui.label(
@@ -10453,8 +10518,7 @@ impl KlyntoneApp {
                                     plugin.format,
                                     PluginFormat::Vst2 | PluginFormat::Vst3
                                 ) {
-                                    let enabled =
-                                        clip_selected && !self.plugin_render_in_flight;
+                                    let enabled = clip_selected && !self.plugin_render_in_flight;
                                     let clicked = ui
                                         .add_enabled_ui(enabled, |ui| {
                                             panel_button(
@@ -10464,9 +10528,7 @@ impl KlyntoneApp {
                                             )
                                         })
                                         .inner
-                                        .on_hover_text(tr(
-                                            TextKey::PanelPluginsApplyToClipTooltip,
-                                        ))
+                                        .on_hover_text(tr(TextKey::PanelPluginsApplyToClipTooltip))
                                         .clicked();
                                     if clicked {
                                         apply_plugin = Some(plugin.clone());
@@ -10535,30 +10597,36 @@ impl KlyntoneApp {
                 }
             }
             TimelineAction::ToggleMute(track_id) => {
-                let _ = self.history.edit(tr(TextKey::UiTimelineMenuMute), |project| {
-                    if let Some(track) = project.track_mut(track_id) {
-                        track.muted = !track.muted;
-                    }
-                    Ok(())
-                });
+                let _ = self
+                    .history
+                    .edit(tr(TextKey::UiTimelineMenuMute), |project| {
+                        if let Some(track) = project.track_mut(track_id) {
+                            track.muted = !track.muted;
+                        }
+                        Ok(())
+                    });
                 self.rebuild_snapshot();
             }
             TimelineAction::ToggleSolo(track_id) => {
-                let _ = self.history.edit(tr(TextKey::UiTimelineMenuSolo), |project| {
-                    if let Some(track) = project.track_mut(track_id) {
-                        track.solo = !track.solo;
-                    }
-                    Ok(())
-                });
+                let _ = self
+                    .history
+                    .edit(tr(TextKey::UiTimelineMenuSolo), |project| {
+                        if let Some(track) = project.track_mut(track_id) {
+                            track.solo = !track.solo;
+                        }
+                        Ok(())
+                    });
                 self.rebuild_snapshot();
             }
             TimelineAction::ToggleArm(track_id) => {
-                let _ = self.history.edit(tr(TextKey::UiTimelineMenuArm), |project| {
-                    if let Some(track) = project.track_mut(track_id) {
-                        track.armed = !track.armed;
-                    }
-                    Ok(())
-                });
+                let _ = self
+                    .history
+                    .edit(tr(TextKey::UiTimelineMenuArm), |project| {
+                        if let Some(track) = project.track_mut(track_id) {
+                            track.armed = !track.armed;
+                        }
+                        Ok(())
+                    });
             }
             TimelineAction::AddTrack {
                 kind,
@@ -10572,9 +10640,11 @@ impl KlyntoneApp {
                 self.set_track_color(track, color);
             }
             TimelineAction::ResizeTrack { track, height } => {
-                let result = self.history.edit(tr(TextKey::PanelHistoryTrackHeight), |project| {
-                    resize_track_in_project(project, track, height)
-                });
+                let result = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryTrackHeight), |project| {
+                        resize_track_in_project(project, track, height)
+                    });
                 if let Err(error) = result {
                     let err_text = error.to_string();
                     self.set_status(tr_fmt(
@@ -10584,12 +10654,14 @@ impl KlyntoneApp {
                 }
             }
             TimelineAction::SetWaveformScale { track, scale } => {
-                let result = self.history.edit(tr(TextKey::PanelHistoryWaveformScale), |project| {
-                    if let Some(track) = project.track_mut(track) {
-                        track.set_waveform_scale(scale);
-                    }
-                    Ok(())
-                });
+                let result = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryWaveformScale), |project| {
+                        if let Some(track) = project.track_mut(track) {
+                            track.set_waveform_scale(scale);
+                        }
+                        Ok(())
+                    });
                 if let Err(error) = result {
                     let err_text = error.to_string();
                     self.set_status(tr_fmt(
@@ -10604,14 +10676,16 @@ impl KlyntoneApp {
                 volume,
                 pan,
             } => {
-                let result = self.history.edit(tr(TextKey::PanelHistoryClipEnvelope), |project| {
-                    let edited = project
-                        .clip_mut(track, clip)
-                        .ok_or(ProjectError::ClipNotFound(clip))?;
-                    edited.set_volume_envelope(volume);
-                    edited.set_pan_envelope(pan);
-                    Ok(())
-                });
+                let result = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryClipEnvelope), |project| {
+                        let edited = project
+                            .clip_mut(track, clip)
+                            .ok_or(ProjectError::ClipNotFound(clip))?;
+                        edited.set_volume_envelope(volume);
+                        edited.set_pan_envelope(pan);
+                        Ok(())
+                    });
                 if let Err(error) = result {
                     let err_text = error.to_string();
                     self.set_status(tr_fmt(
@@ -10630,9 +10704,11 @@ impl KlyntoneApp {
                 clip,
                 new_start,
             } => {
-                let result = self.history.edit(tr(TextKey::PanelHistoryMoveClip), |project| {
-                    project.move_clip(track, clip, new_start)
-                });
+                let result = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryMoveClip), |project| {
+                        project.move_clip(track, clip, new_start)
+                    });
                 if let Err(error) = result {
                     let err_text = error.to_string();
                     self.set_status(tr_fmt(
@@ -10647,9 +10723,11 @@ impl KlyntoneApp {
                 clip,
                 new_start,
             } => {
-                let result = self.history.edit(tr(TextKey::PanelHistoryTrimClip), |project| {
-                    project.trim_clip_start(track, clip, new_start)
-                });
+                let result = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryTrimClip), |project| {
+                        project.trim_clip_start(track, clip, new_start)
+                    });
                 if let Err(error) = result {
                     let err_text = error.to_string();
                     self.set_status(tr_fmt(
@@ -10664,9 +10742,11 @@ impl KlyntoneApp {
                 clip,
                 new_end,
             } => {
-                let result = self.history.edit(tr(TextKey::PanelHistoryTrimClip), |project| {
-                    project.trim_clip_end(track, clip, new_end)
-                });
+                let result = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryTrimClip), |project| {
+                        project.trim_clip_end(track, clip, new_end)
+                    });
                 if let Err(error) = result {
                     let err_text = error.to_string();
                     self.set_status(tr_fmt(
@@ -10681,9 +10761,11 @@ impl KlyntoneApp {
                 clip,
                 new_start,
             } => {
-                let result = self.history.edit(tr(TextKey::PanelHistoryTrimMidiClip), |project| {
-                    project.trim_midi_clip_start(track, clip, new_start)
-                });
+                let result = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryTrimMidiClip), |project| {
+                        project.trim_midi_clip_start(track, clip, new_start)
+                    });
                 if let Err(error) = result {
                     let err_text = error.to_string();
                     self.set_status(tr_fmt(
@@ -10698,9 +10780,11 @@ impl KlyntoneApp {
                 clip,
                 new_end,
             } => {
-                let result = self.history.edit(tr(TextKey::PanelHistoryTrimMidiClip), |project| {
-                    project.trim_midi_clip_end(track, clip, new_end)
-                });
+                let result = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryTrimMidiClip), |project| {
+                        project.trim_midi_clip_end(track, clip, new_end)
+                    });
                 if let Err(error) = result {
                     let err_text = error.to_string();
                     self.set_status(tr_fmt(
@@ -11348,14 +11432,16 @@ impl KlyntoneApp {
             video: None,
         };
         let peaks = Arc::new(klyntone_media::compute_peaks(&samples, channels));
-        let result = self.history.edit(tr(TextKey::PanelHistoryRenderVsti), move |project| {
-            project.add_asset(asset);
-            project.add_clip(
-                outcome.track_id,
-                Clip::new(asset_id, name, outcome.start_sample, frames as i64),
-            )?;
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryRenderVsti), move |project| {
+                project.add_asset(asset);
+                project.add_clip(
+                    outcome.track_id,
+                    Clip::new(asset_id, name, outcome.start_sample, frames as i64),
+                )?;
+                Ok(())
+            });
         match result {
             Ok(()) => {
                 self.audio_cache.insert(asset_id, Arc::new(samples));
@@ -11398,23 +11484,29 @@ impl KlyntoneApp {
                     builtin: None,
                     params: std::collections::BTreeMap::new(),
                 };
-                self.history.edit(tr(TextKey::PanelHistoryAddMasterFx), move |project| {
-                    project.master_effects.push(slot);
-                    Ok(())
-                })
+                self.history
+                    .edit(tr(TextKey::PanelHistoryAddMasterFx), move |project| {
+                        project.master_effects.push(slot);
+                        Ok(())
+                    })
             }
-            MasterAction::Remove(id) => self.history.edit(tr(TextKey::PanelHistoryRemoveMasterFx), move |project| {
-                project.master_effects.retain(|slot| slot.id != id);
-                Ok(())
-            }),
+            MasterAction::Remove(id) => {
+                self.history
+                    .edit(tr(TextKey::PanelHistoryRemoveMasterFx), move |project| {
+                        project.master_effects.retain(|slot| slot.id != id);
+                        Ok(())
+                    })
+            }
             MasterAction::Toggle(id, bypassed) => {
-                self.history.edit(tr(TextKey::PanelHistoryBypassMasterFx), move |project| {
-                    if let Some(slot) = project.master_effects.iter_mut().find(|slot| slot.id == id)
-                    {
-                        slot.bypassed = bypassed;
-                    }
-                    Ok(())
-                })
+                self.history
+                    .edit(tr(TextKey::PanelHistoryBypassMasterFx), move |project| {
+                        if let Some(slot) =
+                            project.master_effects.iter_mut().find(|slot| slot.id == id)
+                        {
+                            slot.bypassed = bypassed;
+                        }
+                        Ok(())
+                    })
             }
         };
         match result {
@@ -11438,12 +11530,14 @@ impl KlyntoneApp {
             return;
         };
         let notes = self.piano_roll.notes().to_vec();
-        let result = self.history.edit(tr(TextKey::PanelHistoryEditMidi), move |project| {
-            if let Some(clip) = project.midi_clip_mut(track_id, clip_id) {
-                clip.notes = notes;
-            }
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryEditMidi), move |project| {
+                if let Some(clip) = project.midi_clip_mut(track_id, clip_id) {
+                    clip.notes = notes;
+                }
+                Ok(())
+            });
         match result {
             Ok(()) => {
                 self.publish_midi_clips();
@@ -12679,9 +12773,7 @@ impl KlyntoneApp {
                             .text(tr(TextKey::AppExportFlacCompression)),
                         );
                     }
-                    ExportFormat::Wav16
-                    | ExportFormat::Wav24
-                    | ExportFormat::Wav32f => {}
+                    ExportFormat::Wav16 | ExportFormat::Wav24 | ExportFormat::Wav32f => {}
                 }
 
                 ui.add_space(4.0);
@@ -13004,13 +13096,15 @@ impl KlyntoneApp {
             self.set_status(tr(TextKey::AppRenameTrackEmptyError));
             return;
         }
-        let result = self.history.edit(tr(TextKey::AppRenameTrackHistory), |project| {
-            let Some(slot) = project.track_mut(track) else {
-                return Err(ProjectError::TrackNotFound(track));
-            };
-            slot.name = name.clone();
-            Ok(())
-        });
+        let result = self
+            .history
+            .edit(tr(TextKey::AppRenameTrackHistory), |project| {
+                let Some(slot) = project.track_mut(track) else {
+                    return Err(ProjectError::TrackNotFound(track));
+                };
+                slot.name = name.clone();
+                Ok(())
+            });
         match result {
             Ok(()) => self.set_status(tr(TextKey::AppRenameTrackRenamed)),
             Err(error) => {
@@ -13048,12 +13142,8 @@ impl KlyntoneApp {
                 ));
                 ui.label(tr(TextKey::AppDeleteTrackUndoHint));
                 dialog_footer(ui, |ui| {
-                    if ui_kit::button(
-                        ui,
-                        ui_kit::ButtonKind::Danger,
-                        tr(TextKey::AppCommonDelete),
-                    )
-                    .clicked()
+                    if ui_kit::button(ui, ui_kit::ButtonKind::Danger, tr(TextKey::AppCommonDelete))
+                        .clicked()
                     {
                         confirm = true;
                     }
@@ -14389,7 +14479,10 @@ fn language_menu_entry(
     } else if hovered {
         (theme::palette::N4, theme::palette::N9)
     } else if selected {
-        (theme::palette::A800.gamma_multiply(0.5), theme::palette::A100)
+        (
+            theme::palette::A800.gamma_multiply(0.5),
+            theme::palette::A100,
+        )
     } else {
         (Color32::TRANSPARENT, theme::palette::N8)
     };
@@ -14411,11 +14504,8 @@ fn language_menu_entry(
             egui::vec2(22.0, 15.0),
         );
         paint_badge(painter, badge, badge_rect);
-        let galley = painter.layout_no_wrap(
-            lang.native_name().to_owned(),
-            theme::font_ui(12.5),
-            fg,
-        );
+        let galley =
+            painter.layout_no_wrap(lang.native_name().to_owned(), theme::font_ui(12.5), fg);
         painter.galley(
             egui::pos2(rect.left() + 46.0, rect.center().y - galley.size().y / 2.0),
             galley,
@@ -14426,11 +14516,8 @@ fn language_menu_entry(
         } else {
             theme::palette::N7
         };
-        let code_galley = painter.layout_no_wrap(
-            lang.code().to_owned(),
-            theme::font_data(11.0),
-            code_color,
-        );
+        let code_galley =
+            painter.layout_no_wrap(lang.code().to_owned(), theme::font_data(11.0), code_color);
         painter.galley(
             egui::pos2(
                 rect.right() - 10.0 - code_galley.size().x,
@@ -14523,11 +14610,8 @@ fn first_run_language_card(
             } else {
                 theme::palette::N2
             };
-            let pill_galley = painter.layout_no_wrap(
-                pill_label.to_owned(),
-                theme::font_ui_medium(10.5),
-                pill_fg,
-            );
+            let pill_galley =
+                painter.layout_no_wrap(pill_label.to_owned(), theme::font_ui_medium(10.5), pill_fg);
             let pill_rect = egui::Rect::from_min_size(
                 egui::pos2(text_left, rect.center().y + 4.0),
                 egui::vec2(pill_galley.size().x + 14.0, 18.0),
@@ -14548,13 +14632,13 @@ fn first_run_language_card(
         } else {
             theme::palette::N7
         };
-        let code_galley = painter.layout_no_wrap(
-            lang.code().to_owned(),
-            theme::font_data(10.5),
-            code_color,
-        );
+        let code_galley =
+            painter.layout_no_wrap(lang.code().to_owned(), theme::font_data(10.5), code_color);
         painter.galley(
-            egui::pos2(rect.right() - 12.0 - code_galley.size().x, rect.top() + 10.0),
+            egui::pos2(
+                rect.right() - 12.0 - code_galley.size().x,
+                rect.top() + 10.0,
+            ),
             code_galley,
             code_color,
         );
@@ -14640,11 +14724,8 @@ fn settings_language_row(
         } else {
             theme::palette::N7
         };
-        let code_galley = painter.layout_no_wrap(
-            lang.code().to_owned(),
-            theme::font_data(11.5),
-            code_color,
-        );
+        let code_galley =
+            painter.layout_no_wrap(lang.code().to_owned(), theme::font_data(11.5), code_color);
         painter.galley(
             egui::pos2(
                 rect.right() - 14.0 - code_galley.size().x,
@@ -17474,7 +17555,9 @@ mod tests {
                     .iter()
                     .find(|(_, text)| text == label)
                     .map(|(x, _)| *x)
-                    .unwrap_or_else(|| panic!("missing menu label {label:?} in {lang:?}: {texts:?}"))
+                    .unwrap_or_else(|| {
+                        panic!("missing menu label {label:?} in {lang:?}: {texts:?}")
+                    })
             };
             let x_file = x_of(klyntone_i18n::tr_lang(lang, TextKey::MenuFile));
             let x_edit = x_of(klyntone_i18n::tr_lang(lang, TextKey::MenuEdit));
@@ -17511,7 +17594,10 @@ mod tests {
         assert!(app.show_first_run_language);
         assert_eq!(app.first_run_selected_language, Language::Fr);
         assert_eq!(app.first_run_detected_language, Language::Fr);
-        assert!(!app.show_setup_check, "setup check must wait for language confirmation");
+        assert!(
+            !app.show_setup_check,
+            "setup check must wait for language confirmation"
+        );
         assert!(app.pending_setup_check);
         assert_eq!(klyntone_i18n::current_language(), Language::Fr);
 
@@ -17529,7 +17615,10 @@ mod tests {
         assert!(!app.show_first_run_language);
         assert_eq!(app.settings.language, Some(Language::Zh));
         assert_eq!(klyntone_i18n::current_language(), Language::Zh);
-        assert!(app.show_setup_check, "deferred setup check must open after confirm");
+        assert!(
+            app.show_setup_check,
+            "deferred setup check must open after confirm"
+        );
         assert!(!app.pending_setup_check);
 
         // Existing preference (`language: Some(Es)`): modal stays hidden and setup check opens right away.

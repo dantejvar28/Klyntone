@@ -4,6 +4,9 @@
 
 El **Editor de muestras** te permite editar y reparar directamente la forma de onda de un clip de audio (quitar ruido de fondo, igualar el volumen, recortar silencios o cambiar la velocidad y el tono).
 
+![Editor de muestras de Klyntone mostrando la forma de onda y las herramientas de edición](../../screenshots/ui-redesign/sample-editor-after.png)
+*Editor de muestras con la forma de onda del clip y las herramientas de limpieza, dinámica y tono.*
+
 > [!NOTE]
 > **Edición segura:** Klyntone nunca sobrescribe tu archivo original en el disco. Al confirmar con **Aplicar cambios**, genera una **nueva versión del audio** para ese clip, y siempre puedes usar **Deshacer** / **Rehacer** dentro del editor.
 

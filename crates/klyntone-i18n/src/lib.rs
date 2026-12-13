@@ -63,11 +63,7 @@ impl Language {
             return None;
         }
         // Strip POSIX encoding (.UTF-8) and modifiers (@euro)
-        let base = trimmed
-            .split(['.', '@'])
-            .next()
-            .unwrap_or("")
-            .trim();
+        let base = trimmed.split(['.', '@']).next().unwrap_or("").trim();
         let primary = base
             .split(['-', '_'])
             .next()
@@ -222,28 +218,41 @@ mod tests {
     #[test]
     fn tr_fmt_substitutes_placeholders() {
         assert_eq!(
-            tr_lang_fmt(Language::En, TextKey::StatusLanguageChanged, &[("lang", "English")]),
+            tr_lang_fmt(
+                Language::En,
+                TextKey::StatusLanguageChanged,
+                &[("lang", "English")]
+            ),
             "Language changed to English"
         );
         assert_eq!(
-            tr_lang_fmt(Language::Fr, TextKey::StatusLanguageChanged, &[("lang", "Français")]),
+            tr_lang_fmt(
+                Language::Fr,
+                TextKey::StatusLanguageChanged,
+                &[("lang", "Français")]
+            ),
             "Langue modifiée en Français"
         );
         assert_eq!(
-            tr_lang_fmt(Language::Es, TextKey::StatusLanguageChanged, &[("lang", "Español")]),
+            tr_lang_fmt(
+                Language::Es,
+                TextKey::StatusLanguageChanged,
+                &[("lang", "Español")]
+            ),
             "Idioma cambiado a Español"
         );
         assert_eq!(
-            tr_lang_fmt(Language::Zh, TextKey::StatusLanguageChanged, &[("lang", "中文 (简体)")]),
+            tr_lang_fmt(
+                Language::Zh,
+                TextKey::StatusLanguageChanged,
+                &[("lang", "中文 (简体)")]
+            ),
             "语言已更改为 中文 (简体)"
         );
 
         let previous = current_language();
         set_language(Language::Es);
-        assert_eq!(
-            tr(TextKey::MenuFile),
-            "Archivo"
-        );
+        assert_eq!(tr(TextKey::MenuFile), "Archivo");
         assert_eq!(
             tr_fmt(TextKey::StatusLanguageChanged, &[("lang", "Español")]),
             "Idioma cambiado a Español"

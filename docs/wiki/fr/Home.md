@@ -9,6 +9,9 @@ Avec Klyntone, vous pouvez par exemple :
 - **Enregistrer votre voix ou vos instruments**, puis nettoyer et ajuster vos prises dans l'**Éditeur d'échantillon**.
 - **Composer avec des synthétiseurs et des plugins** (VST3, VST2, LV2), grâce au clavier d'ordinateur ou à un clavier MIDI externe.
 
+![Interface principale de Klyntone](../../screenshots/ui-redesign/main-after.png)
+*L'espace de travail principal de Klyntone : timeline multipiste, inspecteur et mixeur.*
+
 > 💡 **Astuce langue :** Vous avez choisi la mauvaise langue par erreur ? Cliquez simplement sur l'icône globe **🌐** située dans la barre de menus tout en haut, entre **Affichage** et **Aide**, pour changer de langue instantanément (Français, English, Español, 中文).
 
 ---

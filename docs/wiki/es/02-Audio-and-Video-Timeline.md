@@ -35,9 +35,19 @@ Haz clic derecho sobre el encabezado de una pista para **Renombrar pista…**, c
 - **Eliminar**: selecciona un clip y pulsa **`Supr`**.
 - **Deshacer y rehacer**: usa **`Ctrl+Z`** para deshacer y **`Ctrl+Shift+Z`** para rehacer cualquier cambio.
 
+## Automatización de volumen y panorama
+
+Puedes dibujar curvas de automatización directamente sobre las pistas de la línea de tiempo para variar el volumen y el panorama de forma progresiva a lo largo del proyecto.
+
+![Curvas de automatización de volumen y panorama sobre la línea de tiempo](../../screenshots/automation.png)
+*Automatización de volumen y panorama en la línea de tiempo para transiciones suaves entre clips.*
+
 ## Usar el monitor de video
 
 El monitor de video reproduce la imagen sincronizada con el audio. Desde el menú **Ver** (o con `Ctrl+K`) puedes elegir su posición (**arriba**, **abajo**, **izquierda**, **derecha**) u **Ocultar monitor de video** si solo estás editando sonido. También puedes arrastrar el borde del monitor para cambiar su tamaño.
+
+![Monitor de video integrado junto a la pista de video en la línea de tiempo](../../screenshots/f3-video-preview.png)
+*Monitor de video sincronizado con la pista de miniaturas en la línea de tiempo.*
 
 ---
 

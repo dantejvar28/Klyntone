@@ -12,6 +12,9 @@ Puedes grabar voz o instrumentos reales con tu micrófono o interfaz de audio, y
 
 Klyntone graba en formato WAV de alta precisión (32-bit float) y permite ajustar la compensación de latencia desde la configuración de audio si notas un pequeño desfase.
 
+![Pista de audio armada y grabación en curso en la línea de tiempo](../../screenshots/f2-recording.png)
+*Grabación de audio en una pista armada con monitoreo de nivel en la línea de tiempo.*
+
 ## Pistas de instrumento y teclado MIDI
 
 1. Pulsa **`Ctrl+T`** y elige **Pista de instrumento**.
@@ -34,6 +37,9 @@ Para escribir o corregir notas MIDI, añade un clip MIDI (**Pista → Añadir cl
 - **Cuantizar**: haz clic en **Cuantizar** para alinear automáticamente el inicio y la duración de las notas a la cuadrícula rítmica.
 - **Zoom y navegación**: mantén **`Ctrl+Shift`** y gira la rueda del ratón sobre la cuadrícula para hacer zoom vertical. Usa **Ajustar rango** para encuadrar todas las notas y marca **Seguir** si quieres que la vista avance junto con el cabezal.
 - **Acoplar o flotar**: puedes mantener el Piano roll acoplado en la parte inferior o abrirlo como ventana flotante.
+
+![Editor Piano roll acoplado en la parte inferior de la ventana](../../screenshots/piano-roll-dock.png)
+*Piano roll acoplado en la parte inferior para dibujar, mover y cuantizar notas MIDI.*
 
 ---
 

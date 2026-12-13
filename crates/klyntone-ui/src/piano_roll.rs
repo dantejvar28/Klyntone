@@ -697,7 +697,11 @@ impl PianoRoll {
                 ui.label(
                     RichText::new(tr_fmt(
                         TextKey::UiPianoRollFooterStats,
-                        &[("notes", &notes_str), ("bpm", &bpm_str), ("beats", &beats_str)],
+                        &[
+                            ("notes", &notes_str),
+                            ("bpm", &bpm_str),
+                            ("beats", &beats_str),
+                        ],
                     ))
                     .small()
                     .color(palette::N7),
@@ -725,7 +729,10 @@ impl PianoRoll {
                 self.tool = Tool::Draw;
             }
             if ui
-                .selectable_label(self.tool == Tool::Select, tr(TextKey::UiPianoRollToolSelect))
+                .selectable_label(
+                    self.tool == Tool::Select,
+                    tr(TextKey::UiPianoRollToolSelect),
+                )
                 .on_hover_text("Shift+S")
                 .clicked()
             {

@@ -547,7 +547,10 @@ pub fn install_packages(packages: &[String]) -> Result<String, String> {
     let packages_ref: Vec<&str> = packages.iter().map(String::as_str).collect();
     setup::install_packages(&packages_ref).map(|_| {
         let joined = packages.join(", ");
-        tr_fmt(TextKey::ModCatalogPackagesInstalled, &[("packages", &joined)])
+        tr_fmt(
+            TextKey::ModCatalogPackagesInstalled,
+            &[("packages", &joined)],
+        )
     })
 }
 

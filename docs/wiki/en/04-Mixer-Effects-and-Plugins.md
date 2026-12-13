@@ -14,6 +14,9 @@ Open the **Mixer** tab to see a vertical channel strip for every track plus the 
 - **Bus routing**: Route multiple tracks (for example, all your drums or all dialogue tracks) into a **Bus track** so you can adjust their combined volume or process them with shared effects.
 - **Master strip**: Controls the final output volume and holds **Master FX** (effects applied to the entire mix).
 
+![Klyntone Mixer with channel strips and Master bus](../../screenshots/mixer.png)
+*The Mixer panel showing track faders, pan controls, bus routing, level meters, and the Master strip.*
+
 ---
 
 ## Automation
@@ -38,6 +41,9 @@ To add an effect:
 2. Pick an effect from **Klyntone Effects**.
 3. Adjust the virtual knobs in real time, toggle **Bypass**, **Reset**, or save and load your own **Presets**.
 
+![Built-in Klyntone effects parameter knobs](../../screenshots/fx-knobs.png)
+*Real-time rotary knob controls, bypass toggle, and preset management for built-in effects.*
+
 ---
 
 ## External Plugins (VST3, VST2, LV2)
@@ -56,6 +62,9 @@ Looking for free, high-quality synths, effects, or orchestral libraries?
 - Press `Ctrl+K` and search **Recommended plugins…** (or click **Plugin catalog…** in the **Plugins** tab).
 - Browse categories like **Instruments**, **Effects**, **Drums**, **Orchestra**, and **LV2** (including Surge XT, Dragonfly Reverb, LSP Plugins, sfizz, and free orchestral libraries like VSCO and Sonatina).
 
+![Open-Source Recommended Plugins Catalog](../../screenshots/catalog.png)
+*The built-in Plugin Catalog for discovering free open-source instruments, effects, and orchestral libraries.*
+
 ---
 
 ## Windows VST Plugins on Linux (yabridge)
@@ -66,6 +75,9 @@ If you are on Linux and want to run Windows VST2/VST3 plugins:
 3. Add your Windows plugin folders (**Add plugin folder…**) or run a `.exe`/`.msi` installer directly with **Choose installer (.exe/.msi)…**.
 4. If text in a Windows installer or plugin window looks broken or missing, click **Install fonts (corefonts)** in the **Windows Fonts** section.
 5. Click **Sync bridges** and **Scan plugins**—your Windows plugins will appear alongside native plugins!
+
+![Windows VST Bridge setup dialog on Linux](../../screenshots/windows-bridge.png)
+*The Windows VST Bridge manager for configuring yabridge, Wine, plugin folders, and corefonts on Linux.*
 
 ---
 

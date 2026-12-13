@@ -39,6 +39,7 @@ pub enum ProjectLoadStage {
 
 impl ProjectLoadStage {
     /// Localised text for the modal.
+    #[allow(dead_code)]
     pub fn label(&self) -> String {
         match self {
             Self::Reading => "Leyendo proyecto…".to_string(),

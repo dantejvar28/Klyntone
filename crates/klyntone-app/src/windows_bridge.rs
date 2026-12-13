@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use klyntone_i18n::{TextKey, tr, tr_fmt};
 
 /// Message returned when the user cancels a running installer.
+#[allow(dead_code)]
 pub const INSTALLER_CANCELLED: &str = "Instalación cancelada por el usuario";
 
 /// Localized message returned when the user cancels a running installer.
@@ -467,8 +468,8 @@ pub fn build_run_app_command(
 pub fn run_windows_app(app: &Path, wine_prefix: &Path) -> Result<AppLaunchOutcome, String> {
     let app = prepare_app(app)?;
     validate_wine_prefix(wine_prefix)?;
-    let wine = find_in_path("wine")
-        .ok_or_else(|| tr(TextKey::ModBridgeErrWineNotFound).to_string())?;
+    let wine =
+        find_in_path("wine").ok_or_else(|| tr(TextKey::ModBridgeErrWineNotFound).to_string())?;
     let mut command = build_run_app_command(&wine, &app, wine_prefix)?;
     // Piped output would need draining for as long as the app lives; these
     // managers are GUI apps, so a quick start is all we need to report.
@@ -484,10 +485,7 @@ pub fn run_windows_app(app: &Path, wine_prefix: &Path) -> Result<AppLaunchOutcom
     let mut child = command.spawn().map_err(|error| {
         tr_fmt(
             TextKey::ModBridgeErrLaunchApp,
-            &[
-                ("name", &display_name(&app)),
-                ("error", &error.to_string()),
-            ],
+            &[("name", &display_name(&app)), ("error", &error.to_string())],
         )
     })?;
 
@@ -524,10 +522,7 @@ pub fn run_windows_app(app: &Path, wine_prefix: &Path) -> Result<AppLaunchOutcom
             Err(error) => {
                 return Err(tr_fmt(
                     TextKey::ModBridgeErrCheckAppRunning,
-                    &[
-                        ("name", &display_name(&app)),
-                        ("error", &error.to_string()),
-                    ],
+                    &[("name", &display_name(&app)), ("error", &error.to_string())],
                 ));
             }
         }
@@ -713,10 +708,7 @@ impl InstallerOutcome {
     pub fn summary(&self) -> String {
         let mut text = tr_fmt(
             TextKey::ModBridgeOutcomeRan,
-            &[
-                ("name", &self.display_name()),
-                ("kind", self.kind.label()),
-            ],
+            &[("name", &self.display_name()), ("kind", self.kind.label())],
         );
         if self.auto_added_dirs.is_empty() {
             text.push('\n');
@@ -874,8 +866,8 @@ pub fn run_installer_with_cancel(
 ) -> Result<InstallerOutcome, String> {
     let installer = prepare_installer(installer)?;
     validate_wine_prefix(wine_prefix)?;
-    let wine = find_in_path("wine")
-        .ok_or_else(|| tr(TextKey::ModBridgeErrWineNotFound).to_string())?;
+    let wine =
+        find_in_path("wine").ok_or_else(|| tr(TextKey::ModBridgeErrWineNotFound).to_string())?;
     let kind = installer_kind(&installer)?;
     on_stage(InstallerStage::Starting);
     tracing::info!(
@@ -1468,9 +1460,8 @@ pub fn instalar_fuentes_windows(wine_prefix: &Path) -> Result<String, String> {
                 });
             }
             notes.push(tr(TextKey::ModBridgeNoteWinetricksInstalled).to_string());
-            find_in_path("winetricks").ok_or_else(|| {
-                tr(TextKey::ModBridgeErrWinetricksNotInPathRestart).to_string()
-            })?
+            find_in_path("winetricks")
+                .ok_or_else(|| tr(TextKey::ModBridgeErrWinetricksNotInPathRestart).to_string())?
         }
     };
 

@@ -54,6 +54,17 @@ Click any clip on the timeline to select it and view its details in the **Inspec
 
 ---
 
+## Volume & Pan Automation
+
+You can animate track volume and stereo pan over time directly on the timeline:
+- Click **Automate gain** or **Automate pan** in the **Mixer** to reveal an automation lane beneath the track.
+- Click and drag points along the curve to create smooth fades, ducking, or panning movements.
+
+![Volume and pan automation lanes on the timeline](../../screenshots/automation.png)
+*Track automation lanes showing volume and pan curves edited directly on the timeline.*
+
+---
+
 ## Managing Tracks
 
 Right-click a track header (or use the track header buttons) to:
@@ -71,6 +82,9 @@ Right-click a track header (or use the track header buttons) to:
 When you import a video, the **Video Monitor** shows the image synchronized to the audio clock:
 - Move the monitor to **Bottom**, **Top**, **Right**, **Left**, or **Hide** it via **View** (or `Ctrl+K` → *"Video monitor"*).
 - Drag the monitor's border in the main window to resize it—or set the size in **Help → Settings… → Video**.
+
+![Synchronized Video Monitor and video filmstrip track](../../screenshots/f3-video-preview.png)
+*The Video Monitor displaying synchronized playback alongside the video filmstrip and audio tracks.*
 
 ---
 

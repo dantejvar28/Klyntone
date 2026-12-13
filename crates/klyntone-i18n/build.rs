@@ -37,8 +37,10 @@ fn main() {
             println!("cargo:rerun-if-changed={}", rel_file.display());
             let content = fs::read_to_string(&file_path)
                 .unwrap_or_else(|err| panic!("failed to read {}: {err}", file_path.display()));
-            let parsed: BTreeMap<String, String> = serde_json::from_str(&content)
-                .unwrap_or_else(|err| panic!("failed to parse {} as JSON map: {err}", file_path.display()));
+            let parsed: BTreeMap<String, String> =
+                serde_json::from_str(&content).unwrap_or_else(|err| {
+                    panic!("failed to parse {} as JSON map: {err}", file_path.display())
+                });
             for (key, value) in parsed {
                 if maps[idx].1.insert(key.clone(), value).is_some() {
                     panic!(
@@ -113,10 +115,7 @@ fn main() {
     out.push_str("];\n\n");
 
     let count = variant_names.len();
-    let _ = writeln!(
-        out,
-        "static TRANSLATIONS: [[&str; 4]; {count}] = ["
-    );
+    let _ = writeln!(out, "static TRANSLATIONS: [[&str; 4]; {count}] = [");
     for (key, _) in &variant_names {
         let en = &maps[0].1[key];
         let fr = &maps[1].1[key];
@@ -161,9 +160,8 @@ fn extract_placeholders(locale: &str, key: &str, text: &str) -> BTreeSet<String>
                         panic!("nested '{{' in '{locale}' key '{key}': {text:?}");
                     }
                 }
-                let end = end.unwrap_or_else(|| {
-                    panic!("unclosed '{{' in '{locale}' key '{key}': {text:?}")
-                });
+                let end = end
+                    .unwrap_or_else(|| panic!("unclosed '{{' in '{locale}' key '{key}': {text:?}"));
                 let name = &text[start..end];
                 if name.is_empty() {
                     panic!("empty '{{}}' placeholder in '{locale}' key '{key}': {text:?}");

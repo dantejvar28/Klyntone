@@ -4212,7 +4212,10 @@ fn add_track_menu_ui(ui: &mut Ui, after_selected: &mut bool) -> Option<TrackKind
         chosen = Some(TrackKind::Audio);
         ui.close();
     }
-    if ui.button(tr(TextKey::UiTimelineAddInstrumentTrack)).clicked() {
+    if ui
+        .button(tr(TextKey::UiTimelineAddInstrumentTrack))
+        .clicked()
+    {
         chosen = Some(TrackKind::Instrument);
         ui.close();
     }

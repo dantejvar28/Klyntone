@@ -24,6 +24,9 @@ Open **Help → Settings… → Audio**:
 
 Klyntone records in high-precision **32-bit float WAV** so you won't lose detail even on quiet or loud takes.
 
+![Audio recording on an armed track](../../screenshots/f2-recording.png)
+*Live audio recording onto an armed track with real-time waveform capture.*
+
 ---
 
 ## Instrument Tracks & Virtual Instruments (VSTi)
@@ -79,6 +82,9 @@ To edit MIDI notes, select a MIDI clip (or create one with **Track → Add MIDI 
   - **Fit range**: Automatically zooms vertically to frame all notes in the clip.
   - **Follow**: Scrolls the view automatically to follow the playhead during playback.
 - **Dock or Float**: Click **Float** to pop the Piano roll out into its own resizable window, or **Dock bottom** to return it to the bottom dock.
+
+![Docked Piano Roll MIDI editor](../../screenshots/piano-roll-dock.png)
+*The dockable Piano Roll editor with Draw, Select, Erase, Snap, and Quantize controls.*
 
 > [!TIP]
 > Want to turn a MIDI performance into an audio clip (to save CPU or edit it in the Sample Editor)? Select the track and click **Render VSTi to audio** in the **Inspector**.

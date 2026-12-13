@@ -453,10 +453,7 @@ impl SampleEditor {
         self.samples.splice(range, segment);
         self.selection = Some((start, end));
         let strength = format!("{:.1}", self.noise_strength);
-        self.status = tr_fmt(
-            TextKey::UiSampleStatusNoiseDone,
-            &[("strength", &strength)],
-        );
+        self.status = tr_fmt(TextKey::UiSampleStatusNoiseDone, &[("strength", &strength)]);
     }
 
     fn apply_stretch(&mut self) {

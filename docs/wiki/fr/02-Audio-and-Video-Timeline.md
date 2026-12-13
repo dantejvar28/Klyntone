@@ -52,6 +52,12 @@ Vous avez fait une erreur ?
 - **`Ctrl+Z`** : **Annuler** la dernière action.
 - **`Ctrl+Shift+Z`** : **Rétablir** l'action annulée.
 
+### Automation du volume et du panoramique
+Vous pouvez dessiner des courbes d'automation directement sur la timeline pour faire évoluer le volume ou le panoramique d'une piste dans le temps.
+
+![Courbes d'automation du volume et du panoramique sur la timeline](../../screenshots/automation.png)
+*Édition des courbes d'automation du volume et du panoramique directement sur la timeline.*
+
 ---
 
 ## Travailler avec le moniteur vidéo
@@ -59,6 +65,9 @@ Vous avez fait une erreur ?
 Si votre projet contient une vidéo, vous pouvez adapter l'affichage à votre écran :
 - Ouvrez le menu **Affichage** et choisissez **Moniteur vidéo : haut**, **bas**, **gauche**, **droite** ou **Masquer le moniteur vidéo**.
 - Faites glisser le bord du moniteur vidéo pour l'agrandir ou le réduire selon vos besoins.
+
+![Moniteur vidéo synchronisé avec la timeline](../../screenshots/f3-video-preview.png)
+*Le moniteur vidéo intégré reste synchronisé avec la piste vidéo et l'audio de la timeline.*
 
 ---
 

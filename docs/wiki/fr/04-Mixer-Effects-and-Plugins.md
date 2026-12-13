@@ -14,6 +14,9 @@ Dans le **Mixeur**, chaque piste dispose d'une tranche dédiée avec :
 - **Routage vers un bus ou vers le Master** : vous pouvez envoyer plusieurs pistes similaires (par exemple toutes vos pistes de voix ou de guitares) vers une **Piste bus** afin de leur appliquer un seul compresseur ou une seule réverbération ensemble.
 - **Tranche Master** : tout le mixage converge vers le **Master**, où vous pouvez ajuster le **Gain master** et ajouter des effets finaux (`+ Ajouter un effet au master`, comme un limiteur ou un égaliseur général).
 
+![Panneau Mixeur avec tranches de pistes, bus et Master](../../screenshots/mixer.png)
+*Le Mixeur dans le panneau latéral droit avec les tranches de pistes, les bus et la sortie Master.*
+
 ### Automation
 Vous souhaitez faire monter un volume progressivement ou déplacer un son d'une oreille à l'autre ? Dans le Mixeur, utilisez **Automatiser le gain**, **Automatiser le pan** ou automatisez directement les paramètres d'un effet pour dessiner des courbes d'évolution sur la timeline.
 
@@ -25,6 +28,9 @@ Klyntone inclut **26 effets natifs** prêts à l'emploi, avec des boutons rotati
 - **Dynamique et tonalité** : égaliseurs (EQ), compresseurs, limiteurs, noise gates.
 - **Espace et couleur** : réverbérations, délais (échos), saturation, distorsion, modulation (chorus, phaser…).
 - **Outils d'analyse** : analyseur de spectre, mesure Peak / RMS / LUFS (loudness) et accordeur (*tuner*).
+
+![Contrôles rotatifs et réglages des effets intégrés](../../screenshots/fx-knobs.png)
+*Réglage des effets intégrés avec boutons rotatifs virtuels, option Bypass et réinitialisation rapide.*
 
 ---
 
@@ -49,11 +55,17 @@ Vous pouvez ajouter des plugins externes sur n'importe quelle piste, piste bus o
 ### Catalogue de plugins open source
 Vous cherchez de bons plugins gratuits ? Passez par le menu **Plugins recommandés…** (ou `Ctrl+K`) pour ouvrir le **Catalogue de plugins open source** et installer facilement des effets ou des bibliothèques orchestrales.
 
+![Catalogue de plugins open source recommandés](../../screenshots/catalog.png)
+*Le catalogue de plugins open source permettant de découvrir et d'installer des effets et instruments gratuits.*
+
 ### Utiliser des plugins VST Windows sur Linux (Pont VST Windows)
 Si vous utilisez Klyntone sous Linux et que vous possédez des plugins VST conçus pour Windows (comme LABS, BBC Symphony Orchestra, Kontakt, etc.), Klyntone intègre un gestionnaire **Pont VST Windows (yabridge)** accessible depuis le menu (ou `Ctrl+K` → *Pont VST Windows*) :
 1. Ajoutez votre dossier de plugins Windows ou cliquez sur **Exécuter un installateur Windows** (`.exe` / `.msi`).
 2. Cliquez sur **Synchroniser les ponts** puis sur **Analyser les plugins**.
 3. Vos plugins Windows apparaissent directement dans la liste des plugins de Klyntone !
+
+![Gestionnaire de pont VST Windows (yabridge) sous Linux](../../screenshots/windows-bridge.png)
+*Le gestionnaire Pont VST Windows (yabridge) pour utiliser vos plugins VST Windows sous Linux.*
 
 ---
 

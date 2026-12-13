@@ -20,6 +20,9 @@ When your mix is ready, you can export your project as a standalone audio file o
 4. Optionally check **Normalize peak to -1 dBFS** to ensure a loud, clip-free master.
 5. Click **Export** and choose where to save the file. Klyntone exports in the background so the interface stays responsive.
 
+![Master FX chain ready for audio and video export](../../screenshots/f4-master-fx.png)
+*Master bus processing and effects chain applied to the final mix when exporting audio or MP4 video.*
+
 ---
 
 ## Exporting Video (`File → Export video…`)

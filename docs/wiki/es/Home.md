@@ -4,6 +4,9 @@
 
 **Klyntone** es un editor de audio multipista para Linux con línea de tiempo de video integrada, efectos nativos, grabación de audio y MIDI, y soporte para instrumentos y efectos VST2, VST3 y LV2. Está pensado para que puedas editar música, pódcast o el audio de un video desde una sola ventana, sin complicaciones.
 
+![Ventana principal de Klyntone con la línea de tiempo multipista, el monitor de video y los paneles de herramientas](../../screenshots/ui-redesign/main-after.png)
+*Vista general de Klyntone con la línea de tiempo multipista, el monitor de video y los paneles laterales.*
+
 > [!TIP]
 > **¿Elegiste otro idioma por error?** Haz clic en el **ícono del globo terráqueo 🌐** en la barra superior, entre **Ver** y **Ayuda**, y selecciona **Idioma: Español (ES)**. El cambio se aplica al instante en todos los menús y paneles.
 

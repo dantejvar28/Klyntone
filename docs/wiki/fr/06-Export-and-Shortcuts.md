@@ -17,6 +17,9 @@ Allez dans **`Fichier → Exporter l'audio…`** (ou appuyez sur **`Ctrl+E`**) :
 
 L'exportation prend en compte l'ensemble de votre mixage : clips, instruments virtuels, effets de pistes, bus, automatisations et effets sur le **Master**. L'interface reste utilisable pendant l'exportation.
 
+![Chaîne d'effets sur le Master avant exportation](../../screenshots/f4-master-fx.png)
+*Les effets appliqués sur la tranche Master (limiteur, égaliseur…) sont inclus lors de l'exportation audio et vidéo.*
+
 ---
 
 ## Exporter la vidéo

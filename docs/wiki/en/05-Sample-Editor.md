@@ -11,6 +11,9 @@ The **Sample Editor** lets you clean up, repair, and transform individual audio 
 1. Click an audio clip on the timeline to select it.
 2. Open **Edit → Sample editor…** (or press `Ctrl+K` and search **Sample editor…**).
 
+![Klyntone Sample Editor window](../../screenshots/ui-redesign/sample-editor-after.png)
+*The Sample Editor showing the clip waveform, range selection, restoration tools, EQ, loudness, and Time/Pitch controls.*
+
 > [!NOTE]
 > **Non-destructive versioning:** When you click **Apply changes**, Klyntone creates a **new version** of the audio in your project's `.cache/` folder. Your original file is never overwritten, and you can undo (`Ctrl+Z`) at any time.
 

@@ -4,6 +4,9 @@
 
 L'**Éditeur d'échantillon** est un studio de retouche audio intégré qui vous permet de nettoyer, réparer et transformer n'importe quel clip audio en détail.
 
+![Interface de l'Éditeur d'échantillon dans Klyntone](../../screenshots/ui-redesign/sample-editor-after.png)
+*L'Éditeur d'échantillon avec affichage de la forme d'onde, outils de nettoyage, dynamique et traitement Temps/Hauteur.*
+
 > 💡 **Travaillez sans risque :** toutes les modifications effectuées dans l'Éditeur d'échantillon sont appliquées à une **nouvelle version de l'audio**. Votre fichier audio original reste intact, et vous disposez de boutons **Annuler** et **Rétablir** dédiés à l'intérieur de l'éditeur.
 
 ---

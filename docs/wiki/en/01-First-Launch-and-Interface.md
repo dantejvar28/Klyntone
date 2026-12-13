@@ -36,6 +36,9 @@ To verify everything is ready:
 
 Klyntone keeps everything in one clean, dark-themed window:
 
+![Klyntone workspace layout](../../screenshots/ui-redesign/main-after.png)
+*Overview of the Klyntone interface: top menu and transport bar, central timeline, right-hand Inspector/Mixer/Plugins tabs, and bottom dock.*
+
 1. **Top Menu Bar** — `File · Edit · Track · View · Language (🌐) · Help`
    - Also shows your audio engine status (`Audio active` / `Audio inactive`) and a quick **MIDI Keyboard** toggle.
 2. **Transport & Control Bar** — Play/Pause (`Space`), Stop (`Esc`), Go to start (`Home`), **Record**, **Snap to grid**, Tempo (BPM), and the **Master** volume slider with level meter.

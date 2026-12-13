@@ -4,6 +4,9 @@
 
 Welcome to the **Klyntone** user guide! Klyntone is a multitrack audio editor with an integrated video timeline and plugin host. Whether you are polishing dialogue and sound design for a video, recording instruments and vocals, or composing with virtual synthesizers, this wiki will help you get up and running quickly.
 
+![Klyntone main workspace](../../screenshots/ui-redesign/main-after.png)
+*The Klyntone workspace featuring the multitrack timeline, transport bar, Inspector, Mixer, and dockable Video Monitor.*
+
 ---
 
 ## Quick Start in 4 Steps
