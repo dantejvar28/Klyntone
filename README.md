@@ -19,6 +19,9 @@
 
 ---
 
+> [!NOTE]
+> **First Release (`v0.1.0`)** — The first public release of Klyntone is here! Prebuilt binaries for **Windows (MSI & portable ZIP)**, **Linux (AppImage)**, and **Arch Linux (`.pkg.tar.zst`)** are available on **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.0)**. If you run into any issues or have feedback, feel free to open an [issue](https://github.com/dantejvar28/Klyntone/issues).
+
 Klyntone is designed for editing audio alongside video in a fast, native desktop workspace: import a video, preview it in sync with your multitrack timeline, sculpt your mix with built-in or external plugins, and export standalone audio or the original video with your new mix.
 
 ## Screenshots
