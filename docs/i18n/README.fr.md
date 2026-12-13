@@ -13,7 +13,7 @@
 
 [English](../../README.md) · **Français** · [Español](README.es.md) · [中文 (简体)](README.zh.md)
 
-[📖 Wiki Utilisateur](../../docs/wiki/fr/Home.md) · [⚙️ Documentation Technique (EN)](../../docs/TECHNICAL.md)
+[⬇️ Téléchargements (Releases)](https://github.com/dantejvar28/Klyntone/releases) · [📖 Wiki Utilisateur](../../docs/wiki/fr/Home.md) · [⚙️ Documentation Technique (EN)](../../docs/TECHNICAL.md)
 
 </div>
 
@@ -46,7 +46,15 @@ Klyntone est conçu pour éditer l'audio d'une vidéo dans un espace de travail 
 
 ## Installation
 
-### Linux
+### Versions précompilées (Recommandé)
+
+Téléchargez les installateurs et paquets prêts à l'emploi depuis **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases)** :
+
+- **Windows (x64)** : installateur `.msi` ou archive `.zip` portable
+- **Linux (x86_64)** : `.AppImage`
+- **Arch Linux / CachyOS** : paquet `.pkg.tar.zst`
+
+### Linux (Empaquetage local)
 
 - **Arch / Manjaro / CachyOS (`PKGBUILD`)** — compile et installe Klyntone ainsi que les plugins VST3 Klyntone Orchestra, NOCTYRA et Fracture :
   ```bash

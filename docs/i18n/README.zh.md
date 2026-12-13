@@ -13,7 +13,7 @@
 
 [English](../../README.md) · [Français](README.fr.md) · [Español](README.es.md) · **中文 (简体)**
 
-[📖 用户百科 (Wiki)](../../docs/wiki/zh/Home.md) · [⚙️ 技术文档 (EN)](../../docs/TECHNICAL.md)
+[⬇️ 下载发布版 (Releases)](https://github.com/dantejvar28/Klyntone/releases) · [📖 用户百科 (Wiki)](../../docs/wiki/zh/Home.md) · [⚙️ 技术文档 (EN)](../../docs/TECHNICAL.md)
 
 </div>
 
@@ -46,7 +46,15 @@ Klyntone 专为在原生桌面工作区中协同编辑视频与音频而设计�
 
 ## 安装
 
-### Linux
+### 预编译发布版（推荐）
+
+前往 **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases)** 下载开箱即用的安装包与发行包：
+
+- **Windows (x64)**：`.msi` 安装程序或 `.zip` 便携版
+- **Linux (x86_64)**：`.AppImage`
+- **Arch Linux / CachyOS**：`.pkg.tar.zst` 软件包
+
+### Linux（本地打包）
 
 - **Arch / Manjaro / CachyOS (`PKGBUILD`)** — 编译并安装 Klyntone 以及 Klyntone Orchestra、NOCTYRA 和 Fracture VST3 插件：
   ```bash
