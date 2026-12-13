@@ -125,6 +125,11 @@ package() {
     "$srcdir/yabridge/build/libyabridge-vst3.so" \
     "$srcdir/yabridge/build/libyabridge-clap.so" "$bridge/"
   install -m755 "$srcdir/yabridge/tools/yabridgectl/target/release/yabridgectl" "$bridge/"
-  install -Dm644 "$srcdir/yabridge/LICENSE" \
-    "$pkgdir/usr/share/licenses/$pkgname/yabridge-LICENSE"
+  if [ -f "$srcdir/yabridge/COPYING" ]; then
+    install -Dm644 "$srcdir/yabridge/COPYING" \
+      "$pkgdir/usr/share/licenses/$pkgname/yabridge-COPYING"
+  elif [ -f "$srcdir/yabridge/LICENSE" ]; then
+    install -Dm644 "$srcdir/yabridge/LICENSE" \
+      "$pkgdir/usr/share/licenses/$pkgname/yabridge-LICENSE"
+  fi
 }
