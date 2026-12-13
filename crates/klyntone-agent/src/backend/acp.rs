@@ -1067,10 +1067,21 @@ impl AgentBackend for AcpBackend {
         let full_prompt = if !proc_state.sent_system_prompt {
             proc_state.sent_system_prompt = true;
             let sys = session.effective_system_prompt();
-            if sys.trim().is_empty() {
+            let recap = session.format_prior_conversation_recap(6000);
+            let mut sections = Vec::new();
+            if !sys.trim().is_empty() {
+                sections.push(sys);
+            }
+            if let Some(history_recap) = recap {
+                sections.push(format!(
+                    "Previous conversation history (resumed session):\n{history_recap}"
+                ));
+            }
+            if sections.is_empty() {
                 prompt.text
             } else {
-                format!("{sys}\n\nUser request:\n{}", prompt.text)
+                sections.push(format!("User request:\n{}", prompt.text));
+                sections.join("\n\n")
             }
         } else if let Some(ctx) = session
             .context_summary

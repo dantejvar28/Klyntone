@@ -153,4 +153,56 @@ impl AgentSession {
             None => self.system_prompt.clone(),
         }
     }
+
+    /// Formats a compact recap of messages prior to the latest turn so freshly spawned
+    /// ACP child processes can seamlessly continue a restored conversation.
+    pub fn format_prior_conversation_recap(&self, max_chars: usize) -> Option<String> {
+        // The latest user message is already pushed into `self.messages`; only include prior items.
+        if self.messages.len() <= 1 || max_chars == 0 {
+            return None;
+        }
+        let prior = &self.messages[..self.messages.len() - 1];
+        let mut lines = Vec::new();
+        for msg in prior {
+            match msg {
+                ChatMessage::User { content } => {
+                    let trimmed = content.trim();
+                    if !trimmed.is_empty() {
+                        lines.push(format!("User: {trimmed}"));
+                    }
+                }
+                ChatMessage::Assistant { content } => {
+                    let trimmed = content.trim();
+                    if !trimmed.is_empty() {
+                        lines.push(format!("Assistant: {trimmed}"));
+                    }
+                }
+                ChatMessage::ToolCall { name, .. } => {
+                    lines.push(format!("[Tool called: {name}]"));
+                }
+                ChatMessage::ToolResult { name, is_error, .. } => {
+                    if *is_error {
+                        lines.push(format!("[Tool {name} failed]"));
+                    }
+                }
+            }
+        }
+        if lines.is_empty() {
+            return None;
+        }
+
+        // Keep the most recent lines that fit within `max_chars`.
+        let mut kept_rev = Vec::new();
+        let mut total = 0usize;
+        for line in lines.into_iter().rev() {
+            let line_len = line.len() + 1;
+            if total + line_len > max_chars && !kept_rev.is_empty() {
+                break;
+            }
+            total += line_len;
+            kept_rev.push(line);
+        }
+        kept_rev.reverse();
+        Some(kept_rev.join("\n"))
+    }
 }

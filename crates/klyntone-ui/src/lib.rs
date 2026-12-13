@@ -19,7 +19,8 @@ pub mod zoom;
 
 pub use agent_panel::{
     AgentChatEntry, AgentPanel, AgentPanelAction, AgentPanelState, AgentSettingsDraft,
-    PendingApproval, PresetOption, ProviderOption, ToolCallCardState, ToolCallStatus,
+    PendingApproval, PresetOption, ProviderOption, SavedThreadSummary, ToolCallCardState,
+    ToolCallStatus,
 };
 pub use eq_editor::{
     EqBandValues, EqEditor, EqEditorResponse, EqEditorState, EqParamIds, band_param_ids,

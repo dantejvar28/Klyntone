@@ -1,19 +1,24 @@
 //! Controller bridging `klyntone-agent::AgentRuntime` to `klyntone-ui::AgentPanel`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use klyntone_agent::{
     AgentConfig, AgentError, AgentEvent, AgentRuntime, ApprovalMode, ApprovalSender,
-    CredentialStore, ModelInfo, MusicalPreset, ProviderConfig, ProviderKind,
+    ChatHistoryStore, ChatMessage, CredentialStore, ModelInfo, MusicalPreset, PersistedChatThread,
+    ProjectChatHistory, ProviderConfig, ProviderKind, now_unix_secs, project_storage_key,
 };
 use klyntone_agent_tools::SelectionContext;
 use klyntone_core::{Project, TrackKind};
 use klyntone_i18n::{Language, TextKey, tr, tr_fmt, tr_lang_fmt};
 use klyntone_mcp::{HeadlessExecutor, LiveIpcExecutor, LiveSessionInfo};
-use klyntone_ui::{AgentPanelAction, AgentPanelState, ProviderOption};
+use klyntone_ui::{
+    AgentChatEntry, AgentPanelAction, AgentPanelState, ProviderOption, SavedThreadSummary,
+    ToolCallCardState, ToolCallStatus,
+};
 use serde_json::Value;
 
 /// Side-effect flags returned by [`AgentController::handle_actions`] for `KlyntoneApp`.
@@ -40,6 +45,12 @@ pub struct AgentController {
     model_refresh_rx: Option<PendingModelRefresh>,
     auto_refreshed_on_first_open: bool,
     persist_config: bool,
+    persist_history: bool,
+    history_store: ChatHistoryStore,
+    active_project_key: Option<String>,
+    active_project_label: String,
+    active_thread_id: Option<String>,
+    pending_restore_thread: Option<PersistedChatThread>,
     context_summary: String,
 }
 
@@ -95,6 +106,12 @@ impl AgentController {
             model_refresh_rx: None,
             auto_refreshed_on_first_open: false,
             persist_config: true,
+            persist_history: true,
+            history_store: ChatHistoryStore::new(),
+            active_project_key: None,
+            active_project_label: String::new(),
+            active_thread_id: None,
+            pending_restore_thread: None,
             context_summary: String::new(),
         };
         controller.maybe_auto_refresh_active_provider();
@@ -120,8 +137,133 @@ impl AgentController {
             model_refresh_rx: None,
             auto_refreshed_on_first_open: false,
             persist_config: false,
+            persist_history: false,
+            history_store: ChatHistoryStore::with_dir(
+                std::env::temp_dir().join("klyntone_agent_test_unused"),
+            ),
+            active_project_key: None,
+            active_project_label: String::new(),
+            active_thread_id: None,
+            pending_restore_thread: None,
             context_summary: String::new(),
         }
+    }
+
+    /// Synchronizes per-project chat persistence when a project is opened, switched, or saved.
+    pub fn sync_project(&mut self, project_path: Option<&Path>, project_name: &str) {
+        if !self.persist_history {
+            return;
+        }
+        let next_key = project_storage_key(project_path, project_name);
+        if self.active_project_key.as_deref() == Some(next_key.as_str()) {
+            return;
+        }
+
+        let prev_was_unsaved = self
+            .active_project_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("unsaved_"));
+        let migrating_unsaved_to_saved =
+            prev_was_unsaved && project_path.is_some() && !self.state.entries.is_empty();
+
+        if migrating_unsaved_to_saved {
+            self.active_project_key = Some(next_key);
+            self.active_project_label = project_name.to_string();
+            self.persist_current_thread();
+            return;
+        }
+
+        if self.active_project_key.is_some() && !self.state.entries.is_empty() {
+            self.persist_current_thread();
+        }
+
+        self.active_project_key = Some(next_key.clone());
+        self.active_project_label = project_name.to_string();
+        let history = self.history_store.load(&next_key);
+        if let Some(thread) = history.active_thread().cloned() {
+            self.load_thread_into_ui_and_runtime(thread);
+        } else {
+            self.active_thread_id = None;
+            self.pending_restore_thread = None;
+            if let Some(rt) = &self.runtime {
+                rt.clear_session();
+            }
+            self.state.clear_chat();
+        }
+        self.refresh_saved_threads_ui(&history);
+    }
+
+    fn load_thread_into_ui_and_runtime(&mut self, thread: PersistedChatThread) {
+        self.active_thread_id = Some(thread.id.clone());
+        self.state.clear_chat();
+        self.state.entries = rebuild_entries_from_messages(&thread.messages);
+        self.state.scroll_to_bottom = true;
+        if let Some(rt) = &self.runtime {
+            rt.restore_session(thread.id, thread.messages);
+            self.pending_restore_thread = None;
+        } else {
+            self.pending_restore_thread = Some(thread);
+        }
+    }
+
+    fn persist_current_thread(&mut self) {
+        if !self.persist_history {
+            return;
+        }
+        let Some(project_key) = self.active_project_key.clone() else {
+            return;
+        };
+        let Some(rt) = &self.runtime else {
+            return;
+        };
+        let Some(snapshot) = rt.try_session_snapshot() else {
+            return;
+        };
+        if snapshot.messages.is_empty() {
+            return;
+        }
+        let thread_id = self
+            .active_thread_id
+            .clone()
+            .unwrap_or_else(|| snapshot.id.clone());
+        self.active_thread_id = Some(thread_id.clone());
+        let title = PersistedChatThread::derive_title(&snapshot.messages);
+        let thread = PersistedChatThread {
+            id: thread_id,
+            title,
+            updated_at_secs: now_unix_secs(),
+            provider_id: self.state.selected_provider_id.clone(),
+            model: self.state.selected_model.clone(),
+            preset: self.state.selected_preset.clone(),
+            messages: snapshot.messages,
+        };
+        match self
+            .history_store
+            .upsert_thread(&project_key, &self.active_project_label, thread)
+        {
+            Ok(history) => self.refresh_saved_threads_ui(&history),
+            Err(err) => {
+                tracing::warn!(%err, project_key, "failed to persist AI chat history");
+            }
+        }
+    }
+
+    fn refresh_saved_threads_ui(&mut self, history: &ProjectChatHistory) {
+        let active_id = self
+            .active_thread_id
+            .as_deref()
+            .or(history.active_thread_id.as_deref());
+        self.state.saved_threads = history
+            .threads
+            .iter()
+            .map(|t| SavedThreadSummary {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                turn_count: t.user_turn_count(),
+                model: t.model.clone(),
+                is_active: active_id == Some(t.id.as_str()),
+            })
+            .collect();
     }
 
     /// Opens or closes the floating agent window, triggering background model
@@ -228,6 +370,9 @@ impl AgentController {
                     if !live_connected {
                         self.state
                             .set_notice(tr(TextKey::AppAgentNoticeHeadlessFallback), false);
+                    }
+                    if let Some(pending) = self.pending_restore_thread.take() {
+                        rt.restore_session(pending.id, pending.messages);
                     }
                     self.runtime = Some(rt);
                     self.maybe_auto_refresh_active_provider();
@@ -337,11 +482,23 @@ impl AgentController {
 
         let events = rt.poll_events();
         let had_events = !events.is_empty();
+        let mut should_persist = false;
         for event in events {
+            if matches!(
+                event,
+                AgentEvent::TurnCompleted { .. } | AgentEvent::Error { .. }
+            ) {
+                should_persist = true;
+            }
             apply_agent_event(&mut self.state, &mut self.pending_approvals, event);
         }
 
-        if self.state.is_busy || rt.is_busy() || had_events {
+        let is_busy_now = self.state.is_busy || rt.is_busy();
+        if should_persist {
+            self.persist_current_thread();
+        }
+
+        if is_busy_now || had_events {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
@@ -383,13 +540,66 @@ impl AgentController {
                         .set_notice(tr(TextKey::AppAgentNoticeCancelRequested), false);
                 }
                 AgentPanelAction::NewChat => {
+                    self.persist_current_thread();
                     if let Some(rt) = &self.runtime {
                         rt.clear_session();
                     }
+                    self.active_thread_id = None;
+                    self.pending_restore_thread = None;
                     for (_, tx) in self.pending_approvals.drain() {
                         let _ = tx.send(false);
                     }
                     self.state.clear_chat();
+                    if self.persist_history
+                        && let Some(key) = self.active_project_key.clone()
+                    {
+                        let history = self
+                            .history_store
+                            .set_active_thread(&key, None)
+                            .unwrap_or_else(|_| self.history_store.load(&key));
+                        self.refresh_saved_threads_ui(&history);
+                    }
+                }
+                AgentPanelAction::SelectSavedThread(thread_id) => {
+                    if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                        continue;
+                    }
+                    self.persist_current_thread();
+                    if let Some(key) = self.active_project_key.clone() {
+                        let history = self.history_store.load(&key);
+                        if let Some(thread) = history.thread_by_id(&thread_id).cloned() {
+                            for (_, tx) in self.pending_approvals.drain() {
+                                let _ = tx.send(false);
+                            }
+                            self.load_thread_into_ui_and_runtime(thread);
+                            let updated = self
+                                .history_store
+                                .set_active_thread(&key, Some(&thread_id))
+                                .unwrap_or(history);
+                            self.refresh_saved_threads_ui(&updated);
+                        }
+                    }
+                }
+                AgentPanelAction::DeleteSavedThread(thread_id) => {
+                    if let Some(key) = self.active_project_key.clone() {
+                        let was_active =
+                            self.active_thread_id.as_deref() == Some(thread_id.as_str());
+                        if let Ok(history) = self.history_store.delete_thread(&key, &thread_id) {
+                            if was_active {
+                                if let Some(next_thread) = history.active_thread().cloned() {
+                                    self.load_thread_into_ui_and_runtime(next_thread);
+                                } else {
+                                    self.active_thread_id = None;
+                                    self.pending_restore_thread = None;
+                                    if let Some(rt) = &self.runtime {
+                                        rt.clear_session();
+                                    }
+                                    self.state.clear_chat();
+                                }
+                            }
+                            self.refresh_saved_threads_ui(&history);
+                        }
+                    }
                 }
                 AgentPanelAction::SelectProvider(provider_id) => {
                     self.model_refresh_rx = None;
@@ -988,6 +1198,76 @@ fn pretty_json(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
 
+/// Reconstructs UI [`AgentChatEntry`] items from persisted [`ChatMessage`]s.
+fn rebuild_entries_from_messages(messages: &[ChatMessage]) -> Vec<AgentChatEntry> {
+    let mut entries: Vec<AgentChatEntry> = Vec::new();
+    for (idx, msg) in messages.iter().enumerate() {
+        match msg {
+            ChatMessage::User { content } => {
+                entries.push(AgentChatEntry::User {
+                    text: content.clone(),
+                    context_chips: Vec::new(),
+                });
+            }
+            ChatMessage::Assistant { content } => {
+                if !content.trim().is_empty() {
+                    entries.push(AgentChatEntry::Assistant {
+                        turn_id: format!("restored-{idx}"),
+                        text: content.clone(),
+                        mutated: false,
+                        streaming: false,
+                    });
+                }
+            }
+            ChatMessage::ToolCall {
+                call_id,
+                name,
+                arguments,
+            } => {
+                entries.push(AgentChatEntry::ToolCall(ToolCallCardState {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    arguments_summary: summarize_json(arguments),
+                    arguments_pretty: pretty_json(arguments),
+                    status: ToolCallStatus::Success,
+                    result_pretty: None,
+                    expanded: false,
+                }));
+            }
+            ChatMessage::ToolResult {
+                call_id,
+                name,
+                output,
+                is_error,
+            } => {
+                let status = if *is_error {
+                    ToolCallStatus::Error
+                } else {
+                    ToolCallStatus::Success
+                };
+                let pretty = pretty_json(output);
+                if let Some(AgentChatEntry::ToolCall(card)) = entries.iter_mut().rev().find(
+                    |entry| matches!(entry, AgentChatEntry::ToolCall(c) if c.call_id == *call_id),
+                ) {
+                    card.status = status;
+                    card.result_pretty = Some(pretty);
+                } else {
+                    entries.push(AgentChatEntry::ToolCall(ToolCallCardState {
+                        call_id: call_id.clone(),
+                        name: name.clone(),
+                        arguments_summary: String::new(),
+                        arguments_pretty: String::new(),
+                        status,
+                        result_pretty: Some(pretty),
+                        expanded: *is_error,
+                    }));
+                }
+            }
+        }
+    }
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1368,7 +1648,67 @@ for line in sys.stdin:
         assert_eq!(ctrl.state.selected_model, "gemini-2.5-pro");
         assert_eq!(
             ctrl.state.model_display_label("gemini-2.5-pro"),
-            "Gemini 2.5 Pro (gemini-2.5-pro)"
+            "Gemini 2.5 Pro"
         );
+    }
+
+    #[test]
+    fn per_project_chat_history_persists_switches_and_deletes() {
+        let dir = std::env::temp_dir().join(format!(
+            "klyntone_ctrl_history_test_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut ctrl = AgentController::for_test();
+        ctrl.persist_history = true;
+        ctrl.history_store = ChatHistoryStore::with_dir(dir.clone());
+
+        let song_a = Path::new("/tmp/test_song_a.klynt");
+        let song_b = Path::new("/tmp/test_song_b.klynt");
+
+        ctrl.sync_project(Some(song_a), "Song A");
+        assert!(ctrl.state.entries.is_empty());
+
+        // Populate session messages for Thread 1 on Song A and persist via NewChat.
+        if let Some(rt) = &ctrl.runtime {
+            rt.restore_session(
+                "thread-a1",
+                vec![
+                    ChatMessage::User {
+                        content: "Crea un bajo synthwave".to_string(),
+                    },
+                    ChatMessage::Assistant {
+                        content: "Listo, agregue la pista de bajo.".to_string(),
+                    },
+                ],
+            );
+        }
+        ctrl.active_thread_id = Some("thread-a1".to_string());
+        ctrl.state.entries = vec![AgentChatEntry::User {
+            text: "Crea un bajo synthwave".to_string(),
+            context_chips: Vec::new(),
+        }];
+        ctrl.handle_actions(vec![AgentPanelAction::NewChat]);
+        assert!(ctrl.state.entries.is_empty());
+        assert_eq!(ctrl.state.saved_threads.len(), 1);
+        assert_eq!(ctrl.state.saved_threads[0].id, "thread-a1");
+
+        // Switch to Song B -> empty chat.
+        ctrl.sync_project(Some(song_b), "Song B");
+        assert!(ctrl.state.entries.is_empty());
+        assert!(ctrl.state.saved_threads.is_empty());
+
+        // Switch back to Song A -> restores saved thread from disk.
+        ctrl.sync_project(Some(song_a), "Song A");
+        assert_eq!(ctrl.state.saved_threads.len(), 1);
+        assert_eq!(ctrl.state.entries.len(), 2);
+
+        // Delete the thread -> chat clears and saved_threads becomes empty.
+        ctrl.handle_actions(vec![AgentPanelAction::DeleteSavedThread(
+            "thread-a1".to_string(),
+        )]);
+        assert!(ctrl.state.entries.is_empty());
+        assert!(ctrl.state.saved_threads.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

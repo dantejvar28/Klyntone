@@ -194,6 +194,25 @@ impl AgentRuntime {
             let mut session = self.session.blocking_lock();
             session.clear();
         }
+        self.shutdown_cached_acp_backends();
+    }
+
+    /// Restores a previously persisted conversation into the active session and resets
+    /// any cached ACP child process so the next turn injects the restored context.
+    pub fn restore_session(
+        &self,
+        session_id: impl Into<String>,
+        messages: Vec<crate::session::ChatMessage>,
+    ) {
+        {
+            let mut session = self.session.blocking_lock();
+            session.id = session_id.into();
+            session.messages = messages;
+        }
+        self.shutdown_cached_acp_backends();
+    }
+
+    fn shutdown_cached_acp_backends(&self) {
         let acp_list: Vec<Arc<AcpBackend>> = self
             .acp_backends
             .lock()

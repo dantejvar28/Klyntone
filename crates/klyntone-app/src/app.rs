@@ -5925,6 +5925,8 @@ impl KlyntoneApp {
     }
 
     fn show_agent_panel(&mut self, ctx: &egui::Context) {
+        self.agent
+            .sync_project(self.project_path.as_deref(), &self.history.project().name);
         if !self.agent.panel_open {
             if AgentPanel::show_bubble(ctx, &self.agent.state, &self.icons) {
                 self.agent.set_panel_open(true);

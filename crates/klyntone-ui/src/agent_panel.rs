@@ -142,12 +142,24 @@ pub struct AgentSettingsDraft {
     pub api_key_input: String,
 }
 
+/// Compact summary of a saved conversation thread shown in the History view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedThreadSummary {
+    pub id: String,
+    pub title: String,
+    pub turn_count: usize,
+    pub model: String,
+    pub is_active: bool,
+}
+
 /// Actions emitted by [`AgentPanel::show`] to the host application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentPanelAction {
     SendPrompt(String),
     CancelTurn,
     NewChat,
+    SelectSavedThread(String),
+    DeleteSavedThread(String),
     SelectProvider(String),
     SelectModel(String),
     SelectPreset(String),
@@ -199,6 +211,8 @@ pub struct AgentPanelState {
     pub can_undo: bool,
     pub live_connected: bool,
     pub show_settings: bool,
+    pub show_history: bool,
+    pub saved_threads: Vec<SavedThreadSummary>,
     pub editing_custom_model: bool,
     model_combo_open: bool,
     expanded_tool_groups: HashSet<String>,
@@ -229,6 +243,8 @@ impl Default for AgentPanelState {
             can_undo: false,
             live_connected: false,
             show_settings: false,
+            show_history: false,
+            saved_threads: Vec::new(),
             editing_custom_model: false,
             model_combo_open: false,
             expanded_tool_groups: HashSet::new(),
@@ -796,6 +812,11 @@ impl AgentPanel {
             return actions;
         }
 
+        if state.show_history {
+            Self::show_history_view(ui, state, icons, &mut actions);
+            return actions;
+        }
+
         Self::show_context_chips(ui, state);
 
         let input_area_height = 112.0;
@@ -857,16 +878,32 @@ impl AgentPanel {
                 {
                     state.show_settings = !state.show_settings;
                     if state.show_settings {
+                        state.show_history = false;
                         let target = state.selected_provider_id.clone();
                         state.sync_settings_draft_for(&target);
                     }
                 }
 
                 ui.add_enabled_ui(!state.is_busy, |ui| {
+                    let history_resp = Self::compact_icon_btn_active(
+                        ui,
+                        &icons.history_restore,
+                        state.show_history,
+                        tr(TextKey::UiAgentHistoryTooltip),
+                    );
+                    if history_resp.clicked() {
+                        state.show_history = !state.show_history;
+                        if state.show_history {
+                            state.show_settings = false;
+                        }
+                    }
+
                     if ui_kit::button(ui, ButtonKind::Secondary, tr(TextKey::UiAgentNewChatBtn))
                         .on_hover_text(tr(TextKey::UiAgentNewChatTooltip))
                         .clicked()
                     {
+                        state.show_history = false;
+                        state.show_settings = false;
                         actions.push(AgentPanelAction::NewChat);
                     }
                 });
@@ -1218,10 +1255,14 @@ impl AgentPanel {
                     });
                 });
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(message)
-                        .font(font_ui(11.5))
-                        .color(palette::N9),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(message)
+                            .font(font_ui(11.5))
+                            .color(palette::N9),
+                    )
+                    .wrap()
+                    .selectable(true),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1358,7 +1399,7 @@ impl AgentPanel {
     fn show_chat_stream(
         ui: &mut Ui,
         state: &mut AgentPanelState,
-        _icons: &IconSet,
+        icons: &IconSet,
         actions: &mut Vec<AgentPanelAction>,
     ) {
         let stream_w = (ui.available_width() - 12.0).max(120.0);
@@ -1424,6 +1465,7 @@ impl AgentPanel {
                             *mutated,
                             *streaming,
                             state.can_undo && !state.is_busy,
+                            icons,
                         ) {
                             undo_clicked = true;
                         }
@@ -1478,7 +1520,11 @@ impl AgentPanel {
                         .color(palette::A300),
                 );
                 ui.add_space(2.0);
-                ui.label(RichText::new(text).font(font_ui(12.5)).color(palette::N9));
+                ui.add(
+                    egui::Label::new(RichText::new(text).font(font_ui(12.5)).color(palette::N9))
+                        .wrap()
+                        .selectable(true),
+                );
                 if !context_chips.is_empty() {
                     ui.add_space(4.0);
                     ui.label(
@@ -1496,6 +1542,7 @@ impl AgentPanel {
         mutated: bool,
         streaming: bool,
         can_undo: bool,
+        icons: &IconSet,
     ) -> bool {
         let mut undo_clicked = false;
         Frame::new()
@@ -1516,26 +1563,39 @@ impl AgentPanel {
                     } else if mutated {
                         ui_kit::badge(ui, tr(TextKey::UiAgentStatusModified), ChipTone::Success);
                     }
-                    if mutated && !streaming {
+                    if !streaming {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_enabled_ui(can_undo, |ui| {
-                                if ui_kit::button(
-                                    ui,
-                                    ButtonKind::Secondary,
-                                    tr(TextKey::UiAgentUndoTurnBtn),
-                                )
-                                .on_hover_text(tr(TextKey::UiAgentUndoTurnTooltip))
-                                .clicked()
-                                {
-                                    undo_clicked = true;
-                                }
-                            });
+                            if !text.trim().is_empty()
+                                && Self::compact_icon_btn(ui, &icons.copy, "Copy").clicked()
+                            {
+                                ui.ctx().copy_text(text.to_string());
+                            }
+                            if mutated {
+                                ui.add_enabled_ui(can_undo, |ui| {
+                                    if ui_kit::button(
+                                        ui,
+                                        ButtonKind::Secondary,
+                                        tr(TextKey::UiAgentUndoTurnBtn),
+                                    )
+                                    .on_hover_text(tr(TextKey::UiAgentUndoTurnTooltip))
+                                    .clicked()
+                                    {
+                                        undo_clicked = true;
+                                    }
+                                });
+                            }
                         });
                     }
                 });
                 if !text.trim().is_empty() {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(text).font(font_ui(12.5)).color(palette::N9));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(text).font(font_ui(12.5)).color(palette::N9),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
                 }
             });
         undo_clicked
@@ -1743,10 +1803,14 @@ impl AgentPanel {
                         .font(font_ui_semibold(10.5))
                         .color(palette::DANGER),
                 );
-                ui.label(
-                    RichText::new(message)
-                        .font(font_ui(11.5))
-                        .color(palette::N9),
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(message)
+                            .font(font_ui(11.5))
+                            .color(palette::N9),
+                    )
+                    .wrap()
+                    .selectable(true),
                 );
             });
     }
@@ -2144,9 +2208,147 @@ impl AgentPanel {
             });
     }
 
+    fn show_history_view(
+        ui: &mut Ui,
+        state: &mut AgentPanelState,
+        icons: &IconSet,
+        actions: &mut Vec<AgentPanelAction>,
+    ) {
+        ui.horizontal(|ui| {
+            if ui_kit::button(ui, ButtonKind::Secondary, tr(TextKey::UiAgentBackToChat)).clicked() {
+                state.show_history = false;
+            }
+            ui.label(
+                RichText::new(tr(TextKey::UiAgentHistoryTitle))
+                    .font(font_ui_semibold(13.0))
+                    .color(palette::N9),
+            );
+        });
+        ui.add_space(6.0);
+
+        let stream_w = (ui.available_width() - 12.0).max(120.0);
+        ScrollArea::vertical()
+            .id_salt("agent_history_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_width(stream_w);
+                if state.saved_threads.is_empty() {
+                    ui_kit::panel_frame().show(ui, |ui| {
+                        ui.label(
+                            RichText::new(tr(TextKey::UiAgentHistoryEmpty))
+                                .font(font_ui(11.5))
+                                .color(palette::N7),
+                        );
+                    });
+                    return;
+                }
+
+                let threads = state.saved_threads.clone();
+                for thread in threads {
+                    let border = if thread.is_active {
+                        palette::A500
+                    } else {
+                        palette::N4
+                    };
+                    let fill = if thread.is_active {
+                        palette::N2.lerp_to_gamma(palette::A700, 0.16)
+                    } else {
+                        palette::N2
+                    };
+                    Frame::new()
+                        .fill(fill)
+                        .stroke(Stroke::new(1.0, border))
+                        .corner_radius(CornerRadius::same(radius::CONTROL))
+                        .inner_margin(Margin::symmetric(8, 6))
+                        .show(ui, |ui| {
+                            ui.set_width((stream_w - 18.0).max(100.0));
+                            ui.horizontal(|ui| {
+                                let text_w = (ui.available_width() - 28.0).max(80.0);
+                                let resp = ui
+                                    .allocate_ui(Vec2::new(text_w, 0.0), |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                            let title_resp = ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&thread.title)
+                                                        .font(font_ui_medium(12.0))
+                                                        .color(palette::N9),
+                                                )
+                                                .truncate()
+                                                .sense(Sense::click()),
+                                            );
+                                            let turns_label = if thread.turn_count == 1 {
+                                                tr(TextKey::UiAgentHistoryTurnsOne).to_string()
+                                            } else {
+                                                let count_str = thread.turn_count.to_string();
+                                                tr_fmt(
+                                                    TextKey::UiAgentHistoryTurnsMany,
+                                                    &[("count", &count_str)],
+                                                )
+                                            };
+                                            let meta = if thread.model.trim().is_empty() {
+                                                turns_label
+                                            } else {
+                                                let (base_model, _) =
+                                                    parse_model_effort(&thread.model, None);
+                                                format!("{turns_label} · {base_model}")
+                                            };
+                                            let meta_resp = ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(meta)
+                                                        .font(font_ui(10.5))
+                                                        .color(palette::N7),
+                                                )
+                                                .truncate()
+                                                .sense(Sense::click()),
+                                            );
+                                            title_resp.union(meta_resp)
+                                        })
+                                        .inner
+                                    })
+                                    .inner;
+                                if resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if resp.clicked() {
+                                    state.show_history = false;
+                                    actions.push(AgentPanelAction::SelectSavedThread(
+                                        thread.id.clone(),
+                                    ));
+                                }
+
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if Self::compact_icon_btn(
+                                        ui,
+                                        &icons.trash,
+                                        tr(TextKey::UiAgentHistoryDeleteTooltip),
+                                    )
+                                    .clicked()
+                                    {
+                                        actions.push(AgentPanelAction::DeleteSavedThread(
+                                            thread.id.clone(),
+                                        ));
+                                    }
+                                });
+                            });
+                        });
+                    ui.add_space(4.0);
+                }
+            });
+    }
+
     fn compact_icon_btn(ui: &mut Ui, icon: &egui::TextureHandle, tooltip: &str) -> egui::Response {
+        Self::compact_icon_btn_active(ui, icon, false, tooltip)
+    }
+
+    fn compact_icon_btn_active(
+        ui: &mut Ui,
+        icon: &egui::TextureHandle,
+        active: bool,
+        tooltip: &str,
+    ) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
-        let bg = if response.is_pointer_button_down_on() {
+        let bg = if response.is_pointer_button_down_on() || active {
             palette::A700
         } else if response.hovered() {
             palette::N4
@@ -2157,7 +2359,9 @@ impl AgentPanel {
             ui.painter()
                 .rect_filled(rect, CornerRadius::same(radius::CONTROL), bg);
         }
-        let tint = if response.hovered() {
+        let tint = if active {
+            palette::A300
+        } else if response.hovered() {
             palette::N9
         } else {
             palette::N7
