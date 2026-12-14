@@ -20,7 +20,7 @@
 ---
 
 > [!NOTE]
-> **Lanzamiento `v0.1.1`** — ¡Ahora incluye el asistente flotante **Klyntone AI** (con historial de chat por proyecto, selector de esfuerzo separado, logos de proveedores y login ACP para Antigravity/OpenCode/Claude/Codex), el servidor **`klyntone-mcp`** y **procesamiento paralelo multi-hilo de pistas/plugins** para proyectos grandes! Descarga los binarios precompilados para **Windows (instalador MSI y ZIP portable)**, **Linux (AppImage)** y **Arch Linux (`.pkg.tar.zst`)** en **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.1)**. Si encuentras algún error o quieres dejar comentarios, puedes abrir un [issue](https://github.com/dantejvar28/Klyntone/issues).
+> **Lanzamiento `v0.1.2`** — ¡Incluye flush automático de parámetros VST3 y nombres legibles de instrumentos en `Klyntone Orchestra`, el asistente flotante **Klyntone AI** (historial por proyecto, selector de esfuerzo separado, logos de proveedores y login ACP), **`klyntone-mcp`** y **procesamiento paralelo multi-hilo**! Descarga los binarios precompilados para **Windows (instalador MSI y ZIP portable)**, **Linux (AppImage)** y **Arch Linux (`.pkg.tar.zst`)** en **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.2)**. Si encuentras algún error o quieres dejar comentarios, puedes abrir un [issue](https://github.com/dantejvar28/Klyntone/issues).
 
 Klyntone está diseñado para editar audio junto con video en un entorno de escritorio nativo y ágil: importa un video, previsualízalo sincronizado con tu línea de tiempo multipista, moldea tu mezcla con efectos integrados o externos y exporta el audio solo o el video original con la nueva mezcla.
 

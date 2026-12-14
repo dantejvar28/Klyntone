@@ -20,7 +20,7 @@
 ---
 
 > [!NOTE]
-> **Version `v0.1.1`** — Inclut désormais l'assistant flottant **Klyntone AI** (historique de chat par projet, sélecteur d'effort séparé, logos des fournisseurs et connexion ACP pour Antigravity/OpenCode/Claude/Codex), le serveur **`klyntone-mcp`** et le **rendu DSP parallèle multi-cœur par piste** pour les grands projets ! Les paquets précompilés pour **Windows (installateur MSI et ZIP portable)**, **Linux (AppImage)** et **Arch Linux (`.pkg.tar.zst`)** sont disponibles sur **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.1)**. N'hésitez pas à ouvrir une [issue](https://github.com/dantejvar28/Klyntone/issues) en cas de problème ou pour partager vos retours.
+> **Version `v0.1.2`** — Inclut le flush automatique des paramètres VST3 et les libellés d'instruments lisibles dans `Klyntone Orchestra`, l'assistant flottant **Klyntone AI** (historique par projet, sélecteur d'effort séparé, logos des fournisseurs, connexion ACP), **`klyntone-mcp`** et le **rendu DSP parallèle multi-cœur** ! Les paquets précompilés pour **Windows (installateur MSI et ZIP portable)**, **Linux (AppImage)** et **Arch Linux (`.pkg.tar.zst`)** sont disponibles sur **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.2)**. N'hésitez pas à ouvrir une [issue](https://github.com/dantejvar28/Klyntone/issues) en cas de problème ou pour partager vos retours.
 
 Klyntone est conçu pour éditer l'audio d'une vidéo dans un espace de travail natif et réactif : importez une vidéo, visualisez-la en synchronisation avec votre timeline multipiste, sculptez votre mix avec des effets intégrés ou externes, et exportez l'audio seul ou la vidéo d'origine avec le nouveau mixage.
 
