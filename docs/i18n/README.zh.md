@@ -20,7 +20,7 @@
 ---
 
 > [!NOTE]
-> **首个公开发布版（`v0.1.0`）** — Klyntone 首个公开版本现已推出！**Windows（MSI 安装包与便携 ZIP）**、**Linux（AppImage）** 及 **Arch Linux（`.pkg.tar.zst`）** 预编译包均可在 **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.0)** 下载。如有任何问题或建议，欢迎提交 [Issue](https://github.com/dantejvar28/Klyntone/issues)。
+> **版本发布（`v0.1.1`）** — 现已包含悬浮式 **Klyntone AI** 制作助手（支持按项目保存对话历史、独立推理强度选择器、提供方品牌图标及 Antigravity/OpenCode/Claude/Codex ACP 登录）、**`klyntone-mcp`** 服务器以及针对大型工程的**多核并行音轨 DSP 渲染**！**Windows（MSI 安装包与便携 ZIP）**、**Linux（AppImage）** 及 **Arch Linux（`.pkg.tar.zst`）** 预编译包均可在 **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.1)** 下载。如有任何问题或建议，欢迎提交 [Issue](https://github.com/dantejvar28/Klyntone/issues)。
 
 Klyntone 专为在原生桌面工作区中协同编辑视频与音频而设计：导入视频后，在多轨时间轴中同步预览画面，使用内置或第三方插件精细混音，并直接导出纯音频或带有全新混音的原视频。
 

@@ -26,12 +26,12 @@ Current implementation status: Phases **F0–F3 complete**; **F4–F7 partial**.
 
 ## 2. Workspace Architecture
 
-`Cargo.toml` defines a Rust 2024 workspace (`resolver = "3"`, version `0.1.0`) composed of 13 crates:
+`Cargo.toml` defines a Rust 2024 workspace (`resolver = "3"`, version `0.1.1`) composed of 13 crates:
 
 | Crate | Role |
 | --- | --- |
 | `klyntone-core` | Core domain types, project model, timeline/clips, grouped undo history, serialization |
-| `klyntone-audio` | Audio engine, playback/recording (`cpal`, `alsa`, `hound`, `rtrb`, `arc-swap`), headless offline rendering (`offline`) |
+| `klyntone-audio` | Audio engine, parallel per-level DSP graph (`ProjectProcessor`, `klyntone-dsp-*` worker pool), playback/recording (`cpal`, `alsa`, `hound`, `rtrb`, `arc-swap`), headless offline rendering (`offline`) |
 | `klyntone-dsp` | Built-in DSP effects, FFT/analyzers (`rustfft`), sample processing |
 | `klyntone-media` | Media decoding/encoding, video track & MP4 export (`ffmpeg-next`) |
 | `klyntone-plugin` | Plugin discovery, hosting (`vst3-host`, `clack-host`/`clack-extensions`), yabridge management |
@@ -41,7 +41,7 @@ Current implementation status: Phases **F0–F3 complete**; **F4–F7 partial**.
 | `klyntone-i18n` | Compile-time validated localization catalog and runtime lookup |
 | `klyntone-agent-tools` | 43 JSON-Schema validated DAW tools, `ToolRegistry`, `ToolContext`, and audio analyzer (`analyze_audio` / `compare_audio_ab`) |
 | `klyntone-mcp` | Standard MCP server (`klyntone-mcp`, JSON-RPC 2.0 over `stdio`) with `HeadlessExecutor`, `LiveIpcExecutor`, and local IPC transport |
-| `klyntone-agent` | Async AI runtime (`tokio`), `DirectApiBackend` (OpenAI-compatible, Anthropic, Gemini, Ollama), `AcpBackend` (CLI/ACP), OS keyring credentials |
+| `klyntone-agent` | Async AI runtime (`tokio`), `DirectApiBackend` (OpenAI-compatible, Anthropic, Gemini, Ollama), `AcpBackend` (CLI/ACP), per-project chat persistence (`history_store`), OS keyring credentials |
 | `klyntone-app` | Main binary entry point, CLI handling, Live Bridge IPC (`live_bridge`), agent controller (`agent_controller`), application wiring |
 
 ### Bundled Plugins (`plugins/`)

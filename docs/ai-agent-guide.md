@@ -11,16 +11,22 @@ Klyntone includes a complete AI production ecosystem that allows AI agents to **
 
 ## 1. Embedded AI Chat Panel
 
-### Opening & Navigating the Panel
+### Opening & Navigating the Floating AI Bubble
 
-- Click the **`AI`** button on the right side of the top control bar, press **`Ctrl+Shift+I`**, or open the Command Palette (**`Ctrl+K`**) and search for **`AI Agent Panel`**.
-- The panel docks on the right side of the workspace and can be resized by dragging its left border.
+- Click the circular **AI sparkle bubble** in the bottom-right corner of the workspace, press **`Ctrl+Shift+I`**, or open the Command Palette (**`Ctrl+K`**) and search for **`AI Agent Panel`**.
+- The chat opens as a **movable, resizable floating window** over the DAW; click **`−`** in its header (or press **`Ctrl+Shift+I`**) to minimize it back to the floating bubble (with live connection, busy pulse, and auth/approval attention badges).
 - **Header controls**:
-  - **Connection badge**: indicates whether the agent is connected to the live DAW session (`Live`) or running in offline fallback.
-  - **New Chat**: clears the current conversation transcript and starts a fresh session.
+  - **Connection dot**: indicates whether the agent is connected to the live DAW session (`Live`) or running in offline fallback.
+  - **New Chat**: saves the active conversation and starts a fresh session.
+  - **History (clock icon)**: opens the **Project Chat History** view to switch between, resume, or delete saved conversations for the current project.
   - **Settings**: switches to the inline provider, model, approval mode, and OS keyring credential view.
-  - **Provider & Role dropdowns**: pick your AI backend (`OpenAI`, `Anthropic`, `Google Gemini`, `OpenRouter`, `Ollama (local)`, `Claude Code (ACP)`, `Codex CLI (ACP)`, `Gemini / Antigravity (ACP)`) and your musical role preset.
-  - **Model selector**: type any model ID directly, pick from cached models, or click the refresh icon to query the provider for available models (for direct API backends).
+  - **Provider & Role dropdowns**: pick your AI backend (each with its vector brand logo: `Antigravity (ACP)`, `OpenCode (ACP)`, `Claude Code (ACP)`, `Codex CLI (ACP)`, `Gemini CLI (ACP)`, `OpenAI`, `Anthropic`, `Google Gemini`, `OpenRouter`, `Ollama (local)`) and your musical role preset.
+  - **Model & Effort selectors**: pick a base model (and its reasoning **Effort** such as `Low`, `Medium`, `High`, or `Max` in the separate effort dropdown when supported), type a custom model ID, or click the refresh icon to query the provider for available models.
+- **Clipboard & Compact Activity**:
+  - Full system clipboard copy/paste (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`) works in the prompt box and selectable chat messages, plus a quick **Copy** icon on assistant replies.
+  - Multi-step background tool calls collapse into a single compact line (both while running and once completed) — click it to expand individual steps or JSON details.
+- **Per-Project Chat Persistence**:
+  - Conversations are automatically saved per project under `$XDG_DATA_HOME/klyntone/agent_chats/` (or `~/.local/share/klyntone/agent_chats/`) without bloating `.klyntone` project files, and are restored automatically when reopening a project.
 
 ### Automatic Context Chips
 
@@ -70,17 +76,19 @@ Built-in presets include:
 2. Select **`Ollama (local)`** in the provider dropdown. No API key is needed.
 3. Click the refresh icon next to the **Model** field to load your locally installed Ollama models.
 
-#### Local ACP Providers (Claude Code, Codex CLI, Gemini / Antigravity)
+#### Local ACP Providers (Antigravity, OpenCode, Claude Code, Codex CLI, Gemini CLI)
 
-Klyntone supports the **Agent Client Protocol (ACP)** over JSON-RPC 2.0 `stdio`, allowing you to reuse existing local CLI subscriptions without managing API keys:
+Klyntone supports the **Agent Client Protocol (ACP)** over JSON-RPC 2.0 `stdio`, allowing you to reuse existing local CLI subscriptions without managing API keys (and includes a **Sign in** button + CLI detection badge for interactive login):
 
-| Preset | Default Command | Default Arguments |
-| :--- | :--- | :--- |
-| **Claude Code (ACP)** | `claude` | `--acp` |
-| **Codex CLI (ACP)** | `codex` | `--acp` |
-| **Gemini / Antigravity (ACP)** | `gemini` | `--experimental-acp` |
+| Preset | Default Command | Default Arguments | Login Command |
+| :--- | :--- | :--- | :--- |
+| **Antigravity (ACP)** | `agy` | `acp` | `agy login` |
+| **OpenCode (ACP)** | `opencode` | `acp` | `opencode auth login` |
+| **Claude Code (ACP)** | `claude` | `--acp` | `claude login` |
+| **Codex CLI (ACP)** | `codex` | `--acp` | `codex login` |
+| **Gemini CLI (ACP)** | `gemini` | `--experimental-acp` | `gemini` |
 
-When an ACP provider starts a session while Klyntone is running, Klyntone automatically injects **`klyntone-mcp --live`** (pointed at the active Live Bridge socket/endpoint and session token) into the child agent's MCP server configuration. Make sure the chosen CLI tool and `klyntone-mcp` are installed on your `PATH` (or alongside the `klyntone` executable).
+When an ACP provider starts a session while Klyntone is running, Klyntone automatically injects **`klyntone-mcp --live`** (pointed at the active Live Bridge socket/endpoint and session token) into the child agent's MCP server configuration. Klyntone resolves ACP binaries on `PATH` as well as common user directories (`~/.local/bin`, `~/.opencode/bin`, `~/.cargo/bin`).
 
 ### Safety, Approval Modes & Per-Turn Undo
 
