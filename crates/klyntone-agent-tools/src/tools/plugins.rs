@@ -1364,6 +1364,7 @@ fn plugin_params_set(args: Value, ctx: &mut ToolContext) -> ToolResult<Value> {
                     .set_parameter(info.id, *num)
                     .map_err(|err| annotate_headless_plugin_error(slot_ref, err))?;
             }
+            plugin.flush_parameter_changes(sample_rate);
 
             let after = plugin.parameters();
             let mut pairs = Vec::with_capacity(resolved.len());

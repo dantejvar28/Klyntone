@@ -455,6 +455,18 @@ impl SharedPlugin {
         }
     }
 
+    /// Flushes queued VST3 `IParameterChanges` by processing one tiny silent
+    /// block, so plugins that defer parameter commits to `process()` (such as
+    /// `nice-plug` when `is_processing` is active) update `parameters()` and
+    /// `save_state()` immediately.
+    pub fn flush_parameter_changes(&self, sample_rate: u32) {
+        if let Self::Vst3(vst3) = self {
+            let mut buffers = vst3_buffers(vst3, 64, sample_rate.max(1));
+            let mut guard = vst3.lock();
+            let _ = process_vst3_frames(&mut guard, &mut buffers, 64);
+        }
+    }
+
     pub fn has_native_editor(&self) -> bool {
         match self {
             Self::Vst2(plugin) => plugin.has_editor,

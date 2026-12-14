@@ -94,6 +94,11 @@ fn mixer_param(name: &'static str, default: f32) -> FloatParam {
         .with_smoother(SmoothingStyle::Linear(20.0))
 }
 
+fn cached_manifest() -> Option<&'static Manifest> {
+    static MANIFEST: std::sync::OnceLock<Option<Manifest>> = std::sync::OnceLock::new();
+    MANIFEST.get_or_init(|| Manifest::embedded().ok()).as_ref()
+}
+
 impl Default for OrchestraParams {
     fn default() -> Self {
         Self {
@@ -107,7 +112,17 @@ impl Default for OrchestraParams {
             )
             .with_smoother(SmoothingStyle::Linear(20.0))
             .with_unit(" dB"),
-            instrument: IntParam::new("Instrument", 0, IntRange::Linear { min: 0, max: 127 }),
+            instrument: IntParam::new("Instrument", 0, IntRange::Linear { min: 0, max: 127 })
+                .with_value_to_string(Arc::new(|idx| {
+                    if idx >= 0
+                        && let Some(inst) =
+                            cached_manifest().and_then(|m| m.instrument(idx as usize))
+                    {
+                        format!("{idx}: {}", inst.name)
+                    } else {
+                        idx.to_string()
+                    }
+                })),
             articulation: IntParam::new("Articulation", 0, IntRange::Linear { min: 0, max: 31 }),
             dynamics: macro_param("Dynamics", 0.72),
             expression: macro_param("Expression", 0.58),

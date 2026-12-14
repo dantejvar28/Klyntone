@@ -342,7 +342,11 @@ impl MusicalPreset {
                  Create instrument or bus tracks (`track_create`, `track_update`) and load Klyntone's native instruments \
                  (`klyntone-orchestra` / `Klyntone Orchestra`, `klyntone-noctyra` / `Klyntone Noctyra`, \
                  `klyntone-fracture` / `Klyntone Fracture`, `klyntone-percussion` / `Klyntone Percussion`) or external plugins \
-                 via `plugin_load`. Create a `project_snapshot_create` checkpoint before major arrangement rewrites. \
+                 via `plugin_load`. When using `Klyntone Orchestra`, select instruments via `plugin_params_set` using \
+                 parameter `Instrument` (`index / 127.0`, e.g. `0=1st Violins`, `4=All Strings`, `8=Basses`, `10=Celli`, \
+                 `16=Violas`, `28=Horns`, `32=Trombones`, `36=Trumpets`, `38=Tuba`, `48=Bassoons`, `52=Clarinets`, \
+                 `62=Flutes`, `66=Oboes`, `75=Timpani`, `83=Grand Piano`, `105=Concert Harp`, `108=Mixed Chorus`). \
+                 Create a `project_snapshot_create` checkpoint before major arrangement rewrites. \
                  Write expressive, musically coherent MIDI arrangements with `midi_clip_create`, `midi_notes_set`, \
                  `midi_notes_add`, and `midi_transform` (quantize with strength/swing, humanize timing and velocity, \
                  transpose, and scale snap) using natural dynamics and voice leading. \
