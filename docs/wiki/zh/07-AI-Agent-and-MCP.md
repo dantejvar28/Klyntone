@@ -4,6 +4,8 @@
 
 Klyntone 在主工作区中内置了 **Klyntone AI** 制作助手，并提供独立的标准模型上下文协议（MCP）服务器 **`klyntone-mcp`**，方便外部 AI 客户端接入。
 
+![Klyntone AI 悬浮气泡与聊天窗口](../../screenshots/ai-agent-floating-chat.png)
+
 ---
 
 ## 打开悬浮 AI 聊天窗口
@@ -23,6 +25,8 @@ Klyntone 支持三类 AI 后端：
    - 在 **Settings → API Key (OS Keyring)** 中保存密钥。密钥存放在操作系统安全密钥链中（或通过 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`GEMINI_API_KEY`、`OPENROUTER_API_KEY` 环境变量读取），**绝不会**写入 `.klyntone` 工程文件。
 2. **Ollama 本地模型** — 选择 **Ollama (local)**（`http://127.0.0.1:11434`），点击 **Model** 旁的刷新按钮即可加载本地模型，无需 API 密钥或联网。
 3. **本地 ACP 命令行代理** — **Antigravity (ACP)**（`agy acp`）、**OpenCode (ACP)**（`opencode acp`）、**Claude Code (ACP)**（`claude --acp`）、**Codex CLI (ACP)**（`codex --acp`）与 **Gemini CLI (ACP)**（`gemini --experimental-acp`）。界面会显示对应品牌图标、CLI 检测状态、**登录**按钮以及独立的**推理强度**选择器，并自动注入 `klyntone-mcp --live`。
+
+![Klyntone AI 支持的提供方与后端](../../screenshots/ai-agent-providers.png)
 
 ---
 
@@ -48,6 +52,8 @@ Klyntone 支持三类 AI 后端：
   ```bash
   klyntone-mcp --project my-project.klyntone --render-dir /tmp/renders
   ```
+
+![Klyntone AI 与 MCP 架构图](../../screenshots/ai-agent-mcp-architecture.png)
 
 完整的 MCP JSON 配置示例与全部 43 个工具参考请参阅 **[AI 助手与 MCP 指南（英文）](../../ai-agent-guide.md)**。
 

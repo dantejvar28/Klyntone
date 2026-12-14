@@ -4,6 +4,8 @@
 
 Klyntone incluye **Klyntone AI**, un asistente de producción integrado en el espacio de trabajo, junto con **`klyntone-mcp`**, un servidor estándar del Protocolo de Contexto de Modelo (MCP) para herramientas externas de IA.
 
+![Burbuja flotante y ventana de chat de Klyntone AI](../../screenshots/ai-agent-floating-chat.png)
+
 ---
 
 ## Abrir el chat flotante de IA
@@ -23,6 +25,8 @@ Klyntone admite tres tipos de backends de IA:
    - Guarda tu clave en **Settings → API Key (OS Keyring)**. Las claves se almacenan en el keyring seguro del sistema operativo (o mediante `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`) y **nunca** se guardan dentro del archivo `.klyntone`.
 2. **Modelos locales con Ollama** — Elige **Ollama (local)** (`http://127.0.0.1:11434`), pulsa el botón de recarga junto a **Model** para cargar tus modelos locales y trabaja sin clave API ni conexión a internet.
 3. **Agentes ACP locales** — **Antigravity (ACP)** (`agy acp`), **OpenCode (ACP)** (`opencode acp`), **Claude Code (ACP)** (`claude --acp`), **Codex CLI (ACP)** (`codex --acp`) y **Gemini CLI (ACP)** (`gemini --experimental-acp`). Klyntone muestra su logo, estado del CLI, botón **Iniciar sesión**, un selector separado de **Esfuerzo** cuando el modelo lo soporta, e inyecta automáticamente `klyntone-mcp --live`.
+
+![Proveedores y backends de IA compatibles con Klyntone AI](../../screenshots/ai-agent-providers.png)
 
 ---
 
@@ -48,6 +52,8 @@ Clientes MCP externos como **T3 Code** o **Claude Desktop** pueden controlar Kly
   ```bash
   klyntone-mcp --project mi-proyecto.klyntone --render-dir /tmp/renders
   ```
+
+![Arquitectura de Klyntone AI y MCP](../../screenshots/ai-agent-mcp-architecture.png)
 
 Para ver ejemplos completos de configuración JSON y la referencia de las 43 herramientas, consulta la **[Guía del Agente AI y MCP (EN)](../../ai-agent-guide.md)**.
 

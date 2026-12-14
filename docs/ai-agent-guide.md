@@ -4,14 +4,18 @@
 
 Klyntone includes a complete AI production ecosystem that allows AI agents to **compose, design sound/FX, mix, and master** directly inside your project. You can interact with the agent in two ways:
 
-1. **Embedded AI Chat Panel (`Klyntone AI`)** inside the Klyntone desktop app — supports direct API providers (OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama) and local ACP CLI agents (Claude Code, Codex CLI, Gemini / Antigravity).
+1. **Embedded AI Chat Panel (`Klyntone AI`)** inside the Klyntone desktop app — supports direct API providers (OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama) and local ACP CLI agents (Antigravity, OpenCode, Claude Code, Codex CLI, Gemini CLI).
 2. **Standalone MCP Server (`klyntone-mcp`)** — exposes the same 43 DAW tools over JSON-RPC 2.0 `stdio` to external MCP clients such as **T3 Code**, **Claude Desktop**, or custom agent harnesses in either **Live** mode (controlling a running Klyntone window) or **Headless** mode (CLI/batch processing on `.klyntone` files).
+
+![Klyntone AI and MCP architecture](screenshots/ai-agent-mcp-architecture.png)
 
 ---
 
 ## 1. Embedded AI Chat Panel
 
 ### Opening & Navigating the Floating AI Bubble
+
+![Klyntone AI floating bubble and chat window](screenshots/ai-agent-floating-chat.png)
 
 - Click the circular **AI sparkle bubble** in the bottom-right corner of the workspace, press **`Ctrl+Shift+I`**, or open the Command Palette (**`Ctrl+K`**) and search for **`AI Agent Panel`**.
 - The chat opens as a **movable, resizable floating window** over the DAW; click **`−`** in its header (or press **`Ctrl+Shift+I`**) to minimize it back to the floating bubble (with live connection, busy pulse, and auth/approval attention badges).
@@ -51,6 +55,8 @@ The role selector injects a specialized system prompt tuned for the task:
 | **Master** | Loudness, headroom, and final delivery: inspects and updates the master bus (`master_chain_get`, `master_chain_set`), targets safe True Peak headroom (`< -1.0 dBTP`), checks BS.1770-4 LUFS/LRA/spectrum/stereo correlation, and exports with `export_master`. |
 
 ### Providers & Credentials
+
+![Supported AI providers and backends in Klyntone AI](screenshots/ai-agent-providers.png)
 
 #### Direct API Providers
 
