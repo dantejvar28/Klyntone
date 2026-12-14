@@ -2181,6 +2181,7 @@ dependencies = [
  "klyntone-plugin-lv2",
  "klyntone-plugin-vst2",
  "parking_lot 0.12.5",
+ "rayon",
  "rtrb 0.4.1",
  "tempfile",
  "thiserror 2.0.21",

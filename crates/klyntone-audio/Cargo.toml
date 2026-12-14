@@ -9,6 +9,7 @@ cpal = { workspace = true }
 arc-swap = { workspace = true }
 rtrb = { workspace = true }
 parking_lot = { workspace = true }
+rayon = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 hound = { workspace = true }

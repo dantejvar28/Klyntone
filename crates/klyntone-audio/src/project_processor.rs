@@ -20,6 +20,7 @@ use klyntone_core::{
 };
 use klyntone_dsp::builtin::{BuiltinEffect, create, descriptor};
 use klyntone_plugin_vst2::MidiEvent as Vst2MidiEvent;
+use rayon::prelude::*;
 use rtrb::{Consumer, Producer, RingBuffer};
 use vst3_host::{MidiChannel, MidiEvent as Vst3MidiEvent};
 
@@ -1103,17 +1104,49 @@ fn build_chain(
 /// control thread never blocks or allocates to read them.
 pub type TrackPeakMeters = Arc<Vec<AtomicU32>>;
 
+/// Dedicated pre-warmed worker pool for parallel track DSP/plugin processing,
+/// kept separate from `klyntone-media`'s global Rayon pool so background
+/// waveform peak computation never contends with real-time audio.
+fn audio_worker_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(2, 8);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("klyntone-dsp-{i}"))
+            .build()
+            .expect("audio DSP worker thread pool")
+    })
+}
+
+/// Self-contained per-track DSP state so independent tracks within the same
+/// routing level can be rendered in parallel without locks or aliasing.
+struct TrackNode {
+    layout: TrackLayout,
+    chain: Vec<ChainEffect>,
+    buffer: Vec<f32>,
+    compensation_delay: usize,
+    delay_line: DelayLine,
+    /// Gain and pan gains applied at the end of the previous block.
+    applied_mix: Option<[f32; 3]>,
+    level: usize,
+    has_external_dsp: bool,
+}
+
+// Safety: each TrackNode is exclusively owned by ProjectProcessor and accessed
+// by at most one worker thread per dependency level during `render_block`.
+unsafe impl Send for TrackNode {}
+
 pub struct ProjectProcessor {
-    layout: Vec<TrackLayout>,
-    order: Vec<usize>,
-    track_chains: Vec<Vec<ChainEffect>>,
+    tracks: Vec<TrackNode>,
+    /// Topological routing waves: `levels[0]` are leaf tracks, `levels[1]` are
+    /// buses fed by `levels[0]`, etc. Tracks within the same level are independent.
+    levels: Vec<Vec<usize>>,
     master_chain: Vec<ChainEffect>,
-    track_buffers: Vec<Vec<f32>>,
     master_buffer: Vec<f32>,
-    /// Delay applied to each node before summing it into its destination.
-    compensation_delay: Vec<usize>,
-    /// One preallocated delay line per node, used only when its delay is > 0.
-    delay_lines: Vec<DelayLine>,
     max_block: usize,
     latency: usize,
     samples_per_beat: f64,
@@ -1127,13 +1160,6 @@ pub struct ProjectProcessor {
     /// the audio callback never allocates.
     track_gain_automation: Vec<Option<f32>>,
     track_pan_automation: Vec<Option<f32>>,
-    /// Gain and pan gains applied at the end of the previous block, per track.
-    ///
-    /// Gain/pan are evaluated once per block. Storing the last applied values
-    /// lets the mix stage ramp to the new ones over the block instead of
-    /// stepping at the boundary, which is audible as zipper noise while
-    /// automation moves.
-    applied_track_mix: Vec<Option<[f32; 3]>>,
     param_consumer: Consumer<BuiltinParamCommand>,
     track_peaks: TrackPeakMeters,
     analysis_producer: Producer<AnalysisFrame>,
@@ -1385,16 +1411,63 @@ impl ProjectProcessor {
                 .collect::<Vec<_>>(),
         );
         let track_count = layout.len();
+
+        // Group `order` (leaves-first) into independent routing levels so all
+        // tracks in the same level can be rendered in parallel.
+        let mut node_levels = vec![0usize; track_count];
+        for &index in &order {
+            let child_level = children[index]
+                .iter()
+                .map(|&child| node_levels[child].saturating_add(1))
+                .max()
+                .unwrap_or(0);
+            node_levels[index] = child_level;
+        }
+        let max_level = node_levels.iter().copied().max().unwrap_or(0);
+        let mut levels = if track_count == 0 {
+            Vec::new()
+        } else {
+            vec![Vec::new(); max_level + 1]
+        };
+        for &index in &order {
+            levels[node_levels[index]].push(index);
+        }
+
+        // Pre-warm the dedicated audio worker pool outside the real-time callback.
+        let _ = audio_worker_pool();
+
+        let tracks = layout
+            .into_iter()
+            .zip(track_chains)
+            .zip(compensation_delay)
+            .zip(delay_lines)
+            .enumerate()
+            .map(
+                |(index, (((layout_node, chain), comp_delay), delay_line))| {
+                    let has_external_dsp = layout_node.instrument.is_some()
+                        || chain
+                            .iter()
+                            .any(|e| matches!(e, ChainEffect::External { .. }));
+                    TrackNode {
+                        layout: layout_node,
+                        chain,
+                        buffer: vec![0.0; max_block * 2],
+                        compensation_delay: comp_delay,
+                        delay_line,
+                        applied_mix: None,
+                        level: node_levels[index],
+                        has_external_dsp,
+                    }
+                },
+            )
+            .collect::<Vec<_>>();
+
         Ok((
             Self {
-                layout,
-                order,
-                track_chains,
+                tracks,
+                levels,
                 master_chain,
-                track_buffers: vec![vec![0.0; max_block * 2]; indexes.len()],
                 master_buffer: vec![0.0; max_block * 2],
-                compensation_delay,
-                delay_lines,
                 max_block,
                 latency,
                 samples_per_beat,
@@ -1404,7 +1477,6 @@ impl ProjectProcessor {
                 midi_clips,
                 track_gain_automation: vec![None; track_count],
                 track_pan_automation: vec![None; track_count],
-                applied_track_mix: vec![None; track_count],
                 param_consumer,
                 track_peaks,
                 analysis_producer,
@@ -1422,7 +1494,7 @@ impl ProjectProcessor {
     fn drain_params(&mut self) {
         while let Ok(command) = self.param_consumer.pop() {
             let chain = match command.track {
-                Some(index) => self.track_chains.get_mut(index),
+                Some(index) => self.tracks.get_mut(index).map(|t| &mut t.chain),
                 None => Some(&mut self.master_chain),
             };
             if let Some(ChainEffect::Builtin { effect, .. }) =
@@ -1464,9 +1536,9 @@ impl ProjectProcessor {
                     match self.slot_locations.get(&slot).copied() {
                         Some(SlotLocation::Track { index, chain_slot }) => {
                             if let Some(effect) = self
-                                .track_chains
+                                .tracks
                                 .get_mut(index)
-                                .and_then(|chain| chain.get_mut(chain_slot))
+                                .and_then(|node| node.chain.get_mut(chain_slot))
                             {
                                 effect.set_parameter(param, value);
                             }
@@ -1478,9 +1550,9 @@ impl ProjectProcessor {
                         }
                         Some(SlotLocation::Instrument { index }) => {
                             if let Some(instrument) = self
-                                .layout
+                                .tracks
                                 .get_mut(index)
-                                .and_then(|layout| layout.instrument.as_mut())
+                                .and_then(|node| node.layout.instrument.as_mut())
                             {
                                 instrument.set_parameter(param, value);
                             }
@@ -1524,8 +1596,8 @@ impl ProjectProcessor {
     /// still runs (live-only) while the transport is paused, so the plugin
     /// receives CC 123 even though no clip is rendered.
     fn reset_instruments(&mut self) {
-        for node in &mut self.layout {
-            if let Some(instrument) = node.instrument.as_mut() {
+        for node in &mut self.tracks {
+            if let Some(instrument) = node.layout.instrument.as_mut() {
                 instrument.reset_notes();
             }
         }
@@ -1539,10 +1611,9 @@ impl ProjectProcessor {
         if !self.analysis_counter.is_multiple_of(3) {
             return;
         }
-        let (track_chains, master_chain) = (&self.track_chains, &self.master_chain);
         let chains = match track {
-            Some(index) => track_chains.get(index).map(Vec::as_slice),
-            None => Some(master_chain.as_slice()),
+            Some(index) => self.tracks.get(index).map(|node| node.chain.as_slice()),
+            None => Some(self.master_chain.as_slice()),
         };
         let Some(chains) = chains else {
             return;
@@ -1557,40 +1628,92 @@ impl ProjectProcessor {
         }
     }
 
-    /// Renders one track.
-    ///
-    /// `midi_clips` is `None` in live-only mode (transport stopped): timeline
-    /// clips must stay silent, but live MIDI still reaches the instrument.
-    fn process_track(
-        &mut self,
+    /// Shared read-only per-block context passed to parallel track workers.
+    fn process_and_mix_track_node(
         index: usize,
-        snapshot: &MixSnapshot,
-        playhead: i64,
-        frames: usize,
-        live: &[LiveMidiCommand],
-        midi_clips: Option<&HashMap<TrackId, Vec<MidiClip>>>,
+        node: &mut TrackNode,
+        ctx: &BlockRenderContext<'_>,
     ) -> Result<(), String> {
-        let buffer = &mut self.track_buffers[index][..frames * 2];
-        let samples_per_beat = self.samples_per_beat;
-        let layout = &mut self.layout[index];
-        if let Some(instrument) = layout.instrument.as_mut() {
-            let track_id = layout.id;
-            for command in live.iter().filter(|command| command.track == track_id) {
+        let samples = ctx.frames * 2;
+        let buffer = &mut node.buffer[..samples];
+        if let Some(instrument) = node.layout.instrument.as_mut() {
+            let track_id = node.layout.id;
+            for command in ctx.live.iter().filter(|command| command.track == track_id) {
                 instrument.handle_live(command.message);
             }
-            let clips = midi_clips
+            let clips = ctx
+                .midi_clips
                 .and_then(|clips| clips.get(&track_id))
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
             buffer.fill(0.0);
-            instrument.process(buffer, frames, playhead, clips, samples_per_beat)?;
-        } else if midi_clips.is_some() && layout.kind != TrackKind::Bus {
-            render_track_source(snapshot, index, playhead, frames, buffer);
+            instrument.process(
+                buffer,
+                ctx.frames,
+                ctx.playhead,
+                clips,
+                ctx.samples_per_beat,
+            )?;
+        } else if ctx.midi_clips.is_some() && node.layout.kind != TrackKind::Bus {
+            render_track_source(ctx.snapshot, index, ctx.playhead, ctx.frames, buffer);
         }
-        for effect in &mut self.track_chains[index] {
-            effect.process(buffer, frames)?;
+        for effect in &mut node.chain {
+            effect.process(buffer, ctx.frames)?;
         }
-        self.emit_analysis(Some(index), frames);
+
+        let (mut gain_db, mut pan) = ctx
+            .snapshot
+            .tracks
+            .get(index)
+            .map(|track| (track.gain_db, track.pan))
+            .unwrap_or((0.0, 0.0));
+        if let Some(value) = ctx.gain_automation[index] {
+            gain_db = value;
+        }
+        if let Some(value) = ctx.pan_automation[index] {
+            pan = value;
+        }
+        let gain = db_to_linear(gain_db);
+        let (left, right) = pan_gains(pan);
+        let target = [gain, left, right];
+        // Static settings repeat the same target every block, so the fast
+        // path below stays bit-identical to the old constant multiply.
+        let start = node.applied_mix.unwrap_or(target);
+        node.applied_mix = Some(target);
+        let mut peak = 0.0f32;
+        if start == target {
+            let factor = [gain * left, gain * right];
+            for frame in 0..ctx.frames {
+                buffer[frame * 2] *= factor[0];
+                buffer[frame * 2 + 1] *= factor[1];
+                peak = peak
+                    .max(buffer[frame * 2].abs())
+                    .max(buffer[frame * 2 + 1].abs());
+            }
+        } else {
+            let step = [
+                (target[0] - start[0]) / ctx.frames as f32,
+                (target[1] - start[1]) / ctx.frames as f32,
+                (target[2] - start[2]) / ctx.frames as f32,
+            ];
+            for frame in 0..ctx.frames {
+                let position = (frame + 1) as f32;
+                let frame_gain = start[0] + step[0] * position;
+                let frame_left = start[1] + step[1] * position;
+                let frame_right = start[2] + step[2] * position;
+                buffer[frame * 2] *= frame_gain * frame_left;
+                buffer[frame * 2 + 1] *= frame_gain * frame_right;
+                peak = peak
+                    .max(buffer[frame * 2].abs())
+                    .max(buffer[frame * 2 + 1].abs());
+            }
+        }
+        let track_peak = &ctx.track_peaks[index];
+        let previous = f32::from_bits(track_peak.load(Ordering::Relaxed));
+        track_peak.store(peak.max(previous * 0.85).to_bits(), Ordering::Relaxed);
+        if node.compensation_delay > 0 {
+            apply_delay(&mut node.delay_line, buffer, node.compensation_delay);
+        }
         Ok(())
     }
 
@@ -1630,92 +1753,102 @@ impl ProjectProcessor {
         let beat = playhead as f64 / self.samples_per_beat;
         self.apply_automation(lanes, beat);
         let samples = frames * 2;
-        for buffer in &mut self.track_buffers {
-            buffer[..samples].fill(0.0);
+        for node in &mut self.tracks {
+            node.buffer[..samples].fill(0.0);
         }
         self.master_buffer[..samples].fill(0.0);
 
-        for order_index in 0..self.order.len() {
-            let index = self.order[order_index];
-            let muted = snapshot
-                .tracks
-                .get(index)
-                .map(|track| track.muted)
-                .unwrap_or(true);
-            if muted {
+        for level_idx in 0..self.levels.len() {
+            let mut active_count = 0usize;
+            let mut external_count = 0usize;
+            for &index in &self.levels[level_idx] {
+                let muted = snapshot
+                    .tracks
+                    .get(index)
+                    .map(|track| track.muted)
+                    .unwrap_or(true);
+                if !muted {
+                    active_count += 1;
+                    if self.tracks[index].has_external_dsp {
+                        external_count += 1;
+                    }
+                }
+            }
+            if active_count == 0 {
                 continue;
             }
-            self.process_track(
-                index,
-                snapshot,
-                playhead,
-                frames,
-                &live,
-                midi_clips.as_ref().map(|clips| &***clips),
-            )?;
-            let (mut gain_db, mut pan) = snapshot
-                .tracks
-                .get(index)
-                .map(|track| (track.gain_db, track.pan))
-                .unwrap_or((0.0, 0.0));
-            if let Some(value) = self.track_gain_automation[index] {
-                gain_db = value;
-            }
-            if let Some(value) = self.track_pan_automation[index] {
-                pan = value;
-            }
-            let gain = db_to_linear(gain_db);
-            let (left, right) = pan_gains(pan);
-            let target = [gain, left, right];
-            // Static settings repeat the same target every block, so the fast
-            // path below stays bit-identical to the old constant multiply.
-            let start = self.applied_track_mix[index].unwrap_or(target);
-            self.applied_track_mix[index] = Some(target);
-            let buffer = &mut self.track_buffers[index][..samples];
-            let mut peak = 0.0f32;
-            if start == target {
-                let factor = [gain * left, gain * right];
-                for frame in 0..frames {
-                    buffer[frame * 2] *= factor[0];
-                    buffer[frame * 2 + 1] *= factor[1];
-                    peak = peak
-                        .max(buffer[frame * 2].abs())
-                        .max(buffer[frame * 2 + 1].abs());
-                }
-            } else {
-                let step = [
-                    (target[0] - start[0]) / frames as f32,
-                    (target[1] - start[1]) / frames as f32,
-                    (target[2] - start[2]) / frames as f32,
-                ];
-                for frame in 0..frames {
-                    let position = (frame + 1) as f32;
-                    let frame_gain = start[0] + step[0] * position;
-                    let frame_left = start[1] + step[1] * position;
-                    let frame_right = start[2] + step[2] * position;
-                    buffer[frame * 2] *= frame_gain * frame_left;
-                    buffer[frame * 2 + 1] *= frame_gain * frame_right;
-                    peak = peak
-                        .max(buffer[frame * 2].abs())
-                        .max(buffer[frame * 2 + 1].abs());
+
+            let run_parallel = active_count >= 2 && (external_count >= 2 || active_count >= 4);
+            {
+                let block_ctx = BlockRenderContext {
+                    snapshot,
+                    playhead,
+                    frames,
+                    samples_per_beat: self.samples_per_beat,
+                    live: &live,
+                    midi_clips: midi_clips.as_ref().map(|clips| &***clips),
+                    gain_automation: &self.track_gain_automation,
+                    pan_automation: &self.track_pan_automation,
+                    track_peaks: &self.track_peaks,
+                };
+                if run_parallel {
+                    audio_worker_pool().install(|| {
+                        self.tracks
+                            .par_iter_mut()
+                            .enumerate()
+                            .filter(|(index, node)| {
+                                node.level == level_idx
+                                    && !snapshot
+                                        .tracks
+                                        .get(*index)
+                                        .map(|track| track.muted)
+                                        .unwrap_or(true)
+                            })
+                            .try_for_each(|(index, node)| {
+                                Self::process_and_mix_track_node(index, node, &block_ctx)
+                            })
+                    })?;
+                } else {
+                    for level_pos in 0..self.levels[level_idx].len() {
+                        let index = self.levels[level_idx][level_pos];
+                        let muted = snapshot
+                            .tracks
+                            .get(index)
+                            .map(|track| track.muted)
+                            .unwrap_or(true);
+                        if muted {
+                            continue;
+                        }
+                        Self::process_and_mix_track_node(
+                            index,
+                            &mut self.tracks[index],
+                            &block_ctx,
+                        )?;
+                    }
                 }
             }
-            let previous = f32::from_bits(self.track_peaks[index].load(Ordering::Relaxed));
-            self.track_peaks[index].store(peak.max(previous * 0.85).to_bits(), Ordering::Relaxed);
-            let compensation = self.compensation_delay[index];
-            if compensation > 0 {
-                apply_delay(
-                    &mut self.delay_lines[index],
-                    &mut self.track_buffers[index][..samples],
-                    compensation,
-                );
-            }
-            if let Some(destination) = self.layout[index].output {
-                add_buffers(&mut self.track_buffers, index, destination, frames);
-            } else {
-                for frame in 0..frames {
-                    self.master_buffer[frame * 2] += self.track_buffers[index][frame * 2];
-                    self.master_buffer[frame * 2 + 1] += self.track_buffers[index][frame * 2 + 1];
+
+            // Sum completed level outputs into destination buses or master, and emit
+            // lock-free UI analysis frames sequentially.
+            for level_pos in 0..self.levels[level_idx].len() {
+                let index = self.levels[level_idx][level_pos];
+                let muted = snapshot
+                    .tracks
+                    .get(index)
+                    .map(|track| track.muted)
+                    .unwrap_or(true);
+                if muted {
+                    continue;
+                }
+                self.emit_analysis(Some(index), frames);
+                if let Some(destination) = self.tracks[index].layout.output {
+                    add_track_buffers(&mut self.tracks, index, destination, frames);
+                } else {
+                    let src = &self.tracks[index].buffer[..samples];
+                    for frame in 0..frames {
+                        self.master_buffer[frame * 2] += src[frame * 2];
+                        self.master_buffer[frame * 2 + 1] += src[frame * 2 + 1];
+                    }
                 }
             }
         }
@@ -1731,17 +1864,31 @@ impl ProjectProcessor {
     }
 }
 
-fn add_buffers(buffers: &mut [Vec<f32>], source: usize, destination: usize, frames: usize) {
+struct BlockRenderContext<'a> {
+    snapshot: &'a MixSnapshot,
+    playhead: i64,
+    frames: usize,
+    samples_per_beat: f64,
+    live: &'a [LiveMidiCommand],
+    midi_clips: Option<&'a HashMap<TrackId, Vec<MidiClip>>>,
+    gain_automation: &'a [Option<f32>],
+    pan_automation: &'a [Option<f32>],
+    track_peaks: &'a [AtomicU32],
+}
+
+fn add_track_buffers(tracks: &mut [TrackNode], source: usize, destination: usize, frames: usize) {
     if source == destination {
         return;
     }
-    let (source_slice, destination_slice) = if source < destination {
-        let (left, right) = buffers.split_at_mut(destination);
+    let (source_node, destination_node) = if source < destination {
+        let (left, right) = tracks.split_at_mut(destination);
         (&left[source], &mut right[0])
     } else {
-        let (left, right) = buffers.split_at_mut(source);
+        let (left, right) = tracks.split_at_mut(source);
         (&right[0], &mut left[destination])
     };
+    let source_slice = &source_node.buffer;
+    let destination_slice = &mut destination_node.buffer;
     for frame in 0..frames {
         destination_slice[frame * 2] += source_slice[frame * 2];
         destination_slice[frame * 2 + 1] += source_slice[frame * 2 + 1];
@@ -1848,7 +1995,7 @@ mod tests {
         latency
     }
 
-    fn impulse_track(position: usize) -> TrackMix {
+    pub(super) fn impulse_track(position: usize) -> TrackMix {
         use crate::mix::ClipMix;
         use std::sync::Arc;
         let mut pcm = vec![0.0f32; 48_000];
@@ -1869,7 +2016,7 @@ mod tests {
         track
     }
 
-    fn render_blocks(
+    pub(super) fn render_blocks(
         processor: &mut ProjectProcessor,
         snapshot: &MixSnapshot,
         blocks: usize,
@@ -2206,8 +2353,18 @@ mod tests {
         project.add_track(TrackKind::Audio, "Audio");
         let (mut processor, _) = ProjectProcessor::new(&project, 1024).unwrap();
         assert_eq!(processor.latency_samples(), 0);
-        assert!(processor.compensation_delay.iter().all(|&delay| delay == 0));
-        assert!(processor.delay_lines.iter().all(|line| line.capacity == 0));
+        assert!(
+            processor
+                .tracks
+                .iter()
+                .all(|node| node.compensation_delay == 0)
+        );
+        assert!(
+            processor
+                .tracks
+                .iter()
+                .all(|node| node.delay_line.capacity == 0)
+        );
 
         let snapshot = MixSnapshot {
             sample_rate: 48_000,
@@ -2438,7 +2595,8 @@ mod tests {
     }
 
     fn vst2_active(processor: &ProjectProcessor) -> &[bool; 128] {
-        match processor.layout[0]
+        match processor.tracks[0]
+            .layout
             .instrument
             .as_ref()
             .expect("the track has an instrument")
@@ -2861,6 +3019,53 @@ mod lock_fallback_tests {
         assert_eq!(
             silent_missed, 0,
             "the fallback still emitted silent blocks during lock contention"
+        );
+    }
+
+    #[test]
+    fn parallel_waves_render_multi_track_and_bus_cleanly() {
+        let mut project = Project::new("parallel-waves", 48_000);
+        let bus = project.add_track(TrackKind::Bus, "SubMix");
+        for i in 0..6 {
+            let t = project.add_track(TrackKind::Audio, format!("Track {i}"));
+            if i < 4 {
+                project.track_mut(t).unwrap().output = Some(bus);
+            }
+        }
+        let (mut processor, _) = ProjectProcessor::new(&project, 512).unwrap();
+        // Level 0 should hold the 6 leaf tracks, Level 1 should hold the bus.
+        assert_eq!(processor.levels.len(), 2);
+        assert_eq!(processor.levels[0].len(), 6);
+        assert_eq!(processor.levels[1].len(), 1);
+
+        let tracks = (0..7)
+            .map(|i| {
+                if i == 0 {
+                    // Bus
+                    crate::mix::TrackMix {
+                        gain_db: 0.0,
+                        pan: 0.0,
+                        muted: false,
+                        clips: Vec::new(),
+                    }
+                } else {
+                    super::tests::impulse_track(0)
+                }
+            })
+            .collect();
+        let snapshot = MixSnapshot {
+            sample_rate: 48_000,
+            master_gain_db: 0.0,
+            tracks,
+        };
+        let output = super::tests::render_blocks(&mut processor, &snapshot, 2, 512);
+        // Constant-power pan at 0.0 scales each stereo channel by sqrt(0.5):
+        // 4 tracks through the bus (0.5 each) + 2 direct tracks (sqrt(0.5) each).
+        let expected = 4.0 * 0.5 + 2.0 * std::f32::consts::FRAC_1_SQRT_2;
+        assert!(
+            (output[0] - expected).abs() < 1e-4,
+            "got {} expected {expected}",
+            output[0]
         );
     }
 }

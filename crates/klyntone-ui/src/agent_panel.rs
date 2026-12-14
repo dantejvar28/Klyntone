@@ -1625,8 +1625,50 @@ impl AgentPanel {
         });
         let is_expanded = expanded_groups.contains(&group_key);
 
-        // Collapse completed multi-step bursts into a single sleek T3-style muted line.
-        if count >= 2 && !has_running && !has_error && !is_expanded {
+        // Collapse multi-step bursts (both while running and once completed) into a single sleek line.
+        if count >= 2 && !has_error && !is_expanded {
+            let count_str = count.to_string();
+            let summary_head = tr_fmt(TextKey::UiAgentStepsSummary, &[("count", &count_str)]);
+
+            if has_running {
+                ui.ctx().request_repaint_after(Duration::from_millis(50));
+                let active_tool = entries
+                    .iter()
+                    .rev()
+                    .find_map(|e| match e {
+                        AgentChatEntry::ToolCall(c) if c.status == ToolCallStatus::Running => Some(
+                            abbreviate_tool_call(
+                                &c.name,
+                                &c.arguments_summary,
+                                &c.arguments_pretty,
+                            )
+                            .0,
+                        ),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let running_label = tr_fmt(TextKey::UiAgentRunningTool, &[("tool", &active_tool)]);
+                let t = ui.ctx().input(|i| i.time);
+                let shimmer = ((t * 4.0).sin() * 0.5 + 0.5) as f32;
+                let color = palette::N7.lerp_to_gamma(palette::N9, shimmer);
+                let text = format!(">_ {summary_head} · {running_label}");
+                let resp = ui.add(
+                    egui::Label::new(RichText::new(text).font(font_ui(11.0)).color(color))
+                        .truncate()
+                        .sense(Sense::click()),
+                );
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp
+                    .on_hover_text(tr(TextKey::UiAgentExpandDetailsTooltip))
+                    .clicked()
+                {
+                    expanded_groups.insert(group_key);
+                }
+                return;
+            }
+
             let preview_names: Vec<String> = entries
                 .iter()
                 .filter_map(|e| match e {
@@ -1637,8 +1679,6 @@ impl AgentPanel {
                 })
                 .take(3)
                 .collect();
-            let count_str = count.to_string();
-            let summary_head = tr_fmt(TextKey::UiAgentStepsSummary, &[("count", &count_str)]);
             let preview = if count > 3 {
                 format!("{}…", preview_names.join(", "))
             } else {
@@ -1666,7 +1706,7 @@ impl AgentPanel {
         }
 
         // Optional collapse header when an expanded multi-step run is open
-        if count >= 2 && is_expanded && !has_running {
+        if count >= 2 && is_expanded {
             let count_str = count.to_string();
             let summary_head = tr_fmt(TextKey::UiAgentStepsSummary, &[("count", &count_str)]);
             let resp = ui.add(
