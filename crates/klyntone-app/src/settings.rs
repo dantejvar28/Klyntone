@@ -19,6 +19,7 @@ pub enum PianoRollMode {
 pub enum BottomDockTab {
     #[default]
     Video,
+    Mixer,
     PianoRoll,
     Keyboard,
 }

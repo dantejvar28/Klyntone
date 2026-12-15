@@ -149,27 +149,16 @@ impl AgentController {
         }
     }
 
-    /// Synchronizes per-project chat persistence when a project is opened, switched, or saved.
+    /// Synchronizes per-project chat persistence when a project is opened or switched.
+    ///
+    /// Unsaved projects (`project_path == None`) are kept strictly in memory so they
+    /// never share a global chat history across sessions or leak into opened projects.
     pub fn sync_project(&mut self, project_path: Option<&Path>, project_name: &str) {
         if !self.persist_history {
             return;
         }
-        let next_key = project_storage_key(project_path, project_name);
-        if self.active_project_key.as_deref() == Some(next_key.as_str()) {
-            return;
-        }
-
-        let prev_was_unsaved = self
-            .active_project_key
-            .as_deref()
-            .is_some_and(|k| k.starts_with("unsaved_"));
-        let migrating_unsaved_to_saved =
-            prev_was_unsaved && project_path.is_some() && !self.state.entries.is_empty();
-
-        if migrating_unsaved_to_saved {
-            self.active_project_key = Some(next_key);
-            self.active_project_label = project_name.to_string();
-            self.persist_current_thread();
+        let next_key = project_path.map(|path| project_storage_key(Some(path), project_name));
+        if self.active_project_key == next_key {
             return;
         }
 
@@ -177,20 +166,60 @@ impl AgentController {
             self.persist_current_thread();
         }
 
+        self.active_project_key = next_key.clone();
+        self.active_project_label = project_name.to_string();
+        if let Some(key) = next_key {
+            let history = self.history_store.load(&key);
+            if let Some(thread) = history.active_thread().cloned() {
+                self.load_thread_into_ui_and_runtime(thread);
+            } else {
+                self.clear_active_chat_state();
+            }
+            self.refresh_saved_threads_ui(&history);
+        } else {
+            self.clear_active_chat_state();
+            self.state.saved_threads.clear();
+        }
+    }
+
+    /// Resets the agent chat when the user creates a brand-new unsaved project.
+    pub fn reset_for_new_project(&mut self) {
+        if self.active_project_key.is_some() && !self.state.entries.is_empty() {
+            self.persist_current_thread();
+        }
+        self.active_project_key = None;
+        self.active_project_label.clear();
+        self.clear_active_chat_state();
+        self.state.saved_threads.clear();
+    }
+
+    /// Binds the current session to a newly saved project path (Save / Save As),
+    /// persisting any in-memory chat from an unsaved session into that project.
+    pub fn bind_saved_project(&mut self, project_path: &Path, project_name: &str) {
+        if !self.persist_history {
+            return;
+        }
+        let next_key = project_storage_key(Some(project_path), project_name);
         self.active_project_key = Some(next_key.clone());
         self.active_project_label = project_name.to_string();
-        let history = self.history_store.load(&next_key);
-        if let Some(thread) = history.active_thread().cloned() {
-            self.load_thread_into_ui_and_runtime(thread);
+        if !self.state.entries.is_empty() {
+            self.persist_current_thread();
         } else {
-            self.active_thread_id = None;
-            self.pending_restore_thread = None;
-            if let Some(rt) = &self.runtime {
-                rt.clear_session();
-            }
-            self.state.clear_chat();
+            let history = self.history_store.load(&next_key);
+            self.refresh_saved_threads_ui(&history);
         }
-        self.refresh_saved_threads_ui(&history);
+    }
+
+    fn clear_active_chat_state(&mut self) {
+        self.active_thread_id = None;
+        self.pending_restore_thread = None;
+        for (_, tx) in self.pending_approvals.drain() {
+            let _ = tx.send(false);
+        }
+        if let Some(rt) = &self.runtime {
+            rt.clear_session();
+        }
+        self.state.clear_chat();
     }
 
     fn load_thread_into_ui_and_runtime(&mut self, thread: PersistedChatThread) {
@@ -1706,6 +1735,68 @@ for line in sys.stdin:
         ctrl.handle_actions(vec![AgentPanelAction::DeleteSavedThread(
             "thread-a1".to_string(),
         )]);
+        assert!(ctrl.state.entries.is_empty());
+        assert!(ctrl.state.saved_threads.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsaved_project_chats_stay_ephemeral_and_never_leak_into_opened_projects() {
+        let dir = std::env::temp_dir().join(format!(
+            "klyntone_ctrl_unsaved_isolation_{}",
+            uuid::Uuid::new_v4()
+        ));
+        let mut ctrl = AgentController::for_test();
+        ctrl.persist_history = true;
+        ctrl.history_store = ChatHistoryStore::with_dir(dir.clone());
+
+        // Unsaved project starts clean and does not write a global file on disk.
+        ctrl.sync_project(None, "Sin título");
+        if let Some(rt) = &ctrl.runtime {
+            rt.restore_session(
+                "unsaved-thread",
+                vec![ChatMessage::User {
+                    content: "Borrador sin guardar".to_string(),
+                }],
+            );
+        }
+        ctrl.state.entries = vec![AgentChatEntry::User {
+            text: "Borrador sin guardar".to_string(),
+            context_chips: Vec::new(),
+        }];
+        ctrl.persist_current_thread();
+        assert!(
+            !dir.exists(),
+            "unsaved project must not create a global chat history file"
+        );
+
+        // Opening an existing saved project must NOT inherit the unsaved chat.
+        let song_a = Path::new("/tmp/test_song_isolation_a.klynt");
+        ctrl.sync_project(Some(song_a), "Song A");
+        assert!(ctrl.state.entries.is_empty());
+        assert!(ctrl.state.saved_threads.is_empty());
+
+        // Starting a new unsaved project, chatting, and explicitly saving DOES bind it to that project.
+        ctrl.reset_for_new_project();
+        if let Some(rt) = &ctrl.runtime {
+            rt.restore_session(
+                "saved-now",
+                vec![ChatMessage::User {
+                    content: "Idea para Song B".to_string(),
+                }],
+            );
+        }
+        ctrl.state.entries = vec![AgentChatEntry::User {
+            text: "Idea para Song B".to_string(),
+            context_chips: Vec::new(),
+        }];
+        let song_b = Path::new("/tmp/test_song_isolation_b.klynt");
+        ctrl.bind_saved_project(song_b, "Song B");
+        assert_eq!(ctrl.state.saved_threads.len(), 1);
+
+        // Switching to Song A stays completely isolated.
+        ctrl.sync_project(Some(song_a), "Song A");
         assert!(ctrl.state.entries.is_empty());
         assert!(ctrl.state.saved_threads.is_empty());
 

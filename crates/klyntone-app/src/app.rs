@@ -82,7 +82,6 @@ fn bottom_dock_max_height(available_height: f32) -> f32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InspectorTab {
     Inspector,
-    Mixer,
     Plugins,
 }
 
@@ -135,7 +134,6 @@ impl InspectorTab {
     fn label(self) -> &'static str {
         match self {
             Self::Inspector => tr(TextKey::PanelTabInspector),
-            Self::Mixer => tr(TextKey::PanelTabMixer),
             Self::Plugins => tr(TextKey::AppSettingsSectionPlugins),
         }
     }
@@ -1266,7 +1264,7 @@ pub struct KlyntoneApp {
     command_palette: CommandPaletteState,
     /// Recently executed commands, newest first. Used by the empty query view.
     command_recents: Vec<MenuAction>,
-    /// Bottom-right notifications (§7.16), newest first.
+    /// Bottom-left notification slot (§7.16), holding at most one active toast.
     toasts: Vec<Toast>,
     next_toast_id: u64,
     last_snapshot_revision: u64,
@@ -3305,6 +3303,7 @@ impl KlyntoneApp {
         self.video_texture = None;
         self.monitor.last_frame_time = 0.0;
         self.project_path = None;
+        self.agent.reset_for_new_project();
         self.recovery_available = None;
         self.timeline = TimelineState::default();
         self.timeline.pixels_per_second = self.settings.timeline_zoom;
@@ -3633,6 +3632,8 @@ impl KlyntoneApp {
                     self.recovery_available = None;
                 }
                 self.project_path = Some(path.clone());
+                self.agent
+                    .bind_saved_project(&path, &self.history.project().name);
                 self.settings.push_recent(path);
                 self.settings.save();
                 self.history.mark_saved();
@@ -4254,38 +4255,40 @@ impl KlyntoneApp {
         self.push_toast(&message);
     }
 
-    /// Turns a status message into a toast (§7.16). Errors stay until dismissed;
-    /// info and warning toasts close themselves after 6 s.
+    /// Turns a relevant status message into a single active toast (§7.16).
+    /// Routine, self-evident UI updates stay in the status bar only.
+    /// Errors stay until dismissed; warnings close after 6 s and info toasts
+    /// after 4 s. Any new notification visually replaces the active one instead
+    /// of stacking.
     fn push_toast(&mut self, message: &str) {
         if message.trim().is_empty() {
             return;
         }
         let kind = toast_kind_for(message);
+        if !should_show_toast(message, kind) {
+            return;
+        }
         let expires_at = match kind {
             ToastKind::Error => None,
-            ToastKind::Info | ToastKind::Warning => Some(Instant::now() + Duration::from_secs(6)),
+            ToastKind::Warning => Some(Instant::now() + Duration::from_secs(6)),
+            ToastKind::Info => Some(Instant::now() + Duration::from_secs(4)),
         };
         if let Some(toast) = self.toasts.first_mut()
             && toast.text == message
         {
+            toast.kind = kind;
             toast.expires_at = expires_at;
             return;
         }
         let id = self.next_toast_id;
         self.next_toast_id += 1;
-        self.toasts.insert(
-            0,
-            Toast {
-                id,
-                kind,
-                text: message.to_owned(),
-                expires_at,
-            },
-        );
-        // Keep the stack short so it never covers the inspector.
-        while self.toasts.len() > 4 {
-            self.toasts.pop();
-        }
+        self.toasts.clear();
+        self.toasts.push(Toast {
+            id,
+            kind,
+            text: message.to_owned(),
+            expires_at,
+        });
     }
 
     fn record_command_recent(&mut self, action: MenuAction) {
@@ -5683,8 +5686,10 @@ impl KlyntoneApp {
             .frame(Frame::NONE.fill(theme::BG_DARKEST))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let mut tabs: Vec<(BottomDockTab, &str)> =
-                        vec![(BottomDockTab::Video, tr(TextKey::UiTimelineTrackKindVideo))];
+                    let mut tabs: Vec<(BottomDockTab, &str)> = vec![
+                        (BottomDockTab::Video, tr(TextKey::UiTimelineTrackKindVideo)),
+                        (BottomDockTab::Mixer, tr(TextKey::PanelTabMixer)),
+                    ];
                     if self.piano_roll.is_open()
                         && self.settings.piano_roll_mode == PianoRollMode::Dock
                     {
@@ -5705,11 +5710,13 @@ impl KlyntoneApp {
                         self.settings.save();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.settings.bottom_dock_tab != BottomDockTab::Keyboard
-                            && ui
-                                .button(tr(TextKey::PanelDockFloatBtn))
-                                .on_hover_text(tr(TextKey::PanelDockFloatTooltip))
-                                .clicked()
+                        if !matches!(
+                            self.settings.bottom_dock_tab,
+                            BottomDockTab::Keyboard | BottomDockTab::Mixer
+                        ) && ui
+                            .button(tr(TextKey::PanelDockFloatBtn))
+                            .on_hover_text(tr(TextKey::PanelDockFloatTooltip))
+                            .clicked()
                         {
                             self.settings.piano_roll_mode = PianoRollMode::Floating;
                             self.settings.save();
@@ -5730,6 +5737,9 @@ impl KlyntoneApp {
                     self.piano_roll.show_docked(ui);
                 } else if self.settings.bottom_dock_tab == BottomDockTab::Keyboard {
                     self.show_keyboard_tab(ui);
+                } else if self.settings.bottom_dock_tab == BottomDockTab::Mixer {
+                    self.release_screen_keyboard_note();
+                    self.show_mixer_tab(ui);
                 } else {
                     self.release_screen_keyboard_note();
                     self.monitor
@@ -5854,7 +5864,10 @@ impl KlyntoneApp {
 
     fn show_video_panel(&mut self, ui: &mut egui::Ui) {
         if self.settings.piano_roll_mode == PianoRollMode::Dock
-            || self.settings.bottom_dock_tab == BottomDockTab::Keyboard
+            || matches!(
+                self.settings.bottom_dock_tab,
+                BottomDockTab::Keyboard | BottomDockTab::Mixer
+            )
         {
             self.show_bottom_dock(ui);
             if self.settings.piano_roll_mode == PianoRollMode::Dock {
@@ -5958,11 +5971,7 @@ impl KlyntoneApp {
                 // content rect. Pin the content to the available width so the
                 // tab that is open can never push the panel wider (§7.7).
                 inspector_content(ui);
-                let labels = [
-                    InspectorTab::Inspector,
-                    InspectorTab::Mixer,
-                    InspectorTab::Plugins,
-                ];
+                let labels = [InspectorTab::Inspector, InspectorTab::Plugins];
                 let names: Vec<&str> = labels.iter().map(|tab| tab.label()).collect();
                 let active = labels
                     .iter()
@@ -5974,7 +5983,6 @@ impl KlyntoneApp {
                 ui.add_space(6.0);
                 match self.inspector_tab {
                     InspectorTab::Inspector => self.show_inspector_tab(ui),
-                    InspectorTab::Mixer => self.show_mixer_tab(ui),
                     InspectorTab::Plugins => self.show_plugins_tab(ui),
                 }
             });
@@ -6504,332 +6512,714 @@ impl KlyntoneApp {
             .collect();
         let selected = self.timeline.selected_track;
         let mut add_audio_track = false;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                if tracks.is_empty()
-                    && empty_state(
-                        ui,
-                        Some(&self.icons.volume),
-                        tr(TextKey::PanelMixerNoTracksTitle),
-                        tr(TextKey::PanelMixerNoTracksHelp),
-                        Some(tr(TextKey::UiTimelineAddTrackLabel)),
-                    )
-                {
-                    add_audio_track = true;
-                }
 
-                for original in tracks {
-                    let mut track = original.clone();
-                    let is_selected = selected == Some(track.id);
-                    let peak = self.track_peak(track.id);
-                    Frame::new()
-                        .fill(theme::palette::N2)
-                        .stroke(Stroke::new(1.0, theme::palette::N5))
-                        .corner_radius(CornerRadius::same(theme::radius::PANEL))
-                        .inner_margin(egui::Margin::same(8))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                let name_max = (ui.available_width() - 70.0).max(24.0);
-                                let name = elide_text(
+        // Claim the exact remaining rect in the bottom dock and render into a
+        // detached child UI so mixer content can NEVER expand the resizable
+        // bottom panel's height across frames.
+        let avail = ui.available_rect_before_wrap();
+        let dock_w = avail.width().max(120.0);
+        let dock_h = avail.height().max(120.0);
+        let (allocated_rect, _) =
+            ui.allocate_exact_size(egui::vec2(dock_w, dock_h), Sense::hover());
+
+        let mut child_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(allocated_rect)
+                .layout(Layout::left_to_right(Align::Min)),
+        );
+        child_ui.set_clip_rect(allocated_rect);
+
+        // Compute vertical budget from the fixed dock height.
+        // Leave 12px for top/bottom padding + 10px for potential horizontal scrollbar.
+        let strip_height = (dock_h - 18.0).max(118.0);
+        let fx_area_height = if strip_height >= 265.0 {
+            46.0
+        } else if strip_height >= 210.0 {
+            34.0
+        } else {
+            22.0
+        };
+        // Header(28) + FX(fx_area_height) + Routing(22) + Pan(24) + dB(18) + MSR(26) + dividers/padding(48)
+        let fader_height = (strip_height - fx_area_height - 166.0).clamp(36.0, 240.0);
+
+        child_ui.spacing_mut().item_spacing.x = 0.0;
+
+        // Fixed Master dock on the left (mirrors mockup's master-dock, pinned left).
+        const MASTER_DOCK_WIDTH: f32 = 124.0;
+        let master_rect = egui::Rect::from_min_size(
+            allocated_rect.min,
+            egui::vec2(MASTER_DOCK_WIDTH.min(dock_w), dock_h),
+        );
+        child_ui
+            .painter()
+            .rect_filled(master_rect, CornerRadius::ZERO, theme::palette::N0);
+        child_ui.painter().line_segment(
+            [
+                egui::pos2(master_rect.right() - 1.0, master_rect.top()),
+                egui::pos2(master_rect.right() - 1.0, master_rect.bottom()),
+            ],
+            Stroke::new(2.0, theme::palette::N4),
+        );
+        let master_inner = master_rect.shrink2(egui::vec2(8.0, 6.0));
+        let mut master_ui = child_ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(master_inner)
+                .layout(Layout::top_down(Align::Center)),
+        );
+        master_ui.set_clip_rect(master_rect);
+        self.show_mixer_master_strip(&mut master_ui, strip_height, fx_area_height, fader_height);
+
+        // Horizontally scrollable channel strips on the right.
+        let tracks_rect = egui::Rect::from_min_max(
+            egui::pos2(
+                (master_rect.right() + 2.0).min(allocated_rect.right()),
+                allocated_rect.top(),
+            ),
+            allocated_rect.max,
+        );
+        if tracks_rect.width() > 20.0 {
+            let tracks_inner = tracks_rect.shrink2(egui::vec2(8.0, 6.0));
+            let mut tracks_ui = child_ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(tracks_inner)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            tracks_ui.set_clip_rect(tracks_rect);
+
+            egui::ScrollArea::horizontal()
+                .id_salt("mixer_tracks_scroll")
+                .auto_shrink([false, false])
+                .show(&mut tracks_ui, |ui| {
+                    if tracks.is_empty() {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width().max(260.0), strip_height),
+                            Layout::centered_and_justified(egui::Direction::TopDown),
+                            |ui| {
+                                if empty_state(
                                     ui,
-                                    &track.name,
-                                    theme::font_ui_semibold(12.0),
-                                    name_max,
-                                );
-                                ui.vertical(|ui| {
-                                    ui.spacing_mut().item_spacing.y = 0.0;
-                                    ui.label(
-                                        RichText::new(name)
-                                            .font(theme::font_ui_semibold(12.0))
-                                            .color(theme::palette::N9),
-                                    )
-                                    .on_hover_text(&track.name);
-                                    ui.label(
-                                        RichText::new(track_kind_label(track.kind))
-                                            .font(theme::font_ui(10.0))
-                                            .color(theme::palette::N7),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icon_button_framed(
-                                        ui,
-                                        &self.icons.solo,
-                                        15.0,
-                                        theme::palette::N7,
-                                        tr(TextKey::UiTimelineMenuSolo),
-                                        track.solo,
-                                        theme::palette::SOLO,
-                                    )
-                                    .clicked()
-                                    {
-                                        track.solo = !track.solo;
-                                    }
-                                    if icon_button_framed(
-                                        ui,
-                                        &self.icons.mute,
-                                        15.0,
-                                        theme::palette::N7,
-                                        tr(TextKey::UiTimelineMenuMute),
-                                        track.muted,
-                                        theme::palette::MUTE,
-                                    )
-                                    .clicked()
-                                    {
-                                        track.muted = !track.muted;
-                                    }
-                                });
-                            });
-
-                            // §7.10: 84px strip with a vertical meter and fader.
-                            let mut gain = track.gain_db;
-                            ui.add_space(4.0);
-                            ui.vertical_centered(|ui| {
-                                let strip = Frame::new()
-                                    .fill(theme::palette::N1)
-                                    .corner_radius(CornerRadius::same(theme::radius::CONTROL))
-                                    .inner_margin(egui::Margin::symmetric(6, 6))
-                                    .show(ui, |ui| {
-                                        ui.set_min_width(72.0);
-                                        ui.vertical_centered(|ui| {
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(format!("{gain:+.1} dB"))
-                                                        .font(theme::font_data(11.0))
-                                                        .color(if is_selected {
-                                                            theme::palette::A500
-                                                        } else {
-                                                            theme::palette::N8
-                                                        }),
-                                                );
-                                                if chrome_text_button(ui, "A")
-                                                    .on_hover_text(tr(
-                                                        TextKey::PanelMixerAutomateGain,
-                                                    ))
-                                                    .clicked()
-                                                {
-                                                    self.create_automation_lane(
-                                                        AutomationTarget::TrackGain {
-                                                            track: track.id,
-                                                        },
-                                                        tr_fmt(
-                                                            TextKey::PanelMixerTrackVolumeLane,
-                                                            &[("track", track.name.as_str())],
-                                                        ),
-                                                        -60.0,
-                                                        24.0,
-                                                        0.0,
-                                                        "dB",
-                                                        gain,
-                                                    );
-                                                }
-                                            });
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 2.0;
-                                                vertical_meter(ui, peak, 84.0);
-                                                vertical_fader(ui, &mut gain, -60.0..=12.0, 84.0);
-                                            });
-                                        });
-                                    });
-                                if is_selected {
-                                    let rect = strip.response.rect;
-                                    ui.painter().rect_filled(
-                                        egui::Rect::from_min_max(
-                                            rect.min,
-                                            egui::pos2(rect.right(), rect.top() + 2.0),
-                                        ),
-                                        CornerRadius {
-                                            nw: theme::radius::CONTROL,
-                                            ne: theme::radius::CONTROL,
-                                            sw: 0,
-                                            se: 0,
-                                        },
-                                        theme::palette::A500,
-                                    );
+                                    Some(&self.icons.volume),
+                                    tr(TextKey::PanelMixerNoTracksTitle),
+                                    tr(TextKey::PanelMixerNoTracksHelp),
+                                    Some(tr(TextKey::UiTimelineAddTrackLabel)),
+                                ) {
+                                    add_audio_track = true;
                                 }
-                            });
-                            track.gain_db = gain;
+                            },
+                        );
+                        return;
+                    }
 
-                            if track.kind == TrackKind::Instrument {
-                                field_caption(ui, tr(TextKey::UiTimelineTrackKindInstrument));
-                                if let Some(instrument) = &track.instrument {
-                                    if panel_button(
-                                        ui,
-                                        ui_kit::ButtonKind::Secondary,
-                                        &instrument.name,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.effect_editor = Some(EffectEditorState {
-                                            target: EffectTarget::Instrument(track.id),
-                                            slot_id: instrument.id,
-                                        });
-                                    }
-                                    ui.horizontal_wrapped(|ui| {
-                                        if icon_text_button(
-                                            ui,
-                                            &self.icons.waveform_edit,
-                                            tr(TextKey::PanelInspectorEditorBtn),
-                                            true,
-                                        )
-                                        .on_hover_text(tr(TextKey::PanelInspectorEditorTooltip))
-                                        .clicked()
-                                        {
-                                            self.open_native_editor(instrument.id);
-                                        }
-                                        if icon_button(
-                                            ui,
-                                            &self.icons.close,
-                                            10.0,
-                                            theme::palette::N7,
-                                            tr(TextKey::PanelInspectorRemoveInstrument),
-                                        )
-                                        .clicked()
-                                        {
-                                            let track_id = track.id;
-                                            let _ = self.history.edit(
-                                                tr(TextKey::PanelInspectorRemoveInstrument),
-                                                |project| {
-                                                    if let Some(track) = project.track_mut(track_id)
-                                                    {
-                                                        track.instrument = None;
-                                                    }
-                                                    Ok(())
-                                                },
-                                            );
-                                            self.restart_audio_preserving_transport();
-                                        }
-                                    });
-                                } else if panel_icon_text_button(
-                                    ui,
-                                    &self.icons.plus,
-                                    tr(TextKey::PanelInspectorAddVsti),
-                                    true,
-                                )
-                                .clicked()
-                                {
-                                    self.open_plugin_picker(PluginPickerTarget::Instrument(
-                                        track.id,
-                                    ));
-                                }
-                                if panel_icon_text_button(
-                                    ui,
-                                    &self.icons.piano,
-                                    tr(TextKey::UiPianoRollTitle),
-                                    true,
-                                )
-                                .on_hover_text(tr(TextKey::PanelMixerOpenPianoRollTooltip))
-                                .clicked()
-                                {
-                                    self.open_piano_roll_for_track(track.id);
-                                }
-                            }
-
-                            field_caption(ui, tr(TextKey::PanelInspectorInsertsSection));
-                            self.show_effect_rows(
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for original in tracks {
+                            let is_selected = selected == Some(original.id);
+                            self.show_mixer_track_strip(
                                 ui,
-                                EffectTarget::Track(track.id),
-                                track.effects.clone(),
-                                tr(TextKey::PanelInspectorAddEffectBtn),
+                                original,
+                                is_selected,
+                                strip_height,
+                                fx_area_height,
+                                fader_height,
                             );
+                        }
+                    });
+                });
+        }
 
-                            self.track_output_selector(ui, track.id, track.output);
-
-                            ui.horizontal(|ui| {
-                                icon_label(ui, &self.icons.pan_center, 15.0, theme::palette::N7)
-                                    .on_hover_text(tr(TextKey::PanelInspectorPan));
-                                // Leave room for the automation button so the
-                                // slider never pushes the panel wider.
-                                let reserved = ui.spacing().item_spacing.x * 2.0 + 24.0;
-                                let width = (ui.available_width() - reserved).max(24.0);
-                                panel_slider_sized(
-                                    ui,
-                                    &mut track.pan,
-                                    -1.0..=1.0,
-                                    "",
-                                    2,
-                                    0.0,
-                                    width,
-                                );
-                                if chrome_text_button(ui, "A")
-                                    .on_hover_text(tr(TextKey::PanelMixerAutomatePan))
-                                    .clicked()
-                                {
-                                    self.create_automation_lane(
-                                        AutomationTarget::TrackPan { track: track.id },
-                                        tr_fmt(
-                                            TextKey::PanelMixerTrackPanLane,
-                                            &[("track", track.name.as_str())],
-                                        ),
-                                        -1.0,
-                                        1.0,
-                                        0.0,
-                                        "",
-                                        track.pan,
-                                    );
-                                }
-                            });
-                        });
-                    let track_changed = track.gain_db != original.gain_db
-                        || track.pan != original.pan
-                        || track.muted != original.muted
-                        || track.solo != original.solo;
-                    if track_changed {
-                        let id = track.id;
-                        let gain = track.gain_db;
-                        let pan = track.pan;
-                        let muted = track.muted;
-                        let solo = track.solo;
-                        let _ = self.history.edit(tr(TextKey::PanelHistoryMix), |project| {
-                            if let Some(slot) = project.track_mut(id) {
-                                slot.gain_db = gain;
-                                slot.pan = pan;
-                                slot.muted = muted;
-                                slot.solo = solo;
-                            }
-                            Ok(())
-                        });
-                        self.rebuild_snapshot();
-                    }
-                }
-
-                ui.add_space(8.0);
-                ui_kit::section_header(ui, tr(TextKey::PanelMixerMasterSection));
-                let master_peaks = self
-                    .handle
-                    .as_ref()
-                    .map(EngineHandle::master_peak)
-                    .unwrap_or((0.0, 0.0));
-                Self::paint_master_meter(ui, master_peaks);
-                let mut master_gain = self.history.project().master_gain_db;
-                let master_response = ui
-                    .horizontal(|ui| {
-                        icon_label(ui, &self.icons.gain, 15.0, theme::palette::N7)
-                            .on_hover_text(tr(TextKey::PanelMixerMasterGain));
-                        panel_slider(ui, &mut master_gain, -60.0..=6.0, " dB", 1, 0.0)
-                    })
-                    .inner;
-                if master_response.changed() {
-                    let _ = self
-                        .history
-                        .edit(tr(TextKey::PanelHistoryMasterGain), |project| {
-                            project.master_gain_db = master_gain;
-                            Ok(())
-                        });
-                    if let Some(handle) = &self.handle {
-                        handle.set_master_gain_db(master_gain);
-                    }
-                }
-                self.show_effect_rows(
-                    ui,
-                    EffectTarget::Master,
-                    self.history.project().master_effects.clone(),
-                    tr(TextKey::PanelMixerAddMasterEffect),
-                );
-            });
         if add_audio_track {
             self.add_track(TrackKind::Audio, false);
+        }
+    }
+
+    fn show_mixer_master_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        strip_height: f32,
+        fx_area_height: f32,
+        fader_height: f32,
+    ) {
+        const MASTER_WIDTH: f32 = 108.0;
+        let master_peaks = self
+            .handle
+            .as_ref()
+            .map(EngineHandle::master_peak)
+            .unwrap_or((0.0, 0.0));
+        let mut master_gain = self.history.project().master_gain_db;
+        let old_gain = master_gain;
+        let master_effects = self.history.project().master_effects.clone();
+
+        let inner_w = MASTER_WIDTH - 10.0;
+        let frame = Frame::new()
+            .fill(theme::palette::N2)
+            .stroke(Stroke::new(1.0, theme::palette::A500))
+            .corner_radius(CornerRadius::same(theme::radius::PANEL))
+            .inner_margin(egui::Margin {
+                left: 5,
+                right: 5,
+                top: 7,
+                bottom: 5,
+            })
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(inner_w);
+                    ui.set_height((strip_height - 14.0).max(106.0));
+                    ui.spacing_mut().item_spacing.y = 3.0;
+
+                    // 1. Header
+                    ui.vertical_centered(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(tr(TextKey::PanelMixerMasterSection))
+                                    .font(theme::font_ui_semibold(11.5))
+                                    .color(theme::palette::N9),
+                            )
+                            .extend(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(tr(TextKey::AppSettingsAudioOutput).to_uppercase())
+                                    .font(theme::font_ui(8.5))
+                                    .color(theme::palette::N7),
+                            )
+                            .extend(),
+                        );
+                    });
+                    mixer_strip_divider(ui, inner_w);
+
+                    // 2. FX section (directly under header, matching mockup)
+                    self.show_mixer_fx_area(
+                        ui,
+                        EffectTarget::Master,
+                        None,
+                        &master_effects,
+                        fx_area_height,
+                    );
+                    mixer_strip_divider(ui, inner_w);
+
+                    // 3. Stereo Out badge in the routing slot so faders align across strips
+                    ui.vertical_centered(|ui| {
+                        Frame::new()
+                            .fill(theme::palette::N1)
+                            .stroke(Stroke::new(1.0, theme::palette::N4))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("STEREO OUT")
+                                            .font(theme::font_data(8.5))
+                                            .color(theme::palette::N7),
+                                    )
+                                    .extend(),
+                                );
+                            });
+                    });
+
+                    // 4. Spacer matching pan row height on track strips
+                    ui.allocate_space(egui::vec2(inner_w, 22.0));
+
+                    // 5. Fader on LEFT + Stereo L/R meters on RIGHT (matching mockup)
+                    ui.vertical_centered(|ui| {
+                        ui.horizontal(|ui| {
+                            let content_w = 24.0 + 6.0 + 5.0 + 2.0 + 5.0;
+                            let pad = ((inner_w - content_w) * 0.5).max(0.0);
+                            ui.add_space(pad);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            vertical_fader(ui, &mut master_gain, -60.0..=6.0, fader_height);
+                            ui.add_space(6.0);
+                            vertical_meter_slim(ui, master_peaks.0, fader_height, 5.0);
+                            ui.add_space(2.0);
+                            vertical_meter_slim(ui, master_peaks.1, fader_height, 5.0);
+                        });
+                    });
+
+                    // 6. dB readout
+                    ui.vertical_centered(|ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{master_gain:+.1} dB"))
+                                    .font(theme::font_data(10.0))
+                                    .color(theme::palette::A500),
+                            )
+                            .extend(),
+                        )
+                        .on_hover_text(tr(TextKey::PanelMixerMasterGain));
+                    });
+
+                    mixer_strip_divider(ui, inner_w);
+
+                    // 7. Footer badge matching M/S/R row
+                    ui.vertical_centered(|ui| {
+                        Frame::new()
+                            .fill(theme::palette::N3)
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(egui::Margin::symmetric(12, 2))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new("MASTER")
+                                            .font(theme::font_data(9.0))
+                                            .color(theme::palette::N8),
+                                    )
+                                    .extend(),
+                                );
+                            });
+                    });
+                });
+            });
+
+        // 4px accent top bar for Master
+        let rect = frame.response.rect;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + 4.0)),
+            CornerRadius {
+                nw: theme::radius::PANEL,
+                ne: theme::radius::PANEL,
+                sw: 0,
+                se: 0,
+            },
+            theme::palette::A500,
+        );
+
+        if (master_gain - old_gain).abs() > f32::EPSILON {
+            let _ = self
+                .history
+                .edit(tr(TextKey::PanelHistoryMasterGain), |project| {
+                    project.master_gain_db = master_gain;
+                    Ok(())
+                });
+            if let Some(handle) = &self.handle {
+                handle.set_master_gain_db(master_gain);
+            }
+        }
+    }
+
+    fn show_mixer_track_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        original: klyntone_core::Track,
+        is_selected: bool,
+        strip_height: f32,
+        fx_area_height: f32,
+        fader_height: f32,
+    ) {
+        const STRIP_WIDTH: f32 = 96.0;
+        let mut track = original.clone();
+        let peak = self.track_peak(track.id);
+        let raw_accent = Color32::from_rgb(track.color[0], track.color[1], track.color[2]);
+        let accent = if track.muted {
+            raw_accent.gamma_multiply(0.45)
+        } else {
+            raw_accent
+        };
+        let border_color = if is_selected {
+            theme::palette::A500
+        } else {
+            theme::palette::N4
+        };
+        let text_primary = if track.muted {
+            theme::palette::N7
+        } else {
+            theme::palette::N9
+        };
+
+        let inner_w = STRIP_WIDTH - 10.0;
+        let frame = Frame::new()
+            .fill(if is_selected {
+                theme::palette::N2
+            } else {
+                theme::palette::N1
+            })
+            .stroke(Stroke::new(
+                if is_selected { 1.5 } else { 1.0 },
+                border_color,
+            ))
+            .corner_radius(CornerRadius::same(theme::radius::PANEL))
+            .inner_margin(egui::Margin {
+                left: 5,
+                right: 5,
+                top: 7,
+                bottom: 5,
+            })
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(inner_w);
+                    ui.set_height((strip_height - 14.0).max(106.0));
+                    ui.spacing_mut().item_spacing.y = 3.0;
+
+                    // 1. Clickable header selects the track
+                    let header = ui.vertical_centered(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let name = elide_text(
+                            ui,
+                            &track.name,
+                            theme::font_ui_semibold(11.0),
+                            inner_w - 2.0,
+                        );
+                        let name_resp = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(name)
+                                        .font(theme::font_ui_semibold(11.0))
+                                        .color(text_primary),
+                                )
+                                .extend()
+                                .sense(Sense::click()),
+                            )
+                            .on_hover_text(&track.name);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(track_kind_label(track.kind).to_uppercase())
+                                    .font(theme::font_ui(8.5))
+                                    .color(theme::palette::N7),
+                            )
+                            .extend(),
+                        );
+                        name_resp
+                    });
+                    if header.inner.clicked() {
+                        self.timeline.selected_track = Some(track.id);
+                    }
+                    mixer_strip_divider(ui, inner_w);
+
+                    // 2. Compact FX / Instrument pills (directly below header, matching mockup)
+                    let instrument_slot = if track.kind == TrackKind::Instrument {
+                        Some((track.id, track.instrument.as_ref()))
+                    } else {
+                        None
+                    };
+                    self.show_mixer_fx_area(
+                        ui,
+                        EffectTarget::Track(track.id),
+                        instrument_slot,
+                        &track.effects,
+                        fx_area_height,
+                    );
+                    mixer_strip_divider(ui, inner_w);
+
+                    // 3. Compact routing pill (below FX, matching mockup)
+                    self.mixer_track_output_compact(ui, track.id, track.output, inner_w);
+
+                    // 4. Pan knob + readout + Automate Pan button
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        mixer_pan_knob(ui, &mut track.pan)
+                            .on_hover_text(tr(TextKey::PanelInspectorPan));
+                        let pan_text = format_pan_short(track.pan);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(pan_text)
+                                    .font(theme::font_data(9.5))
+                                    .color(theme::palette::N7),
+                            )
+                            .extend(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if chrome_text_button(ui, "A")
+                                .on_hover_text(tr(TextKey::PanelMixerAutomatePan))
+                                .clicked()
+                            {
+                                self.create_automation_lane(
+                                    AutomationTarget::TrackPan { track: track.id },
+                                    tr_fmt(
+                                        TextKey::PanelMixerTrackPanLane,
+                                        &[("track", track.name.as_str())],
+                                    ),
+                                    -1.0,
+                                    1.0,
+                                    0.0,
+                                    "",
+                                    track.pan,
+                                );
+                            }
+                        });
+                    });
+
+                    // 5. Fader on LEFT + dual slim meters on RIGHT (matching mockup)
+                    let mut gain = track.gain_db;
+                    let display_peak = if track.muted { 0.0 } else { peak };
+                    ui.vertical_centered(|ui| {
+                        ui.horizontal(|ui| {
+                            let content_w = 24.0 + 6.0 + 5.0 + 2.0 + 5.0;
+                            let pad = ((inner_w - content_w) * 0.5).max(0.0);
+                            ui.add_space(pad);
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            vertical_fader(ui, &mut gain, -60.0..=12.0, fader_height);
+                            ui.add_space(6.0);
+                            vertical_meter_slim(ui, display_peak, fader_height, 5.0);
+                            ui.add_space(2.0);
+                            vertical_meter_slim(ui, display_peak * 0.94, fader_height, 5.0);
+                        });
+                    });
+                    track.gain_db = gain;
+
+                    // 6. dB readout + Automate Gain button
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("{gain:+.1} dB"))
+                                    .font(theme::font_data(10.0))
+                                    .color(if is_selected {
+                                        theme::palette::A500
+                                    } else {
+                                        theme::palette::N8
+                                    }),
+                            )
+                            .extend(),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if chrome_text_button(ui, "A")
+                                .on_hover_text(tr(TextKey::PanelMixerAutomateGain))
+                                .clicked()
+                            {
+                                self.create_automation_lane(
+                                    AutomationTarget::TrackGain { track: track.id },
+                                    tr_fmt(
+                                        TextKey::PanelMixerTrackVolumeLane,
+                                        &[("track", track.name.as_str())],
+                                    ),
+                                    -60.0,
+                                    24.0,
+                                    0.0,
+                                    "dB",
+                                    gain,
+                                );
+                            }
+                        });
+                    });
+
+                    mixer_strip_divider(ui, inner_w);
+
+                    // 7. M / S / R toggle chips
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        let can_arm =
+                            matches!(track.kind, TrackKind::Audio | TrackKind::Instrument);
+                        let chip_w = if can_arm { 26.0 } else { 40.0 };
+                        if mixer_toggle_chip(ui, "M", track.muted, theme::palette::MUTE, chip_w)
+                            .on_hover_text(tr(TextKey::UiTimelineMenuMute))
+                            .clicked()
+                        {
+                            track.muted = !track.muted;
+                        }
+                        if mixer_toggle_chip(ui, "S", track.solo, theme::palette::SOLO, chip_w)
+                            .on_hover_text(tr(TextKey::UiTimelineMenuSolo))
+                            .clicked()
+                        {
+                            track.solo = !track.solo;
+                        }
+                        if can_arm
+                            && mixer_toggle_chip(
+                                ui,
+                                "R",
+                                track.armed,
+                                theme::palette::DANGER,
+                                chip_w,
+                            )
+                            .on_hover_text(tr(TextKey::UiTimelineMenuArm))
+                            .clicked()
+                        {
+                            track.armed = !track.armed;
+                        }
+                    });
+                });
+            });
+
+        // 4px track color accent bar along the top edge
+        let rect = frame.response.rect;
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + 4.0)),
+            CornerRadius {
+                nw: theme::radius::PANEL,
+                ne: theme::radius::PANEL,
+                sw: 0,
+                se: 0,
+            },
+            accent,
+        );
+
+        let track_changed = track.gain_db != original.gain_db
+            || track.pan != original.pan
+            || track.muted != original.muted
+            || track.solo != original.solo
+            || track.armed != original.armed;
+        if track_changed {
+            let id = track.id;
+            let gain = track.gain_db;
+            let pan = track.pan;
+            let muted = track.muted;
+            let solo = track.solo;
+            let armed = track.armed;
+            let _ = self.history.edit(tr(TextKey::PanelHistoryMix), |project| {
+                if let Some(slot) = project.track_mut(id) {
+                    slot.gain_db = gain;
+                    slot.pan = pan;
+                    slot.muted = muted;
+                    slot.solo = solo;
+                    slot.armed = armed;
+                }
+                Ok(())
+            });
+            self.rebuild_snapshot();
+        }
+    }
+
+    fn show_mixer_fx_area(
+        &mut self,
+        ui: &mut egui::Ui,
+        target: EffectTarget,
+        instrument: Option<(klyntone_core::TrackId, Option<&EffectSlot>)>,
+        effects: &[EffectSlot],
+        height: f32,
+    ) {
+        let width = ui.available_width();
+        let salt = match target {
+            EffectTarget::Master => ("mixer_fx_master", None),
+            EffectTarget::Track(id) | EffectTarget::Instrument(id) => ("mixer_fx_track", Some(id)),
+        };
+        let mut open_editor: Option<(EffectTarget, PluginSlotId)> = None;
+        let mut toggle_bypass: Option<(PluginSlotId, bool)> = None;
+        let mut open_picker: Option<PluginPickerTarget> = None;
+
+        Frame::new()
+            .fill(theme::palette::N0)
+            .corner_radius(CornerRadius::same(theme::radius::CONTROL))
+            .inner_margin(egui::Margin::symmetric(3, 2))
+            .show(ui, |ui| {
+                ui.set_width((width - 6.0).max(40.0));
+                ui.set_height((height - 4.0).max(18.0));
+                egui::ScrollArea::vertical()
+                    .id_salt(salt)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let pill_w = ui.available_width();
+
+                        if let Some((track_id, inst)) = instrument {
+                            if let Some(slot) = inst {
+                                let resp = mixer_fx_pill(ui, &slot.name, false, true, pill_w)
+                                    .on_hover_text(&slot.name);
+                                if resp.clicked() {
+                                    open_editor =
+                                        Some((EffectTarget::Instrument(track_id), slot.id));
+                                }
+                            } else if mixer_add_fx_button(ui, "+ VSTi", pill_w)
+                                .on_hover_text(tr(TextKey::PanelInspectorAddVsti))
+                                .clicked()
+                            {
+                                open_picker = Some(PluginPickerTarget::Instrument(track_id));
+                            }
+                        }
+
+                        for slot in effects {
+                            let resp = mixer_fx_pill(ui, &slot.name, slot.bypassed, false, pill_w)
+                                .on_hover_text(format!(
+                                    "{} ({})",
+                                    slot.name,
+                                    tr(TextKey::PanelEffectsBypass)
+                                ));
+                            if resp.clicked() {
+                                open_editor = Some((target, slot.id));
+                            } else if resp.secondary_clicked() {
+                                toggle_bypass = Some((slot.id, !slot.bypassed));
+                            }
+                        }
+
+                        if mixer_add_fx_button(ui, "+ FX", pill_w)
+                            .on_hover_text(match target {
+                                EffectTarget::Master => tr(TextKey::PanelMixerAddMasterEffect),
+                                EffectTarget::Track(_) | EffectTarget::Instrument(_) => {
+                                    tr(TextKey::PanelInspectorAddEffectBtn)
+                                }
+                            })
+                            .clicked()
+                        {
+                            open_picker = Some(match target {
+                                EffectTarget::Track(track_id) => {
+                                    PluginPickerTarget::TrackInserts(track_id)
+                                }
+                                EffectTarget::Instrument(_) | EffectTarget::Master => {
+                                    PluginPickerTarget::MasterInserts
+                                }
+                            });
+                        }
+                    });
+            });
+
+        if let Some((editor_target, slot_id)) = open_editor {
+            self.effect_editor = Some(EffectEditorState {
+                target: editor_target,
+                slot_id,
+            });
+        }
+        if let Some((slot_id, bypassed)) = toggle_bypass {
+            self.set_effect_bypassed(target, slot_id, bypassed);
+        }
+        if let Some(picker_target) = open_picker {
+            self.open_plugin_picker(picker_target);
+        }
+    }
+
+    fn mixer_track_output_compact(
+        &mut self,
+        ui: &mut egui::Ui,
+        track_id: klyntone_core::TrackId,
+        output: Option<klyntone_core::TrackId>,
+        width: f32,
+    ) {
+        let project = self.history.project();
+        let buses: Vec<(klyntone_core::TrackId, String)> = project
+            .tracks
+            .iter()
+            .filter(|track| track.kind == TrackKind::Bus)
+            .filter(|track| {
+                track.id != track_id && !project.would_create_route_cycle(track_id, Some(track.id))
+            })
+            .map(|track| (track.id, track.name.clone()))
+            .collect();
+        let current_label = output
+            .and_then(|id| project.track(id))
+            .map(|track| track.name.clone())
+            .unwrap_or_else(|| tr(TextKey::PanelMixerMasterSection).to_string());
+        let mut chosen = output;
+        let selected = elide_text(
+            ui,
+            &current_label,
+            theme::font_ui(10.0),
+            (width - 26.0).max(20.0),
+        );
+        egui::ComboBox::from_id_salt(("mixer_track_output", track_id))
+            .selected_text(
+                RichText::new(selected)
+                    .font(theme::font_ui(10.0))
+                    .color(theme::palette::N8),
+            )
+            .width(width)
+            .truncate()
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, None, tr(TextKey::PanelMixerMasterSection));
+                for (id, name) in &buses {
+                    ui.selectable_value(&mut chosen, Some(*id), name);
+                }
+            });
+        if chosen != output {
+            let result = self
+                .history
+                .edit(tr(TextKey::PanelHistoryChangeOutput), |project| {
+                    project.set_track_output(track_id, chosen)
+                });
+            match result {
+                Ok(()) => self.restart_audio_preserving_transport(),
+                Err(error) => {
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusInvalidRouting,
+                        &[("error", err_text.as_str())],
+                    ));
+                }
+            }
         }
     }
 
@@ -9030,6 +9420,7 @@ impl KlyntoneApp {
         }
     }
 
+    #[cfg(test)]
     fn paint_master_meter(ui: &mut egui::Ui, peaks: (f32, f32)) {
         let width = ui.available_width().clamp(48.0, 160.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 18.0), Sense::hover());
@@ -11882,7 +12273,7 @@ impl KlyntoneApp {
             });
     }
 
-    /// Bottom-right notifications from §7.16, stacked newest at the bottom.
+    /// Bottom-left single-slot notification (§7.16).
     fn show_toasts(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.toasts
@@ -11903,7 +12294,7 @@ impl KlyntoneApp {
         };
         egui::Area::new(egui::Id::unique("klyntone-toasts"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -32.0))
+            .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(16.0, -32.0))
             .show(ctx, |ui| {
                 ui.set_width(320.0);
                 for toast in toasts.iter().rev() {
@@ -13794,6 +14185,53 @@ fn toast_kind_for(message: &str) -> ToastKind {
     } else {
         ToastKind::Info
     }
+}
+
+/// Filters out routine, self-evident status bar messages so floating toasts
+/// only surface errors, warnings, and meaningful completed actions (saves,
+/// exports, imports, scans, renders, installs).
+fn should_show_toast(message: &str, kind: ToastKind) -> bool {
+    if matches!(kind, ToastKind::Error | ToastKind::Warning) {
+        return true;
+    }
+
+    let exact_milestones = [
+        TextKey::PanelStatusProjectSaved,
+        TextKey::PanelStatusAudioImported,
+        TextKey::PanelStatusRecordingAdded,
+        TextKey::PanelStatusPluginsScanned,
+        TextKey::PanelStatusSampleApplied,
+        TextKey::PanelStatusPluginApplied,
+        TextKey::PanelStatusVstiRendered,
+        TextKey::AppSettingsSaved,
+        TextKey::PanelBridgePrefixSaved,
+        TextKey::PanelSetupNothingMissing,
+    ];
+    if exact_milestones.iter().any(|&key| message == tr(key)) {
+        return true;
+    }
+
+    let folded = search_fold(message);
+    [
+        "exportado",
+        "exported",
+        "exporte",
+        "已导出",
+        "guardado en",
+        "saved to",
+        "enregistre dans",
+        "已保存到",
+        "recuperad",
+        "recovered",
+        "recupere",
+        "已恢复",
+        "instalad",
+        "installed",
+        "installe",
+        "已安装",
+    ]
+    .iter()
+    .any(|needle| folded.contains(needle))
 }
 
 /// 28px uppercase group header used inside the palette (§7.15).
@@ -15763,8 +16201,14 @@ fn vertical_fader(
 }
 
 /// 6px vertical channel meter from §7.10: green → amber → red bands.
+#[cfg(test)]
 fn vertical_meter(ui: &mut egui::Ui, peak: f32, height: f32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(6.0, height), Sense::hover());
+    vertical_meter_slim(ui, peak, height, 6.0)
+}
+
+/// Vertical channel meter with configurable bar width: green → amber → red bands.
+fn vertical_meter_slim(ui: &mut egui::Ui, peak: f32, height: f32, width: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(2), theme::palette::N0);
     if ui.is_rect_visible(rect) {
@@ -15791,6 +16235,220 @@ fn vertical_meter(ui: &mut egui::Ui, peak: f32, height: f32) -> egui::Response {
             }
         }
     }
+    response
+}
+
+fn mixer_strip_divider(ui: &mut egui::Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 2.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.left(), rect.center().y),
+            egui::pos2(rect.right(), rect.center().y),
+        ],
+        Stroke::new(1.0, theme::palette::N4),
+    );
+}
+
+/// Compact 20×20 bipolar rotary pan knob for vertical mixer strips.
+/// Drag vertically or horizontally to adjust (-1.0..=1.0); double-click resets to center.
+fn mixer_pan_knob(ui: &mut egui::Ui, pan: &mut f32) -> egui::Response {
+    let size = 20.0;
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(size, size), Sense::click_and_drag());
+    let mut value = pan.clamp(-1.0, 1.0);
+    let old = value;
+
+    if response.dragged() {
+        let delta = response.drag_delta();
+        let fine = if ui.input(|i| i.modifiers.shift) {
+            0.25
+        } else {
+            1.0
+        };
+        value = (value + (delta.x - delta.y) * 0.012 * fine).clamp(-1.0, 1.0);
+    }
+    if response.double_clicked() {
+        value = 0.0;
+    }
+    if (value - old).abs() > f32::EPSILON {
+        *pan = value;
+        response.mark_changed();
+    }
+
+    let painter = ui.painter();
+    let center = rect.center();
+    let radius = size * 0.46;
+    painter.circle_filled(center, radius, theme::palette::N3);
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(
+            1.2,
+            if response.hovered() || response.dragged() {
+                theme::palette::A500
+            } else {
+                theme::palette::N5
+            },
+        ),
+    );
+    // Angle: -135 deg (L) .. 0 deg (up/center) .. +135 deg (R)
+    let angle = -std::f32::consts::FRAC_PI_2 + value * (135.0_f32.to_radians());
+    let tip = egui::pos2(
+        center.x + angle.cos() * (radius - 2.0),
+        center.y + angle.sin() * (radius - 2.0),
+    );
+    painter.line_segment(
+        [center, tip],
+        Stroke::new(
+            1.8,
+            if value.abs() < 0.02 {
+                theme::palette::N9
+            } else {
+                theme::palette::A500
+            },
+        ),
+    );
+    response
+}
+
+fn format_pan_short(pan: f32) -> String {
+    let pct = (pan.clamp(-1.0, 1.0) * 100.0).round() as i32;
+    if pct.abs() < 2 {
+        "C".to_string()
+    } else if pct < 0 {
+        format!("L{}", -pct)
+    } else {
+        format!("R{pct}")
+    }
+}
+
+/// Compact clickable pill representing an effect or instrument slot in a vertical mixer strip.
+fn mixer_fx_pill(
+    ui: &mut egui::Ui,
+    name: &str,
+    bypassed: bool,
+    is_instrument: bool,
+    width: f32,
+) -> egui::Response {
+    let height = 16.0;
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width.max(32.0), height), Sense::click());
+    let painter = ui.painter();
+    let fill = if bypassed {
+        theme::palette::N1
+    } else if is_instrument {
+        theme::palette::A500.gamma_multiply(0.22)
+    } else if response.hovered() {
+        theme::palette::N3
+    } else {
+        theme::palette::N2
+    };
+    let stroke = if is_instrument && !bypassed {
+        theme::palette::A500.gamma_multiply(0.65)
+    } else if response.hovered() {
+        theme::palette::N6
+    } else {
+        theme::palette::N4
+    };
+    painter.rect_filled(rect, CornerRadius::same(3), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    let dot_color = if bypassed {
+        theme::palette::N6
+    } else if is_instrument {
+        theme::palette::A500
+    } else {
+        theme::palette::SUCCESS
+    };
+    painter.circle_filled(
+        egui::pos2(rect.left() + 6.0, rect.center().y),
+        2.3,
+        dot_color,
+    );
+    let label = elide_text(
+        ui,
+        name,
+        theme::font_ui(9.5),
+        (rect.width() - 15.0).max(12.0),
+    );
+    painter.text(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        theme::font_ui(9.5),
+        if bypassed {
+            theme::palette::N6
+        } else {
+            theme::palette::N9
+        },
+    );
+    response
+}
+
+fn mixer_add_fx_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width.max(32.0), 15.0), Sense::click());
+    let painter = ui.painter();
+    let fill = if response.hovered() {
+        theme::palette::N3
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect_filled(rect, CornerRadius::same(3), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, theme::palette::N4),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        theme::font_ui(9.5),
+        if response.hovered() {
+            theme::palette::N9
+        } else {
+            theme::palette::N7
+        },
+    );
+    response
+}
+
+/// Compact M / S / R toggle button for vertical mixer strips.
+fn mixer_toggle_chip(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    active_color: Color32,
+    width: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 20.0), Sense::click());
+    let painter = ui.painter();
+    let fill = if active {
+        active_color
+    } else if response.hovered() {
+        theme::palette::N4
+    } else {
+        theme::palette::N3
+    };
+    let text_color = if active {
+        theme::palette::N0
+    } else {
+        theme::palette::N8
+    };
+    painter.rect_filled(rect, CornerRadius::same(theme::radius::CONTROL), fill);
+    painter.text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        theme::font_ui_semibold(10.5),
+        text_color,
+    );
     response
 }
 
@@ -16298,6 +16956,7 @@ mod tests {
         // Both the startup path and the menu/shortcut path use this decision.
         for previous in [
             BottomDockTab::Video,
+            BottomDockTab::Mixer,
             BottomDockTab::PianoRoll,
             BottomDockTab::Keyboard,
         ] {
@@ -17839,6 +18498,80 @@ mod tests {
                 app.show_command_palette(ui.ctx());
             });
             output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn toasts_filter_routine_messages_and_replace_instead_of_stacking() {
+        let ctx = egui::Context::default();
+        let mut app = KlyntoneApp::new_for_ui_test(&ctx, Settings::default(), Language::Es, false);
+
+        // Routine, self-evident actions stay in the status bar and do not pop up toasts.
+        app.set_status(tr(TextKey::AppCmdUndo));
+        assert!(app.toasts.is_empty());
+        app.set_status(tr(TextKey::AppCmdRedo));
+        assert!(app.toasts.is_empty());
+        app.set_status(tr(TextKey::PanelStatusClipDeleted));
+        assert!(app.toasts.is_empty());
+        app.set_status(tr(TextKey::PanelStatusAudioEngineStarted));
+        assert!(app.toasts.is_empty());
+
+        // Relevant milestones, warnings, and errors produce a single toast that replaces the previous one.
+        app.set_status(tr(TextKey::PanelStatusProjectSaved));
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].text, tr(TextKey::PanelStatusProjectSaved));
+
+        app.set_status("Error al exportar el audio");
+        assert_eq!(app.toasts.len(), 1);
+        assert_eq!(app.toasts[0].kind, ToastKind::Error);
+        assert_eq!(app.toasts[0].text, "Error al exportar el audio");
+    }
+
+    #[test]
+    fn mixer_bottom_dock_height_does_not_grow_across_frames() {
+        let ctx = egui::Context::default();
+        let settings = Settings {
+            bottom_dock_tab: BottomDockTab::Mixer,
+            video_panel_size: 260.0,
+            ..Default::default()
+        };
+        let mut app = KlyntoneApp::new_for_ui_test(&ctx, settings, Language::Es, false);
+        app.add_track(TrackKind::Audio, false);
+        app.add_track(TrackKind::Instrument, false);
+        app.add_track(TrackKind::Bus, false);
+
+        let mut heights = Vec::new();
+        for _ in 0..8 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            let mut dock_height = 0.0_f32;
+            let mut output = ctx.run_ui(input, |ui| {
+                let before_h = ui.available_height();
+                app.show_bottom_dock(ui);
+                dock_height = before_h - ui.available_height();
+                egui::CentralPanel::default().show(ui, |_ui| {});
+            });
+            output.textures_delta.clear();
+            heights.push(dock_height);
+        }
+
+        // After the initial layout settle frame, the dock height must remain
+        // completely stable across subsequent frames (no vertical feedback loop).
+        let settled = heights[2];
+        assert!(
+            (MIN_BOTTOM_DOCK_HEIGHT..=300.0).contains(&settled),
+            "unexpected initial dock height: {heights:?}"
+        );
+        for (frame, &h) in heights.iter().enumerate().skip(2) {
+            assert!(
+                (h - settled).abs() < 0.5,
+                "bottom dock grew vertically at frame {frame}: {heights:?}"
+            );
         }
     }
 }
