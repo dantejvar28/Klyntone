@@ -18503,6 +18503,9 @@ mod tests {
 
     #[test]
     fn toasts_filter_routine_messages_and_replace_instead_of_stacking() {
+        let _lock = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = LangResetGuard::new();
+
         let ctx = egui::Context::default();
         let mut app = KlyntoneApp::new_for_ui_test(&ctx, Settings::default(), Language::Es, false);
 
@@ -18529,6 +18532,9 @@ mod tests {
 
     #[test]
     fn mixer_bottom_dock_height_does_not_grow_across_frames() {
+        let _lock = LANG_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = LangResetGuard::new();
+
         let ctx = egui::Context::default();
         let settings = Settings {
             bottom_dock_tab: BottomDockTab::Mixer,
