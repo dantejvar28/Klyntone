@@ -26,7 +26,7 @@ Current implementation status: Phases **F0–F3 complete**; **F4–F7 partial**.
 
 ## 2. Workspace Architecture
 
-`Cargo.toml` defines a Rust 2024 workspace (`resolver = "3"`, version `0.1.2`) composed of 13 crates:
+`Cargo.toml` defines a Rust 2024 workspace (`resolver = "3"`, version `0.1.3`) composed of 13 crates:
 
 | Crate | Role |
 | --- | --- |

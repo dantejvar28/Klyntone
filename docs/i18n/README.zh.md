@@ -20,7 +20,7 @@
 ---
 
 > [!NOTE]
-> **版本发布（`v0.1.2`）** — 包含 VST3 参数实时刷新与 `Klyntone Orchestra` 可读乐器名称、悬浮式 **Klyntone AI** 助手（按项目保存对话历史、独立推理强度选择器、提供方图标、ACP 登录）、**`klyntone-mcp`** 及**多核并行音轨 DSP 渲染**！**Windows（MSI 安装包与便携 ZIP）**、**Linux（AppImage）** 及 **Arch Linux（`.pkg.tar.zst`）** 预编译包均可在 **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.2)** 下载。如有任何问题或建议，欢迎提交 [Issue](https://github.com/dantejvar28/Klyntone/issues)。
+> **版本发布（`v0.1.3`）** — 新增**底部停靠栏垂直混音台**（左侧固定 Master 通道与可横向滚动的垂直轨道条，含 FX 胶囊、路由、声像旋钮、推子与双柱电平表）、**左下角非堆叠精准通知弹窗**以及**严格按工程隔离的 AI 对话持久化**，并包含 **Klyntone AI**、**`klyntone-mcp`** 与**多核并行音轨 DSP 渲染**！**Windows（MSI 安装包与便携 ZIP）**、**Linux（AppImage）** 及 **Arch Linux（`.pkg.tar.zst`）** 预编译包均可在 **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.3)** 下载。如有任何问题或建议，欢迎提交 [Issue](https://github.com/dantejvar28/Klyntone/issues)。
 
 Klyntone 专为在原生桌面工作区中协同编辑视频与音频而设计：导入视频后，在多轨时间轴中同步预览画面，使用内置或第三方插件精细混音，并直接导出纯音频或带有全新混音的原视频。
 

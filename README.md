@@ -20,7 +20,7 @@
 ---
 
 > [!NOTE]
-> **Release `v0.1.2`** — Includes VST3 `nice-plug` parameter flushing & human-readable `Klyntone Orchestra` instrument labels, the floating **Klyntone AI** assistant (per-project chat history, separate reasoning effort selector, provider logos, ACP login), **`klyntone-mcp`**, and **parallel multi-core track DSP rendering**! Prebuilt binaries for **Windows (MSI & portable ZIP)**, **Linux (AppImage)**, and **Arch Linux (`.pkg.tar.zst`)** are available on **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.2)**. If you run into any issues or have feedback, feel free to open an [issue](https://github.com/dantejvar28/Klyntone/issues).
+> **Release `v0.1.3`** — Introduces the new **vertical bottom-dock Mixer** (pinned left Master strip, horizontal-scrolling channel strips with FX pills, routing, pan knob, faders & dual meters), **bottom-left relevant-only toast notifications**, and **strictly per-project AI chat persistence** alongside VST3 parameter flushing, **Klyntone AI**, **`klyntone-mcp`**, and **parallel multi-core track DSP rendering**! Prebuilt binaries for **Windows (MSI & portable ZIP)**, **Linux (AppImage)**, and **Arch Linux (`.pkg.tar.zst`)** are available on **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.3)**. If you run into any issues or have feedback, feel free to open an [issue](https://github.com/dantejvar28/Klyntone/issues).
 
 Klyntone is designed for editing audio alongside video in a fast, native desktop workspace: import a video, preview it in sync with your multitrack timeline, sculpt your mix with built-in or external plugins, and export standalone audio or the original video with your new mix.
 
