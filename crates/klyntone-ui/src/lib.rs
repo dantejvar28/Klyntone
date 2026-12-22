@@ -9,6 +9,7 @@ pub mod eq_editor;
 pub mod gradient;
 pub mod icons;
 pub mod knob;
+pub mod markdown;
 pub mod piano_roll;
 pub mod sample_editor;
 pub mod theme;
@@ -19,8 +20,8 @@ pub mod zoom;
 
 pub use agent_panel::{
     AgentChatEntry, AgentPanel, AgentPanelAction, AgentPanelState, AgentSettingsDraft,
-    PendingApproval, PresetOption, ProviderOption, SavedThreadSummary, ToolCallCardState,
-    ToolCallStatus,
+    AgentWorkspaceTab, PendingApproval, PresetOption, ProjectTrackBrief, ProviderOption,
+    SavedThreadSummary, SttSettingsDraft, ToolCallCardState, ToolCallStatus, VoiceCaptureUiMode,
 };
 pub use eq_editor::{
     EqBandValues, EqEditor, EqEditorResponse, EqEditorState, EqParamIds, band_param_ids,

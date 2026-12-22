@@ -24,6 +24,7 @@ pub(crate) use klyntone_audio::{plugin_instances, plugin_state, project_processo
 mod screen_keyboard;
 mod settings;
 mod setup_check;
+mod voice_capture;
 #[cfg(target_os = "linux")]
 mod windows_bridge;
 #[cfg(not(target_os = "linux"))]

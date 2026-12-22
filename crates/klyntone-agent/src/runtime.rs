@@ -22,6 +22,13 @@ use crate::tools_bridge::{SharedToolExecutor, TurnToolExecutor};
 
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
+/// Progress/completion event emitted by [`AgentRuntime::download_whisper_model_async`].
+#[derive(Debug)]
+pub enum WhisperDownloadEvent {
+    Progress(f32),
+    Finished(AgentResult<PathBuf>),
+}
+
 struct BusyGuard {
     busy: Arc<AtomicBool>,
     active_backend: Arc<StdMutex<Option<Arc<dyn AgentBackend>>>>,
@@ -369,6 +376,45 @@ impl AgentRuntime {
                 rx
             }
         }
+    }
+
+    /// Transcribes mono `f32` audio asynchronously using the active [`crate::SttConfig`].
+    pub fn transcribe_audio_async(
+        &self,
+        samples: Vec<f32>,
+        sample_rate: u32,
+    ) -> std::sync::mpsc::Receiver<AgentResult<String>> {
+        let stt_cfg = self.config.stt.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.tokio_rt.spawn(async move {
+            let result = crate::stt::transcribe_audio(&samples, sample_rate, &stt_cfg).await;
+            let _ = tx.send(result);
+        });
+        rx
+    }
+
+    /// Downloads a local Whisper GGML model (`tiny`, `base`, `small`) asynchronously,
+    /// streaming progress updates (`0.0..=1.0`) and final result over an mpsc channel.
+    pub fn download_whisper_model_async(
+        &self,
+        model_name: String,
+    ) -> std::sync::mpsc::Receiver<WhisperDownloadEvent> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.tokio_rt.spawn(async move {
+            let tx_prog = tx.clone();
+            let result =
+                crate::stt::download_whisper_model(&model_name, move |downloaded, total| {
+                    if let Some(total) = total
+                        && total > 0
+                    {
+                        let pct = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
+                        let _ = tx_prog.send(WhisperDownloadEvent::Progress(pct));
+                    }
+                })
+                .await;
+            let _ = tx.send(WhisperDownloadEvent::Finished(result));
+        });
+        rx
     }
 
     /// Resolves the configured ACP executable for `provider` if present in

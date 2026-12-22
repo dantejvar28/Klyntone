@@ -64,6 +64,8 @@ pub struct Settings {
     pub export: ExportSettings,
     /// Selected interface language (`None` triggers the first-run picker).
     pub language: Option<Language>,
+    /// Whether the Klyntone AI workspace is docked permanently inside the DAW.
+    pub agent_docked: bool,
 }
 
 impl Default for Settings {
@@ -96,6 +98,7 @@ impl Default for Settings {
             recent_projects: Vec::new(),
             export: ExportSettings::default(),
             language: None,
+            agent_docked: false,
         }
     }
 }

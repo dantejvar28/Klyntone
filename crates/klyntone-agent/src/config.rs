@@ -404,6 +404,42 @@ impl MusicalPreset {
     }
 }
 
+/// Supported Speech-to-Text (STT) transcription backends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SttBackendKind {
+    #[default]
+    LocalWhisper,
+    OpenAiCompatible,
+}
+
+/// Configuration for Klyntone's dual-mode Speech-to-Text (STT) engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SttConfig {
+    pub backend: SttBackendKind,
+    pub whisper_model: String,
+    pub whisper_binary_path: Option<String>,
+    pub api_base_url: String,
+    pub api_model: String,
+    pub api_key_override: Option<String>,
+    pub language: String,
+}
+
+impl Default for SttConfig {
+    fn default() -> Self {
+        Self {
+            backend: SttBackendKind::LocalWhisper,
+            whisper_model: "base".to_string(),
+            whisper_binary_path: None,
+            api_base_url: "https://api.openai.com/v1".to_string(),
+            api_model: "whisper-1".to_string(),
+            api_key_override: None,
+            language: "auto".to_string(),
+        }
+    }
+}
+
 /// Persisted agent configuration (never contains API keys or secrets).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentConfig {
@@ -413,6 +449,8 @@ pub struct AgentConfig {
     pub approval_mode: ApprovalMode,
     pub musical_preset: MusicalPreset,
     pub max_tool_rounds: usize,
+    #[serde(default)]
+    pub stt: SttConfig,
 }
 
 impl Default for AgentConfig {
@@ -429,6 +467,7 @@ impl Default for AgentConfig {
             approval_mode: ApprovalMode::Auto,
             musical_preset: MusicalPreset::General,
             max_tool_rounds: DEFAULT_MAX_TOOL_ROUNDS,
+            stt: SttConfig::default(),
         }
     }
 }

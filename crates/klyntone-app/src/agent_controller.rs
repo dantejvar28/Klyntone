@@ -9,23 +9,30 @@ use std::time::Duration;
 use klyntone_agent::{
     AgentConfig, AgentError, AgentEvent, AgentRuntime, ApprovalMode, ApprovalSender,
     ChatHistoryStore, ChatMessage, CredentialStore, ModelInfo, MusicalPreset, PersistedChatThread,
-    ProjectChatHistory, ProviderConfig, ProviderKind, now_unix_secs, project_storage_key,
+    ProjectChatHistory, ProviderConfig, ProviderKind, SttBackendKind, WhisperDownloadEvent,
+    detect_whisper_binary, now_unix_secs, project_storage_key, whisper_model_path,
 };
 use klyntone_agent_tools::SelectionContext;
 use klyntone_core::{Project, TrackKind};
+use klyntone_dsp::hum_to_midi::{HumConfig, analyze_hum, format_hum_for_agent_prompt};
 use klyntone_i18n::{Language, TextKey, tr, tr_fmt, tr_lang_fmt};
 use klyntone_mcp::{HeadlessExecutor, LiveIpcExecutor, LiveSessionInfo};
 use klyntone_ui::{
-    AgentChatEntry, AgentPanelAction, AgentPanelState, ProviderOption, SavedThreadSummary,
-    ToolCallCardState, ToolCallStatus,
+    AgentChatEntry, AgentPanelAction, AgentPanelState, ProjectTrackBrief, ProviderOption,
+    SavedThreadSummary, ToolCallCardState, ToolCallStatus, VoiceCaptureUiMode,
 };
 use serde_json::Value;
 
+use crate::voice_capture::{CapturePurpose, CapturedAudio, VoiceCaptureHandle};
+
 /// Side-effect flags returned by [`AgentController::handle_actions`] for `KlyntoneApp`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ControllerOutcome {
     pub close_panel: bool,
     pub request_undo: bool,
+    pub toggle_dock_mode: bool,
+    pub toggle_preview_playback: bool,
+    pub update_input_device: Option<Option<String>>,
 }
 
 struct PendingModelRefresh {
@@ -33,6 +40,8 @@ struct PendingModelRefresh {
     rx: Receiver<klyntone_agent::AgentResult<Vec<ModelInfo>>>,
     silent: bool,
 }
+
+type HumAnalysisResult = Result<(String, usize, String), String>;
 
 /// Manages the lifecycle of `AgentRuntime`, streaming events, approval senders,
 /// DAW context extraction, and panel state.
@@ -52,6 +61,13 @@ pub struct AgentController {
     active_thread_id: Option<String>,
     pending_restore_thread: Option<PersistedChatThread>,
     context_summary: String,
+    preferred_input_device: Option<String>,
+    project_bpm: f64,
+    voice_capture: Option<VoiceCaptureHandle>,
+    stt_rx: Option<Receiver<klyntone_agent::AgentResult<String>>>,
+    hum_rx: Option<Receiver<HumAnalysisResult>>,
+    whisper_download_rx: Option<Receiver<WhisperDownloadEvent>>,
+    whisper_downloading_model: Option<String>,
 }
 
 impl AgentController {
@@ -113,6 +129,13 @@ impl AgentController {
             active_thread_id: None,
             pending_restore_thread: None,
             context_summary: String::new(),
+            preferred_input_device: None,
+            project_bpm: 120.0,
+            voice_capture: None,
+            stt_rx: None,
+            hum_rx: None,
+            whisper_download_rx: None,
+            whisper_downloading_model: None,
         };
         controller.maybe_auto_refresh_active_provider();
         controller
@@ -146,6 +169,13 @@ impl AgentController {
             active_thread_id: None,
             pending_restore_thread: None,
             context_summary: String::new(),
+            preferred_input_device: None,
+            project_bpm: 120.0,
+            voice_capture: None,
+            stt_rx: None,
+            hum_rx: None,
+            whisper_download_rx: None,
+            whisper_downloading_model: None,
         }
     }
 
@@ -381,6 +411,113 @@ impl AgentController {
         self.state.set_context_chips(chips);
         self.state.can_undo = can_undo;
         self.context_summary = summary;
+        self.project_bpm = project.tempo.bpm;
+        self.state.project_name = project.name.clone();
+        self.state.project_tempo_bpm = project.tempo.bpm;
+        self.state.project_time_sig = format!(
+            "{}/{}",
+            project.tempo.time_sig_num, project.tempo.time_sig_den
+        );
+        self.state.project_tracks_summary = project
+            .tracks
+            .iter()
+            .map(|track| ProjectTrackBrief {
+                name: track.name.clone(),
+                kind: match track.kind {
+                    TrackKind::Audio => "Audio",
+                    TrackKind::Instrument => "Inst",
+                    TrackKind::Bus => "Bus",
+                    TrackKind::Video => "Video",
+                }
+                .to_string(),
+                fx_count: track.effects.len() + usize::from(track.instrument.is_some()),
+                muted: track.muted,
+                solo: track.solo,
+                selected: selection.selected_track_id == Some(track.id),
+            })
+            .collect();
+    }
+
+    /// Updates the preferred audio input device name used for STT and Hum-to-MIDI.
+    pub fn sync_input_device(&mut self, device: Option<&str>) {
+        let next = device.map(ToString::to_string);
+        if self.preferred_input_device != next {
+            self.preferred_input_device = next.clone();
+            self.state.stt_draft.selected_input_device = next;
+        }
+        if self.state.stt_draft.input_devices.is_empty() && self.persist_config {
+            self.state.stt_draft.input_devices = VoiceCaptureHandle::list_input_devices();
+        }
+    }
+
+    fn finish_voice_capture(&mut self, captured: CapturedAudio) {
+        self.state.voice_level = 0.0;
+        self.state.voice_elapsed_secs = 0.0;
+        if captured.samples.is_empty() || captured.duration_secs < 0.15 {
+            self.state.voice_mode = VoiceCaptureUiMode::Idle;
+            self.state
+                .set_notice("Grabación demasiado corta; intentá de nuevo.", true);
+            return;
+        }
+        match captured.purpose {
+            CapturePurpose::SpeechToText => {
+                let Some(rt) = &self.runtime else {
+                    self.state.voice_mode = VoiceCaptureUiMode::Idle;
+                    self.state.set_notice(
+                        tr(TextKey::AppAgentErrRuntimeInitializing).to_string(),
+                        true,
+                    );
+                    return;
+                };
+                self.state.voice_mode = VoiceCaptureUiMode::Transcribing;
+                self.stt_rx =
+                    Some(rt.transcribe_audio_async(captured.samples, captured.sample_rate));
+            }
+            CapturePurpose::HumToMidi => {
+                self.state.voice_mode = VoiceCaptureUiMode::AnalyzingHum;
+                let bpm = self.project_bpm.clamp(20.0, 300.0);
+                let context_hint =
+                    (!self.context_summary.is_empty()).then(|| self.context_summary.clone());
+                let (tx, rx) = mpsc::channel();
+                self.hum_rx = Some(rx);
+                std::thread::Builder::new()
+                    .name("klyntone-hum-analyze".to_string())
+                    .spawn(move || {
+                        let cfg = HumConfig {
+                            sample_rate: captured.sample_rate,
+                            bpm,
+                            ..HumConfig::default()
+                        };
+                        let analysis = analyze_hum(&captured.samples, &cfg);
+                        let res = if analysis.notes.is_empty() {
+                            Err("No se detectó ninguna melodía clara en el tarareo. Probá acercarte al micrófono o tararear un poco más fuerte.".to_string())
+                        } else {
+                            let note_count = analysis.notes.len();
+                            let key_label = analysis.estimated_key.label();
+                            let prompt = format_hum_for_agent_prompt(
+                                &analysis,
+                                context_hint.as_deref(),
+                            );
+                            Ok((prompt, note_count, key_label))
+                        };
+                        let _ = tx.send(res);
+                    })
+                    .ok();
+            }
+        }
+    }
+
+    fn send_user_prompt(&mut self, prompt: String) {
+        let Some(rt) = &self.runtime else {
+            self.state
+                .on_error(tr(TextKey::AppAgentErrRuntimeInitializing).to_string());
+            return;
+        };
+        self.state.begin_user_turn(prompt.clone());
+        let context = (!self.context_summary.is_empty()).then(|| self.context_summary.clone());
+        if let Err(err) = rt.send_prompt(prompt, context) {
+            self.state.on_error(err.to_string());
+        }
     }
 
     /// Polls background initialization, model refresh, and streaming `AgentEvent`s.
@@ -530,6 +667,137 @@ impl AgentController {
         if is_busy_now || had_events {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
+
+        // Poll active microphone capture (live VU meter + auto-stop on max duration).
+        if let Some(handle) = &self.voice_capture {
+            self.state.voice_level = handle.live_level();
+            self.state.voice_elapsed_secs = handle.elapsed_secs();
+            if handle.is_limit_reached()
+                && let Some(handle) = self.voice_capture.take()
+            {
+                let captured = handle.stop();
+                self.finish_voice_capture(captured);
+            }
+            ctx.request_repaint_after(Duration::from_millis(33));
+        }
+
+        // Poll async Speech-to-Text transcription result.
+        if let Some(rx) = &self.stt_rx {
+            match rx.try_recv() {
+                Ok(Ok(text)) => {
+                    self.stt_rx = None;
+                    self.state.voice_mode = VoiceCaptureUiMode::Idle;
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        self.state
+                            .set_notice("No se detectó voz en la grabación.", true);
+                    } else {
+                        if !self.state.draft_prompt.trim().is_empty()
+                            && !self.state.draft_prompt.ends_with(' ')
+                        {
+                            self.state.draft_prompt.push(' ');
+                        }
+                        self.state.draft_prompt.push_str(trimmed);
+                        self.state.set_notice("Voz transcrita al mensaje.", false);
+                    }
+                    ctx.request_repaint();
+                }
+                Ok(Err(err)) => {
+                    self.stt_rx = None;
+                    self.state.voice_mode = VoiceCaptureUiMode::Idle;
+                    self.state.set_notice(err.to_string(), true);
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.stt_rx = None;
+                    self.state.voice_mode = VoiceCaptureUiMode::Idle;
+                }
+            }
+        }
+
+        // Poll async Hum-to-MIDI DSP analysis result and dispatch to the agent.
+        if let Some(rx) = &self.hum_rx {
+            match rx.try_recv() {
+                Ok(Ok((prompt, note_count, key_label))) => {
+                    self.hum_rx = None;
+                    self.state.voice_mode = VoiceCaptureUiMode::Idle;
+                    self.state.set_notice(
+                        format!(
+                            "Tarareo analizado ({note_count} notas · {key_label}) — convirtiendo con el agente..."
+                        ),
+                        false,
+                    );
+                    self.send_user_prompt(prompt);
+                    ctx.request_repaint();
+                }
+                Ok(Err(err)) => {
+                    self.hum_rx = None;
+                    self.state.voice_mode = VoiceCaptureUiMode::Idle;
+                    self.state.set_notice(err, true);
+                    ctx.request_repaint();
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.hum_rx = None;
+                    self.state.voice_mode = VoiceCaptureUiMode::Idle;
+                }
+            }
+        }
+
+        // Poll async Whisper GGML model download progress.
+        if let Some(rx) = self.whisper_download_rx.take() {
+            let mut keep = true;
+            loop {
+                match rx.try_recv() {
+                    Ok(WhisperDownloadEvent::Progress(pct)) => {
+                        self.state.stt_draft.download_progress = Some(pct);
+                        ctx.request_repaint_after(Duration::from_millis(50));
+                    }
+                    Ok(WhisperDownloadEvent::Finished(Ok(_path))) => {
+                        keep = false;
+                        self.state.stt_draft.download_progress = None;
+                        let model = self
+                            .whisper_downloading_model
+                            .take()
+                            .unwrap_or_else(|| self.state.stt_draft.whisper_model.clone());
+                        self.state.stt_draft.whisper_model_installed =
+                            whisper_model_path(&self.state.stt_draft.whisper_model).is_file();
+                        self.state.set_notice(
+                            format!("Modelo Whisper '{model}' descargado e instalado."),
+                            false,
+                        );
+                        ctx.request_repaint();
+                        break;
+                    }
+                    Ok(WhisperDownloadEvent::Finished(Err(err))) => {
+                        keep = false;
+                        self.state.stt_draft.download_progress = None;
+                        self.whisper_downloading_model = None;
+                        self.state.set_notice(err.to_string(), true);
+                        ctx.request_repaint();
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {
+                        ctx.request_repaint_after(Duration::from_millis(80));
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        keep = false;
+                        self.state.stt_draft.download_progress = None;
+                        self.whisper_downloading_model = None;
+                        break;
+                    }
+                }
+            }
+            if keep {
+                self.whisper_download_rx = Some(rx);
+            }
+        }
     }
 
     /// Executes UI actions emitted by `klyntone_ui::AgentPanel`.
@@ -545,17 +813,7 @@ impl AgentController {
                     outcome.request_undo = true;
                 }
                 AgentPanelAction::SendPrompt(prompt) => {
-                    let Some(rt) = &self.runtime else {
-                        self.state
-                            .on_error(tr(TextKey::AppAgentErrRuntimeInitializing).to_string());
-                        continue;
-                    };
-                    self.state.begin_user_turn(prompt.clone());
-                    let context =
-                        (!self.context_summary.is_empty()).then(|| self.context_summary.clone());
-                    if let Err(err) = rt.send_prompt(prompt, context) {
-                        self.state.on_error(err.to_string());
-                    }
+                    self.send_user_prompt(prompt);
                 }
                 AgentPanelAction::CancelTurn => {
                     if let Some(rt) = &self.runtime {
@@ -847,6 +1105,124 @@ impl AgentController {
                         }
                     }
                 }
+                AgentPanelAction::ToggleVoiceStt => {
+                    if let Some(handle) = self.voice_capture.take() {
+                        let captured = handle.stop();
+                        self.finish_voice_capture(captured);
+                    } else if self.state.voice_mode == VoiceCaptureUiMode::Idle {
+                        match VoiceCaptureHandle::start(
+                            self.preferred_input_device.as_deref(),
+                            CapturePurpose::SpeechToText,
+                            60.0,
+                        ) {
+                            Ok(handle) => {
+                                self.state.voice_device_name = handle.device_name().to_string();
+                                self.voice_capture = Some(handle);
+                                self.state.voice_mode = VoiceCaptureUiMode::RecordingStt;
+                                self.state.voice_level = 0.0;
+                                self.state.voice_elapsed_secs = 0.0;
+                            }
+                            Err(err) => {
+                                self.state.set_notice(err, true);
+                            }
+                        }
+                    }
+                }
+                AgentPanelAction::ToggleHumToMidi => {
+                    if let Some(handle) = self.voice_capture.take() {
+                        let captured = handle.stop();
+                        self.finish_voice_capture(captured);
+                    } else if self.state.voice_mode == VoiceCaptureUiMode::Idle {
+                        match VoiceCaptureHandle::start(
+                            self.preferred_input_device.as_deref(),
+                            CapturePurpose::HumToMidi,
+                            30.0,
+                        ) {
+                            Ok(handle) => {
+                                self.state.voice_device_name = handle.device_name().to_string();
+                                self.voice_capture = Some(handle);
+                                self.state.voice_mode = VoiceCaptureUiMode::RecordingHum;
+                                self.state.voice_level = 0.0;
+                                self.state.voice_elapsed_secs = 0.0;
+                            }
+                            Err(err) => {
+                                self.state.set_notice(err, true);
+                            }
+                        }
+                    }
+                }
+                AgentPanelAction::SaveSttSettings => {
+                    let Some(rt) = &mut self.runtime else {
+                        continue;
+                    };
+                    let draft = &self.state.stt_draft;
+                    let stt = &mut rt.config_mut().stt;
+                    stt.backend = if draft.use_local_whisper {
+                        SttBackendKind::LocalWhisper
+                    } else {
+                        SttBackendKind::OpenAiCompatible
+                    };
+                    stt.whisper_model = draft.whisper_model.trim().to_string();
+                    let bin = draft.whisper_binary_path.trim();
+                    stt.whisper_binary_path = (!bin.is_empty()).then(|| bin.to_string());
+                    let base = draft.api_base_url.trim();
+                    if !base.is_empty() {
+                        stt.api_base_url = base.to_string();
+                    }
+                    let model = draft.api_model.trim();
+                    if !model.is_empty() {
+                        stt.api_model = model.to_string();
+                    }
+                    let key = draft.api_key_input.trim();
+                    if !key.is_empty() {
+                        stt.api_key_override = Some(key.to_string());
+                    }
+                    stt.language = draft.language.trim().to_string();
+                    self.state.stt_draft.api_key_input.clear();
+
+                    let save_res = if self.persist_config {
+                        rt.config().save_default().map(|_| ())
+                    } else {
+                        Ok(())
+                    };
+                    match save_res {
+                        Ok(()) => {
+                            let live = self.state.live_connected;
+                            sync_state_from_config(
+                                &mut self.state,
+                                rt.config(),
+                                rt.credentials(),
+                                live,
+                                Some(rt),
+                            );
+                            self.state
+                                .set_notice("Configuración de Speech-to-Text guardada.", false);
+                        }
+                        Err(err) => {
+                            self.state.set_notice(err.to_string(), true);
+                        }
+                    }
+                }
+                AgentPanelAction::SelectInputDevice(device) => {
+                    self.preferred_input_device = device.clone();
+                    self.state.stt_draft.selected_input_device = device.clone();
+                    outcome.update_input_device = Some(device);
+                }
+                AgentPanelAction::DownloadWhisperModel(model_name) => {
+                    let Some(rt) = &self.runtime else {
+                        continue;
+                    };
+                    self.state.stt_draft.download_progress = Some(0.0);
+                    self.whisper_downloading_model = Some(model_name.clone());
+                    self.whisper_download_rx = Some(rt.download_whisper_model_async(model_name));
+                }
+                AgentPanelAction::ToggleDockMode => {
+                    self.state.is_docked = !self.state.is_docked;
+                    outcome.toggle_dock_mode = true;
+                }
+                AgentPanelAction::TogglePreviewPlayback => {
+                    outcome.toggle_preview_playback = true;
+                }
             }
         }
         outcome
@@ -927,6 +1303,17 @@ pub fn sync_state_from_config(
     state.selected_preset = preset_id(config.musical_preset).to_string();
     state.confirm_destructive = config.approval_mode == ApprovalMode::ConfirmDestructive;
     state.live_connected = live_connected;
+    state.stt_draft.use_local_whisper = config.stt.backend == SttBackendKind::LocalWhisper;
+    state.stt_draft.whisper_model = config.stt.whisper_model.clone();
+    state.stt_draft.whisper_binary_path =
+        config.stt.whisper_binary_path.clone().unwrap_or_default();
+    state.stt_draft.whisper_binary_detected =
+        detect_whisper_binary(config.stt.whisper_binary_path.as_deref()).is_some();
+    state.stt_draft.whisper_model_installed =
+        whisper_model_path(&config.stt.whisper_model).is_file();
+    state.stt_draft.api_base_url = config.stt.api_base_url.clone();
+    state.stt_draft.api_model = config.stt.api_model.clone();
+    state.stt_draft.language = config.stt.language.clone();
     state.set_providers(options);
 }
 

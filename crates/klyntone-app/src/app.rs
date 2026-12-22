@@ -5937,22 +5937,57 @@ impl KlyntoneApp {
         }
     }
 
-    fn show_agent_panel(&mut self, ctx: &egui::Context) {
+    fn sync_agent_state(&mut self) {
         self.agent
             .sync_project(self.project_path.as_deref(), &self.history.project().name);
+        self.agent.state.is_docked = self.settings.agent_docked;
+        self.agent.state.preview_playing = self.is_playing();
+        if self.agent.panel_open {
+            let selection = self.current_selection_context();
+            self.agent
+                .sync_input_device(self.settings.input_device.as_deref());
+            self.agent
+                .sync_context(self.history.project(), &selection, self.history.can_undo());
+        }
+    }
+
+    fn apply_agent_outcome(&mut self, outcome: crate::agent_controller::ControllerOutcome) {
+        if outcome.request_undo {
+            self.undo_from_agent();
+        }
+        if outcome.toggle_dock_mode {
+            self.settings.agent_docked = self.agent.state.is_docked;
+            self.settings.save();
+        }
+        if outcome.toggle_preview_playback {
+            self.toggle_play();
+        }
+        if let Some(device) = outcome.update_input_device {
+            self.settings.input_device = device;
+            self.settings.save();
+        }
+    }
+
+    fn show_agent_panel_docked(&mut self, ui: &mut egui::Ui) {
+        self.sync_agent_state();
+        if self.agent.panel_open && self.agent.state.is_docked {
+            let actions = AgentPanel::show_docked(ui, &mut self.agent.state, &self.icons);
+            let outcome = self.agent.handle_actions(actions);
+            self.apply_agent_outcome(outcome);
+        }
+    }
+
+    fn show_agent_panel_floating(&mut self, ctx: &egui::Context) {
         if !self.agent.panel_open {
             if AgentPanel::show_bubble(ctx, &self.agent.state, &self.icons) {
                 self.agent.set_panel_open(true);
             }
             return;
         }
-        let selection = self.current_selection_context();
-        self.agent
-            .sync_context(self.history.project(), &selection, self.history.can_undo());
-        let actions = AgentPanel::show_window(ctx, &mut self.agent.state, &self.icons);
-        let outcome = self.agent.handle_actions(actions);
-        if outcome.request_undo {
-            self.undo_from_agent();
+        if !self.agent.state.is_docked {
+            let actions = AgentPanel::show_window(ctx, &mut self.agent.state, &self.icons);
+            let outcome = self.agent.handle_actions(actions);
+            self.apply_agent_outcome(outcome);
         }
     }
 
@@ -13953,8 +13988,9 @@ impl eframe::App for KlyntoneApp {
         self.show_status_bar(ui);
         self.show_video_panel(ui);
         self.show_inspector(ui);
+        self.show_agent_panel_docked(ui);
         self.show_timeline(ui);
-        self.show_agent_panel(&ctx);
+        self.show_agent_panel_floating(&ctx);
 
         self.show_settings_window(&ctx);
         self.show_setup_check_window(&ctx);

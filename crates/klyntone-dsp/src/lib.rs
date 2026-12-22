@@ -7,6 +7,7 @@ pub mod biquad;
 pub mod builtin;
 pub mod dynamics;
 pub mod eq;
+pub mod hum_to_midi;
 pub mod noise;
 pub mod process;
 

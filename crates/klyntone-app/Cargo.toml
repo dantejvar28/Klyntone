@@ -13,6 +13,8 @@ klyntone-core = { path = "../klyntone-core" }
 klyntone-audio = { path = "../klyntone-audio" }
 klyntone-dsp = { path = "../klyntone-dsp" }
 rtrb = { workspace = true }
+cpal = { workspace = true }
+parking_lot = { workspace = true }
 klyntone-media = { path = "../klyntone-media" }
 klyntone-plugin = { path = "../klyntone-plugin" }
 klyntone-ui = { path = "../klyntone-ui" }
