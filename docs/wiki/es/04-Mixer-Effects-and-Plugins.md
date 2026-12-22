@@ -2,20 +2,18 @@
 
 # 4. Mezclador, efectos y plugins
 
-Una vez que tengas tus pistas en la línea de tiempo, el **Mezclador** y la pestaña **Plugins** te ayudan a equilibrar volúmenes, dar claridad a las voces y añadir efectos o instrumentos virtuales.
+Una vez que tengas tus pistas en la línea de tiempo, usa el **Mezclador** en el **panel inferior (bottom dock)** junto con las pestañas **Inspector** y **Plugins** en la barra lateral derecha para equilibrar volúmenes, dar claridad a las voces y añadir efectos o instrumentos virtuales.
 
 ## Usar el Mezclador
 
-Abre la pestaña **Mezclador** para ver una tira de canal por cada pista, bus y para el canal **Master**:
+Abre la pestaña **Mixer** en el **panel inferior** (junto a **Video**, **Piano Roll** y **Keyboard**) para trabajar con una vista de consola multipista:
 
-- **Volumen y Panorama (Pan)**: sube o baja el nivel de cada pista y colócala a la izquierda, al centro o a la derecha del campo estéreo.
-- **Silenciar (Mute) y Solo**: silencia pistas puntuales o escucha una pista aislada mientras ajustas su sonido.
-- **Medidores**: vigila que las barras no lleguen al rojo en el canal **Master** para evitar distorsión.
-- **Pistas de bus**: si tienes varias voces o instrumentos, envíalos a una **Pista de bus** para controlar su volumen o aplicar un efecto compartido (por ejemplo, una reverberación o un compresor) a todo el grupo.
-- **Automatización**: puedes automatizar el volumen, el panorama y los parámetros de los efectos para que cambien suavemente a lo largo del proyecto.
+- **Tira Master fija a la izquierda**: permanece anclada a la izquierda con medidor vertical estéreo, fader principal y píldoras de efectos **Master FX** para procesar toda la mezcla.
+- **Tiras de canal verticales desplazables horizontalmente**: cada pista y bus cuenta con una barra superior de **color de pista (4 px)**, cabecera, píldoras de **FX / instrumento**, selector de **enrutamiento** (para enviar pistas a una **Pista de bus**), **perilla giratoria de panorama + botón `A` de automatización**, **fader vertical + medidores estéreo delgados**, lectura en **dB + `A`** y chips **`M` / `S` / `R`** (Silenciar, Solo y Armar grabación).
+- **Automatización**: pulsa **`A`** junto al panorama o al fader de volumen (o en cualquier parámetro de efecto) para crear curvas de automatización en la línea de tiempo.
 
 ![Vista del Mezclador con tiras de canal, buses y canal Master](../../screenshots/mixer.png)
-*Mezclador multipista con controles de volumen, panorama, silencio, solo y medidores de nivel.*
+*Mezclador en el panel inferior con tira Master fija a la izquierda y tiras de canal verticales con faders, panorama, píldoras de FX, enrutamiento y medidores.*
 
 ## Efectos integrados
 

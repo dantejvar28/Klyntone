@@ -11,9 +11,35 @@ Klyntone intègre **Klyntone AI**, un assistant de production directement dans l
 ## Ouvrir le chat IA flottant
 
 - Cliquez sur la **bulle circulaire avec l'icône IA** en bas à droite de l'espace de travail, appuyez sur **`Ctrl+Shift+I`**, ou ouvrez **`Ctrl+K`** et recherchez **`AI Agent Panel`**.
-- Déplacez et redimensionnez librement la fenêtre flottante, puis cliquez sur **`−`** pour la réduire en bulle.
-- Utilisez **Nouveau chat** pour démarrer une nouvelle discussion, **Historique** (icône d'horloge) pour reprendre ou supprimer les conversations enregistrées du projet, ou **Paramètres** pour configurer les fournisseurs, les clés API et la sécurité.
-- L'activité des outils en arrière-plan est regroupée sur une seule ligne compacte (cliquez pour développer) et le presse-papiers (`Ctrl+C`/`Ctrl+V` + bouton Copier) fonctionne dans le champ de saisie et les messages.
+- **Fenêtre flottante par défaut et ancrable** : L'espace de travail s'ouvre par défaut en fenêtre flottante avec un bouton **`Dock` / `Float`** dans l'en-tête pour l'ancrer au panneau latéral droit ou le détacher. Déplacez et redimensionnez la fenêtre librement : la taille reste contrôlée par l'utilisateur et les réponses de l'agent ne la redimensionnent jamais automatiquement. Cliquez sur **`−`** pour la réduire en bulle.
+- **Barre de navigation latérale gauche** : Naviguez entre **`Chat`**, **`History`**, **`Tools`**, **`Project`** et **`Settings`**, avec un bouton dédié **Hum-to-MIDI (`Tararear`)** représenté par une icône de chanteur.
+- **Rendu Markdown pendant le streaming** : Les réponses de l'assistant affichent proprement titres, gras/italique, code en ligne, liens, listes, citations et blocs de code copiables en temps réel. Le presse-papiers (`Ctrl+C`/`Ctrl+V` + bouton Copier) fonctionne dans le champ de saisie et les messages.
+- **Actions rapides et cartes de tour enrichies** :
+  - Utilisez les pilules d'action rapide au-dessus de la zone de saisie (**`Apply EQ`**, **`Apply Compression`**, **`Analyze Mix`**, **`More ▾`**) pour lancer des tâches courantes en un clic.
+  - Les modifications appliquées sont regroupées dans une carte repliable **Applied Changes** incluant une mini courbe de fréquence EQ (**`20`–`10k` Hz**) et le bouton **`Undo Turn`**.
+  - Une barre de lecture intégrée **`Preview mix`** permet d'écouter le mixage directement depuis le chat.
+
+---
+
+## Dictée vocale (Speech-to-Text double) et Fredonnement vers MIDI
+
+![Pipeline Dictée vocale et Fredonnement vers MIDI](../../screenshots/ai-agent-voice-hum-to-midi.png)
+
+### Speech-to-Text (STT) double
+
+Dictez vos instructions au microphone depuis la barre de saisie, avec réglage dans **Settings → Voice / Speech-to-Text** :
+
+- **Sélecteur de microphone et VU-mètre dB perceptuel** : Choisissez votre entrée audio et visualisez le niveau en temps réel.
+- **Whisper local (`whisper-cli` / `whisper.cpp`)** : Fonctionne hors ligne avec des modèles GGML téléchargeables (**`tiny`**, **`base`**, **`small`**).
+- **API personnalisée compatible OpenAI** : Connectez **OpenAI**, **Groq** ou un serveur local **faster-whisper / Speaches** via **Base URL**, **Model**, **API Key** optionnelle et **Language**.
+
+### Fredonnement vers MIDI (Hum-to-MIDI / `Tararear`)
+
+Transformez une mélodie fredonnée directement en clip MIDI :
+
+1. Cliquez sur l'icône de **personne qui chante (`Tararear`)** dans la barre latérale gauche et fredonnez votre mélodie.
+2. Un suivi de hauteur **YIN** en Rust pur (normalisé automatiquement pour les microphones faibles, avec compensation globale de dérive de hauteur et détection de tonalité **Krumhansl-Schmuckler**) analyse l'enregistrement.
+3. Les notes détectées sont envoyées silencieusement en arrière-plan à l'agent IA, qui corrige les hauteurs fausses ou incohérentes pour produire un clip MIDI musicalement cohérent.
 
 ---
 
@@ -34,9 +60,9 @@ Klyntone prend en charge trois types de backends IA :
 
 - **Rôles musicaux** : Choisissez entre **General**, **Compose**, **Sound Design / FX**, **Mix** et **Master** pour adapter l'approche de l'assistant.
 - **Contexte automatique** : Le tempo, la signature rythmique, le nombre de pistes, la piste sélectionnée, le clip sélectionné et les notes du Piano Roll sont joints automatiquement à chaque message.
-- **Annulation par tour** : Toutes les modifications d'une réponse sont regroupées en une seule transaction. Appuyez sur **`Ctrl+Z`** ou cliquez sur **`Undo turn`** sur la carte de l'assistant pour tout annuler en une fois.
+- **Annulation par tour** : Toutes les modifications d'une réponse sont regroupées en une seule transaction. Appuyez sur **`Ctrl+Z`** ou cliquez sur **`Undo Turn`** sur la carte de l'assistant pour tout annuler en une fois.
 - **Mode d'approbation** : Choisissez **Auto** pour un flux continu, ou **Confirm destructive** dans **Paramètres** afin d'approuver ou refuser la suppression de pistes/clips, l'écrasement de projets/fichiers, le remplacement de la chaîne Master ou le chargement de plugins externes.
-- **Historique par projet** : Les conversations sont enregistrées automatiquement par projet dans `~/.local/share/klyntone/agent_chats/` et restaurées à l'ouverture du projet.
+- **Historique strictement par projet** : Les projets enregistrés conservent leurs conversations isolées dans `~/.local/share/klyntone/agent_chats/` et les restaurent à la réouverture. Les projets non enregistrés gardent leur discussion de façon éphémère en mémoire — sans jamais partager un chat global ni fuiter vers d'autres projets ouverts — et l'enregistrement d'un projet associe automatiquement sa discussion en mémoire à ce fichier.
 
 ---
 

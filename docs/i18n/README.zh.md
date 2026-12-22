@@ -20,7 +20,7 @@
 ---
 
 > [!NOTE]
-> **版本发布（`v0.1.3`）** — 新增**底部停靠栏垂直混音台**（左侧固定 Master 通道与可横向滚动的垂直轨道条，含 FX 胶囊、路由、声像旋钮、推子与双柱电平表）、**左下角非堆叠精准通知弹窗**以及**严格按工程隔离的 AI 对话持久化**，并包含 **Klyntone AI**、**`klyntone-mcp`** 与**多核并行音轨 DSP 渲染**！**Windows（MSI 安装包与便携 ZIP）**、**Linux（AppImage）** 及 **Arch Linux（`.pkg.tar.zst`）** 预编译包均可在 **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.3)** 下载。如有任何问题或建议，欢迎提交 [Issue](https://github.com/dantejvar28/Klyntone/issues)。
+> **版本发布（`v0.1.3`）** — 带来**全新设计的 Klyntone AI 工作区**（默认浮动窗口并支持 `Dock`/`Float` 右侧停靠切换、左侧导航栏、流式安全 Markdown 渲染、快捷操作胶囊、可折叠变更与 EQ 曲线预览卡、内嵌混音试听条以及严格按工程隔离的对话持久化）、**双模式语音转文字（STT）**（本地离线 `whisper-cli` 或 OpenAI 兼容接口）、基于纯 Rust YIN 音高追踪与后台 AI 音乐润色的 **Hum-to-MIDI（`Tararear` 哼唱转 MIDI）**、**底部停靠栏垂直混音台**（左侧固定 Master 通道与可横向滚动的垂直轨道条），以及**左下角单槽位精准通知弹窗**！**Windows（MSI 安装包与便携 ZIP）**、**Linux（AppImage）** 及 **Arch Linux（`.pkg.tar.zst`）** 预编译包均可在 **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.3)** 下载。如有任何问题或建议，欢迎提交 [Issue](https://github.com/dantejvar28/Klyntone/issues)。
 
 Klyntone 专为在原生桌面工作区中协同编辑视频与音频而设计：导入视频后，在多轨时间轴中同步预览画面，使用内置或第三方插件精细混音，并直接导出纯音频或带有全新混音的原视频。
 
@@ -39,11 +39,11 @@ Klyntone 专为在原生桌面工作区中协同编辑视频与音频而设计�
 | | |
 | :--- | :--- |
 | 🎬 **音视频协同工作流** | 内置与音频时钟同步的视频监视器、异步画面预览、胶片缩略图轨道，支持直接导出包含新混音的 MP4 视频。 |
-| 🎚️ **非破坏性多轨时间轴与采样编辑器** | 支持缩放、吸附、淡入淡出、总线路由、自动化与撤销/重做；内置非破坏性采样编辑器，集成 Rubber Band 变速/变调、EBU R128 响度标准化、降噪、去交流声与去咔嗒声。 |
+| 🎚️ **非破坏性多轨时间轴、垂直混音台与采样编辑器** | 支持缩放、吸附、淡入淡出、总线路由、自动化与撤销/重做；底部停靠栏垂直混音台配备左侧固定 Master 条与可横向滚动的音轨条（检查器与插件面板保留在右侧边栏）；内置非破坏性采样编辑器，集成 Rubber Band 变速/变调、EBU R128 响度标准化、降噪、去交流声与去咔嗒声。 |
 | 🎛️ **内置效果器与音源插件** | 内置 26 款原生效果器（均衡、动态、频谱分析、调音器），并附带三款 VST3 乐器：**Klyntone Orchestra**（sfizz 采样器）、**Klyntone NOCTYRA**（8 复音模拟风格合成器）与 **Klyntone Fracture**（16 复音电影感合成器）。 |
 | 🔌 **开放的插件生态** | 实时宿主支持 VST2、VST3 与 LV2，提供独立浮动原生界面、轨道/总线/总输出插槽、插件延迟补偿（PDC），并在 Linux 下内置基于 **yabridge** 的 Windows VST 桥接管理。 |
 | 🎹 **MIDI 与钢琴卷帘** | 支持停靠或浮动且记忆窗口位置的钢琴卷帘、硬件 MIDI 输入、电脑键盘演奏、实时录制与量化。 |
-| 🤖 **内置 AI 助手与 MCP** | 可停靠 AI 聊天面板（`Ctrl+Shift+I`），提供 43 个 DAW 工具、音频分析（“Agent Ears”）、直连 API / Ollama / ACP CLI 及独立 `klyntone-mcp` 服务器。 |
+| 🤖 **Klyntone AI 工作区、语音 STT、哼唱转 MIDI 与 MCP** | 默认浮动、支持右侧停靠的 AI 工作区（`Ctrl+Shift+I`），提供 43 个 DAW 工具、流式 Markdown、快捷操作、离线/云端语音转文字、**Tararear**（YIN 音高追踪 + AI 润色哼唱转 MIDI）、音频分析（“Agent Ears”）及独立 `klyntone-mcp` 服务器。 |
 | 🌍 **多语言界面** | 界面与文档完整支持 **English**、**Français**、**Español** 与 **中文 (简体)**。 |
 
 ---
@@ -133,7 +133,8 @@ pwsh -NoProfile -File packaging/windows/build-installer.ps1
 
 Klyntone 内置了 **Klyntone AI** 聊天助手与独立的 **MCP 服务器（`klyntone-mcp`）**，提供 43 个结构化 DAW 工具（MIDI 编曲、内置 DSP 与 VST/LV2 插件控制、自动化、离线渲染以及 BS.1770-4 / FFT 客观音频分析）：
 
-- **内置聊天面板**：点击顶部栏 **`AI`** 按钮或按 **`Ctrl+Shift+I`** 打开。支持 **OpenAI**、**Anthropic**、**Google Gemini**、**OpenRouter**、本地 **Ollama** 以及本地 **ACP** 命令行代理（**Claude Code**、**Codex CLI**、**Gemini / Antigravity**），配备音乐角色预设（*General*、*Compose*、*Sound Design / FX*、*Mix*、*Master*）、系统密钥链凭证存储、破坏性操作确认以及单步整轮撤销（`Ctrl+Z`）。
+- **内置 AI 工作区**：点击右下角 AI 悬浮气泡或按 **`Ctrl+Shift+I`** 打开浮动工作区（支持 **`Dock`/`Float`** 切换为右侧停靠、左侧 `Chat`/`History`/`Tools`/`Project`/`Settings` 导航栏、流式安全 Markdown 渲染、快捷操作胶囊、带迷你 EQ 曲线预览与整轮撤销的可折叠变更卡片、内嵌 **Preview mix** 试听播放条，以及严格按工程隔离的对话持久化）。支持 **OpenAI**、**Anthropic**、**Google Gemini**、**OpenRouter**、本地 **Ollama** 与 **ACP** 命令行代理（**Antigravity**、**OpenCode**、**Claude Code**、**Codex CLI**、**Gemini CLI**），配备音乐角色预设（*General*、*Compose*、*Sound Design / FX*、*Mix*、*Master*）与系统密钥链凭证存储。
+- **语音听写（STT）与哼唱转 MIDI（`Tararear`）**：支持选择 `cpal` 麦克风输入设备并显示实时 dBFS 电平表，可在**本地离线 `whisper-cli`（`whisper.cpp`）**（内置下载 `tiny`/`base`/`small` GGML 模型）或任意 **OpenAI 兼容 STT 接口**（OpenAI、Groq、faster-whisper、Speaches 等）之间切换。点击左侧导航栏中的 **Tararear** 按钮即可录制哼唱，由纯 Rust **YIN** 音高追踪与调性估计算法分析后静默发送至后台 AI 润色音高、节奏与和声，生成干净的 MIDI 片段。
 - **外部 MCP（`klyntone-mcp`）**：通过 `stdio` 连接 **T3 Code**、**Claude Desktop** 或任意 MCP 客户端——可使用 **Live 模式**（`klyntone-mcp --live`）实时控制正在运行的 Klyntone 窗口，或使用 **Headless 无头模式**（`klyntone-mcp --project ...`）进行自动化批处理与渲染。
 
 配置说明、MCP 示例与完整工具列表请参阅 **[docs/ai-agent-guide.md](../../docs/ai-agent-guide.md)**（英文）。

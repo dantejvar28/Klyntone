@@ -2,20 +2,18 @@
 
 # 04 · Mixer, Effects & Plugins
 
-Once your tracks are on the timeline, use the **Mixer**, **Inspector**, and **Plugins** tabs on the right side of the window to shape your sound.
+Once your tracks are on the timeline, use the **Mixer** tab in the bottom dock alongside the **Inspector** and **Plugins** tabs in the right sidebar to shape your sound.
 
 ---
 
 ## Using the Mixer
 
-Open the **Mixer** tab to see a vertical channel strip for every track plus the **Master** strip:
-- **Volume fader & Pan**: Balance levels and stereo placement for each track.
-- **Mute / Solo**: Quickly isolate or silence tracks while mixing.
-- **Bus routing**: Route multiple tracks (for example, all your drums or all dialogue tracks) into a **Bus track** so you can adjust their combined volume or process them with shared effects.
-- **Master strip**: Controls the final output volume and holds **Master FX** (effects applied to the entire mix).
+Open the **Mixer** tab in the **bottom dock** (alongside **Video**, **Piano Roll**, and **Keyboard**) for a console-style mixing view:
+- **Pinned Master strip**: Anchored on the left with a stereo vertical meter, Master fader, and **Master FX** pills for effects applied to the entire mix.
+- **Horizontally scrollable vertical channel strips**: Each track and bus gets a vertical strip featuring a **4 px track color bar**, track header, **FX / instrument pills**, output **routing selector** (route multiple tracks into a **Bus track** for shared volume and effects), **rotary pan knob + automation `A`**, **vertical fader + dual slim meters**, **dB readout + `A`**, and **`M` / `S` / `R`** chips (Mute, Solo, Record Arm).
 
 ![Klyntone Mixer with channel strips and Master bus](../../screenshots/mixer.png)
-*The Mixer panel showing track faders, pan controls, bus routing, level meters, and the Master strip.*
+*The bottom-dock Mixer showing the pinned left Master strip and horizontally scrollable channel strips with faders, pan knobs, FX pills, routing, and meters.*
 
 ---
 

@@ -2,20 +2,18 @@
 
 # 4. Mixeur, effets et plugins
 
-L'onglet **Mixeur** (dans le panneau de droite) centralise l'équilibre des volumes, le placement stéréo, les effets audio et les instruments de votre projet.
+L'onglet **Mixer** vit désormais dans le **panneau inférieur (bottom dock)** (aux côtés de **Video**, **Piano Roll** et **Keyboard**), tandis que la barre latérale droite se concentre sur les onglets **Inspector** et **Plugins** pour vos réglages de piste et d'instruments.
 
 ---
 
 ## Le Mixeur et le routage
 
-Dans le **Mixeur**, chaque piste dispose d'une tranche dédiée avec :
-- **Volume et Panoramique (Pan)** : réglez le niveau sonore et placez chaque son à gauche, au centre ou à droite.
-- **Vumètres en temps réel** : surveillez le niveau de chaque piste pour éviter la saturation.
-- **Routage vers un bus ou vers le Master** : vous pouvez envoyer plusieurs pistes similaires (par exemple toutes vos pistes de voix ou de guitares) vers une **Piste bus** afin de leur appliquer un seul compresseur ou une seule réverbération ensemble.
-- **Tranche Master** : tout le mixage converge vers le **Master**, où vous pouvez ajuster le **Gain master** et ajouter des effets finaux (`+ Ajouter un effet au master`, comme un limiteur ou un égaliseur général).
+Dans l'onglet **Mixer** du **panneau inférieur**, vous retrouvez une console verticale complète :
+- **Tranche Master épinglée à gauche** : toujours visible avec son vumètre stéréo vertical, son fader général et les pilules **Master FX** pour ajouter des effets finaux (`+ Ajouter un effet au master`).
+- **Tranches de canaux verticales à défilement horizontal** : chaque piste ou bus affiche une barre de couleur de **4 px**, son en-tête, des pilules **FX / instrument**, un sélecteur de **routage** (vers le **Master** ou une **Piste bus** partagée), un **potentiomètre rotatif de panoramique + bouton `A`**, un **fader vertical + double vumètre fin**, l'affichage en **dB + `A`**, ainsi que les boutons **`M` / `S` / `R`** (Mute, Solo, Armement).
 
 ![Panneau Mixeur avec tranches de pistes, bus et Master](../../screenshots/mixer.png)
-*Le Mixeur dans le panneau latéral droit avec les tranches de pistes, les bus et la sortie Master.*
+*Le Mixeur dans le panneau inférieur avec la tranche Master épinglée à gauche et les tranches de canaux verticales.*
 
 ### Automation
 Vous souhaitez faire monter un volume progressivement ou déplacer un son d'une oreille à l'autre ? Dans le Mixeur, utilisez **Automatiser le gain**, **Automatiser le pan** ou automatisez directement les paramètres d'un effet pour dessiner des courbes d'évolution sur la timeline.

@@ -631,6 +631,14 @@ impl AgentPanelState {
         self.scroll_to_bottom = true;
     }
 
+    /// Starts an agent turn whose prompt stays hidden in the background (e.g. Hum-to-MIDI),
+    /// so only the agent's response and applied artifacts appear in the chat.
+    pub fn begin_background_turn(&mut self) {
+        self.is_busy = true;
+        self.active_turn_id = Some(String::new());
+        self.scroll_to_bottom = true;
+    }
+
     pub fn on_turn_started(&mut self, turn_id: String) {
         self.is_busy = true;
         self.active_turn_id = Some(turn_id);
@@ -961,9 +969,18 @@ impl AgentPanel {
             .max_size(760.0)
             .frame(frame)
             .show(ui, |ui| {
-                let panel_w = ui.available_width();
-                ui.set_max_width(panel_w);
-                actions = Self::show(ui, state, icons);
+                // Claim the exact panel rect and render inside a detached child UI
+                // so agent output (audio preview, EQ card, markdown) can never
+                // auto-resize the panel; only the user dragging the edge resizes it.
+                let rect = ui.available_rect_before_wrap();
+                let (allocated, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
+                let mut child_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(allocated)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                child_ui.set_clip_rect(allocated);
+                actions = Self::show(&mut child_ui, state, icons);
             });
         actions
     }
@@ -1007,7 +1024,18 @@ impl AgentPanel {
             .default_pos(default_pos)
             .frame(frame)
             .show(ctx, |ui| {
-                actions = Self::show(ui, state, icons);
+                // Claim the exact window content rect and render inside a detached
+                // child UI so NO output from the agent (preview bar, EQ curve,
+                // markdown, tool cards) can ever force the window to resize.
+                let rect = ui.available_rect_before_wrap();
+                let (allocated, _) = ui.allocate_exact_size(rect.size(), Sense::hover());
+                let mut child_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(allocated)
+                        .layout(Layout::top_down(Align::Min)),
+                );
+                child_ui.set_clip_rect(allocated);
+                actions = Self::show(&mut child_ui, state, icons);
             });
         actions
     }
@@ -2515,8 +2543,9 @@ impl AgentPanel {
                             .font(font_ui_medium(11.5))
                             .color(ai_palette::TEXT_PRIMARY),
                     );
-                    let readout_w = 38.0;
-                    let wave_w = (ui.available_width() - readout_w - 10.0).max(48.0);
+                    let readout_w = 42.0;
+                    let spacing = ui.spacing().item_spacing.x;
+                    let wave_w = (ui.available_width() - readout_w - spacing * 2.0).max(36.0);
                     paint_waveform_preview(ui, Vec2::new(wave_w, 22.0), preview_playing);
 
                     let elapsed = if preview_playing {
@@ -6312,5 +6341,95 @@ mod tests {
             }
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn floating_window_never_resizes_when_preview_and_eq_card_appear() {
+        let ctx = egui::Context::default();
+        let icons = IconSet::load(&ctx);
+        let mut state = AgentPanelState::default();
+        state.set_providers(vec![ProviderOption {
+            id: "antigravity_acp".to_string(),
+            name: "Antigravity (ACP)".to_string(),
+            kind_label: "ACP".to_string(),
+            is_acp: true,
+            acp_binary_found: true,
+            acp_binary_path: Some("/usr/bin/agy".to_string()),
+            base_url: None,
+            default_model: "gemini-4-hydrogen".to_string(),
+            models: vec!["gemini-4-hydrogen".to_string()],
+            model_names: BTreeMap::new(),
+            acp_command: Some("agy".to_string()),
+            acp_args: vec!["acp".to_string()],
+            requires_api_key: false,
+            has_api_key: false,
+        }]);
+        state.can_undo = true;
+
+        let run_frame = |state: &mut AgentPanelState| -> Vec2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1440.0, 900.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let _ = AgentPanel::show_window(ui.ctx(), state, &icons);
+            });
+            out.textures_delta.clear();
+            ctx.memory(|m| m.area_rect(egui::Id::unique("klyntone_agent_window")))
+                .expect("agent window rect")
+                .size()
+        };
+
+        // Settle initial empty chat size across 3 frames.
+        let mut before = Vec2::ZERO;
+        for _ in 0..3 {
+            before = run_frame(&mut state);
+        }
+
+        // Now inject a mutated assistant turn with tool calls, triggering both the
+        // Audio Preview bar and the "Cambios aplicados" + EQ curve card.
+        state.entries.push(AgentChatEntry::User {
+            text: "Mejorá la mezcla con EQ y compresión cálida".to_string(),
+            context_chips: vec!["120 BPM".to_string(), "Track 1".to_string()],
+        });
+        state
+            .entries
+            .push(AgentChatEntry::ToolCall(ToolCallCardState {
+                call_id: "c1".to_string(),
+                name: "dsp_add_effect".to_string(),
+                arguments_summary: "eq on Master".to_string(),
+                arguments_pretty: "{}".to_string(),
+                status: ToolCallStatus::Success,
+                result_pretty: None,
+                expanded: false,
+            }));
+        state
+            .entries
+            .push(AgentChatEntry::ToolCall(ToolCallCardState {
+                call_id: "c2".to_string(),
+                name: "dsp_add_effect".to_string(),
+                arguments_summary: "compressor on Master".to_string(),
+                arguments_pretty: "{}".to_string(),
+                status: ToolCallStatus::Success,
+                result_pretty: None,
+                expanded: false,
+            }));
+        state.entries.push(AgentChatEntry::Assistant {
+            text: "Apliqué **EQ paramétrico** y **compresión suave** en el bus Master.".to_string(),
+            mutated: true,
+            streaming: false,
+            turn_id: "t1".to_string(),
+        });
+
+        for frame in 0..5 {
+            let after = run_frame(&mut state);
+            assert!(
+                (after.x - before.x).abs() < 0.5 && (after.y - before.y).abs() < 0.5,
+                "agent window auto-resized on frame {frame}: before={before:?}, after={after:?}"
+            );
+        }
     }
 }

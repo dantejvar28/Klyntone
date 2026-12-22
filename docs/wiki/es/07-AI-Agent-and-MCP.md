@@ -11,9 +11,35 @@ Klyntone incluye **Klyntone AI**, un asistente de producción integrado en el es
 ## Abrir el chat flotante de IA
 
 - Haz clic en la **burbuja circular con ícono de IA** en la esquina inferior derecha, pulsa **`Ctrl+Shift+I`**, o abre **`Ctrl+K`** y busca **`AI Agent Panel`**.
-- Arrastra o redimensiona la ventana flotante libremente, y pulsa **`−`** para minimizarla de nuevo a la burbuja.
-- Usa **Nuevo chat** para iniciar una conversación nueva, **Historial** (ícono de reloj) para retomar o eliminar hilos guardados del proyecto actual, o **Ajustes** para configurar proveedores, claves API y seguridad.
-- Las llamadas a herramientas en segundo plano se compactan en una sola línea (clic para expandir) y el portapapeles (`Ctrl+C`/`Ctrl+V` + botón Copiar) funciona en todo el chat.
+- **Ventana flotante por defecto y acoplable**: Se abre como ventana flotante e incluye un botón **`Dock` / `Float`** en la cabecera para acoplarla al panel derecho o mantenerla flotante. Arrastra o redimensiona la ventana libremente: el tamaño es siempre controlado por el usuario y las respuestas del asistente nunca redimensionan la ventana automáticamente. Pulsa **`−`** para minimizarla de nuevo a la burbuja.
+- **Barra lateral izquierda**: Cambia rápidamente entre **`Chat`**, **`History`**, **`Tools`**, **`Project`** y **`Settings`**, junto con el botón dedicado de **Hum-to-MIDI (`Tararear`)** con ícono de persona cantando.
+- **Renderizado Markdown y streaming**: Las respuestas del asistente muestran encabezados, negritas/cursivas, código en línea, enlaces, listas, citas y bloques de código copiables de forma limpia durante el streaming. El portapapeles (`Ctrl+C`/`Ctrl+V` + botón Copiar) funciona en todo el chat.
+- **Acciones rápidas y artefactos enriquecidos por turno**:
+  - Usa las píldoras de acción rápida sobre el cuadro de mensaje (**`Apply EQ`**, **`Apply Compression`**, **`Analyze Mix`**, **`More ▾`**) para lanzar tareas habituales en un clic.
+  - Los cambios realizados se agrupan en una tarjeta plegable **Applied Changes** con una mini curva de frecuencia de EQ (**`20`–`10k` Hz**) y el botón **`Undo Turn`** para revertir todo el turno.
+  - Una barra integrada **`Preview mix`** permite escuchar la mezcla directamente desde el chat.
+
+---
+
+## Entrada por voz (Speech-to-Text dual) y Tarareo a MIDI
+
+![Pipeline de Entrada por Voz y Tarareo a MIDI](../../screenshots/ai-agent-voice-hum-to-midi.png)
+
+### Speech-to-Text (STT) dual
+
+Dicta instrucciones por micrófono desde el compositor, configurable en **Settings → Voice / Speech-to-Text**:
+
+- **Selector de micrófono y vúmetro perceptual**: Elige tu dispositivo de entrada y comprueba la señal en un medidor dB perceptual en tiempo real.
+- **Whisper local (`whisper-cli` / `whisper.cpp`)**: Funciona 100 % offline con modelos GGML descargables (**`tiny`**, **`base`**, **`small`**).
+- **API personalizada compatible con OpenAI**: Conecta con **OpenAI**, **Groq** o servidores locales como **faster-whisper / Speaches** configurando **Base URL**, **Model**, **API Key** opcional e idioma (**Language**).
+
+### Tarareo a MIDI (`Tararear`)
+
+Convierte una melodía tarareada directamente en un clip MIDI limpio:
+
+1. Pulsa el botón de **persona cantando (`Tararear`)** en la barra izquierda y tararea tu melodía al micrófono.
+2. Klyntone ejecuta detección de tono **YIN** en Rust puro (con autonormalización para micrófonos de bajo volumen, compensación global de deriva tonal y detección de tonalidad **Krumhansl-Schmuckler**).
+3. El análisis se envía silenciosamente en segundo plano al agente de IA, que corrige notas desafinadas o incoherentes para generar un clip MIDI musicalmente sólido.
 
 ---
 
@@ -34,9 +60,9 @@ Klyntone admite tres tipos de backends de IA:
 
 - **Roles musicales**: Elige entre **General**, **Compose**, **Sound Design / FX**, **Mix** y **Master** para orientar el flujo del asistente.
 - **Contexto automático**: Cada mensaje adjunta automáticamente chips con el tempo/compás, número de pistas, pista seleccionada, clip seleccionado y notas seleccionadas en el Piano roll.
-- **Deshacer por turno**: Todos los cambios de una respuesta se agrupan en una única transacción. Pulsa **`Ctrl+Z`** o haz clic en **`Undo turn`** en la tarjeta del asistente para revertir el turno completo.
+- **Deshacer por turno**: Todos los cambios de una respuesta se agrupan en una única transacción. Pulsa **`Ctrl+Z`** o haz clic en **`Undo Turn`** en la tarjeta del asistente para revertir el turno completo.
 - **Modo de aprobación**: Usa **Auto** para editar de forma continua, o **Confirm destructive** en **Ajustes** para aprobar o denegar el borrado de pistas/clips, sobrescritura de proyectos/archivos, reemplazo de la cadena Master o carga de plugins externos.
-- **Historial por proyecto**: Las conversaciones se guardan automáticamente por proyecto en `~/.local/share/klyntone/agent_chats/` y se restauran al volver a abrir tu canción.
+- **Historial estrictamente por proyecto**: Los proyectos guardados conservan sus conversaciones aisladas en `~/.local/share/klyntone/agent_chats/` y se restauran al reabrir la canción. Los proyectos sin guardar mantienen su chat de forma efímera solo en memoria —nunca comparten un chat global ni se filtran a otros proyectos abiertos— y al guardar un proyecto nuevo su conversación en memoria queda vinculada a ese proyecto.
 
 ---
 

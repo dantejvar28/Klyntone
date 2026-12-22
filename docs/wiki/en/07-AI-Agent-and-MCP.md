@@ -11,9 +11,35 @@ Klyntone includes **Klyntone AI**, an integrated production assistant inside the
 ## Opening the Floating AI Chat
 
 - Click the **circular AI sparkle bubble** in the bottom-right corner of the workspace, press **`Ctrl+Shift+I`**, or press **`Ctrl+K`** and search for **`AI Agent Panel`**.
-- Drag the floating window by its header or edges to move and resize it, and click **`−`** to minimize it back into the corner bubble.
-- Use **New Chat** to start a fresh conversation, **History** (clock icon) to switch between saved project conversations, or **Settings** to configure AI providers, API keys, and safety options.
-- Multi-step tool activity collapses into a single compact line (click to expand), and system clipboard (`Ctrl+C`/`Ctrl+V` + Copy button) works across the prompt box and messages.
+- **Floating by Default & Dockable**: The workspace opens as a floating window by default with a **`Dock` / `Float`** toggle in the header so you can pin it into the right workspace panel or keep it floating. Drag its header or edges to move and resize it freely—your window size stays user-controlled and agent output never auto-resizes it. Click **`−`** to minimize back into the corner bubble.
+- **Left Navigation Rail**: Switch cleanly between **`Chat`**, **`History`**, **`Tools`**, **`Project`**, and **`Settings`**, plus a dedicated **Hum-to-MIDI (`Tararear`)** button with a singing-person icon.
+- **Markdown Rendering & Streaming**: Assistant replies render headings, bold/italic text, inline code, clickable links, lists, blockquotes, and copyable code blocks cleanly while streaming. System clipboard (`Ctrl+C`/`Ctrl+V` + Copy button) works across the prompt box and messages.
+- **Quick Actions & Rich Turn Artifacts**:
+  - Use quick action pills above the composer (**`Apply EQ`**, **`Apply Compression`**, **`Analyze Mix`**, **`More ▾`**) to launch common production tasks in one click.
+  - Multi-step tool activity collapses into a compact **Applied Changes** summary card—expand it to inspect parameter edits, view an inline mini **EQ frequency curve (`20`–`10k` Hz)**, or click **`Undo Turn`** to revert the entire response.
+  - An inline **`Preview mix`** transport playback bar lets you audition changes immediately from inside the chat.
+
+---
+
+## Voice Input (Dual Speech-to-Text) & Hum-to-MIDI
+
+![Voice Input & Hum-to-MIDI Pipeline](../../screenshots/ai-agent-voice-hum-to-midi.png)
+
+### Dual Speech-to-Text (STT)
+
+Dictate prompts hands-free from the composer microphone button, configured under **Settings → Voice / Speech-to-Text**:
+
+- **Microphone & Live Meter**: Pick your input device and monitor levels on a live perceptual dB VU meter.
+- **Local Whisper (`whisper-cli` / `whisper.cpp`)**: Runs completely offline using downloadable GGML models (**`tiny`**, **`base`**, **`small`**) with automatic `PATH` detection or an optional binary path override.
+- **Custom OpenAI-Compatible API**: Point Klyntone to **OpenAI**, **Groq**, or a local **faster-whisper / Speaches** server using **Base URL**, **Model**, optional **API Key**, and **Language**.
+
+### Hum-to-MIDI (`Tararear`)
+
+Turn a hummed vocal idea directly into an arranged MIDI clip:
+
+1. Click the **singing-person (`Tararear`)** button in the left navigation rail and hum your melody into your microphone.
+2. Klyntone runs pure-Rust **YIN pitch tracking** (automatically normalized for quiet microphones, with global pitch-drift compensation and **Krumhansl-Schmuckler** key detection) to extract raw pitch and timing.
+3. The detected contour is sent silently in the background to **Klyntone AI**, which cleans up out-of-tune or fragmented notes and writes a musically coherent MIDI clip onto your timeline.
 
 ---
 
@@ -34,8 +60,8 @@ Klyntone supports three types of AI backends:
 
 - **Musical Role Presets**: Switch between **General**, **Compose**, **Sound Design / FX**, **Mix**, and **Master** to tailor the assistant's workflow and audio targets.
 - **Automatic Context Chips**: Your active tempo/time signature, track count, selected track, selected clip, and selected Piano Roll notes are attached automatically to each prompt.
-- **Per-Turn Undo**: Every tool edit in a response is grouped into a single undo step. Press **`Ctrl+Z`** or click **`Undo turn`** on the assistant card to revert the entire turn.
-- **Per-Project Chat History**: Conversations are automatically saved per project in `~/.local/share/klyntone/agent_chats/` and restored when you reopen a song.
+- **Per-Turn Undo**: Every tool edit in a response is grouped into a single undo step. Press **`Ctrl+Z`** or click **`Undo Turn`** on the assistant card to revert the entire turn.
+- **Strictly Per-Project Chat History**: Saved projects store their own isolated conversations in `~/.local/share/klyntone/agent_chats/` and restore them when reopened. Unsaved projects keep their chat strictly ephemeral in memory—they never share a global chat or leak into newly opened projects, and saving an unsaved project binds its in-memory chat to that project.
 
 ---
 

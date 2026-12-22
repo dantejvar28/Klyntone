@@ -11,26 +11,33 @@ Klyntone includes a complete AI production ecosystem that allows AI agents to **
 
 ---
 
-## 1. Embedded AI Chat Panel
+## 1. Embedded AI Workspace (`Klyntone AI`)
 
-### Opening & Navigating the Floating AI Bubble
+### Floating / Docked Window & Navigation Rail
 
 ![Klyntone AI floating bubble and chat window](screenshots/ai-agent-floating-chat.png)
 
 - Click the circular **AI sparkle bubble** in the bottom-right corner of the workspace, press **`Ctrl+Shift+I`**, or open the Command Palette (**`Ctrl+K`**) and search for **`AI Agent Panel`**.
-- The chat opens as a **movable, resizable floating window** over the DAW; click **`−`** in its header (or press **`Ctrl+Shift+I`**) to minimize it back to the floating bubble (with live connection, busy pulse, and auth/approval attention badges).
-- **Header controls**:
-  - **Connection dot**: indicates whether the agent is connected to the live DAW session (`Live`) or running in offline fallback.
-  - **New Chat**: saves the active conversation and starts a fresh session.
-  - **History (clock icon)**: opens the **Project Chat History** view to switch between, resume, or delete saved conversations for the current project.
-  - **Settings**: switches to the inline provider, model, approval mode, and OS keyring credential view.
-  - **Provider & Role dropdowns**: pick your AI backend (each with its vector brand logo: `Antigravity (ACP)`, `OpenCode (ACP)`, `Claude Code (ACP)`, `Codex CLI (ACP)`, `Gemini CLI (ACP)`, `OpenAI`, `Anthropic`, `Google Gemini`, `OpenRouter`, `Ollama (local)`) and your musical role preset.
-  - **Model & Effort selectors**: pick a base model (and its reasoning **Effort** such as `Low`, `Medium`, `High`, or `Max` in the separate effort dropdown when supported), type a custom model ID, or click the refresh icon to query the provider for available models.
-- **Clipboard & Compact Activity**:
-  - Full system clipboard copy/paste (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`) works in the prompt box and selectable chat messages, plus a quick **Copy** icon on assistant replies.
-  - Multi-step background tool calls collapse into a single compact line (both while running and once completed) — click it to expand individual steps or JSON details.
-- **Per-Project Chat Persistence**:
-  - Conversations are automatically saved per project under `$XDG_DATA_HOME/klyntone/agent_chats/` (or `~/.local/share/klyntone/agent_chats/`) without bloating `.klyntone` project files, and are restored automatically when reopening a project.
+- **Floating by default & `Dock`/`Float` toggle**: The workspace opens as a **movable, resizable floating window** over the DAW (`agent_docked: false`). Click **`Dock`** in the header to pin it permanently into a resizable right-hand panel (`Float` switches it back). Both floating and docked modes render inside a detached, clipped child UI so long Markdown replies, EQ curves, or audio preview bars never auto-resize the window—only dragging the edge changes its size. Click **`−`** (or press **`Ctrl+Shift+I`**) to collapse back to the floating bubble (with live connection, busy pulse, and auth/approval attention badges).
+- **Left Navigation Rail**:
+  - **`Chat`**: Active conversation with avatars, context chips, Quick Actions, and prompt composer.
+  - **`History`**: Browse, resume, or delete saved conversations for the current project.
+  - **`Tools`**: Dedicated inspector of all tool calls executed in the current session.
+  - **`Project`**: Live summary of the active project's tempo, time signature, and track/FX state.
+  - **`Settings`**: Inline configuration for AI providers, models, approval mode, OS keyring credentials, and Speech-to-Text (STT).
+  - **`Tararear` (Hum-to-MIDI)**: Dedicated melody-capture button with a singing-person icon (see [Hum-to-MIDI](#hum-to-midi-tararear) below).
+  - **Bottom status**: Live `Ready` / `Busy` indicator and current safety mode (`Safety: Auto` / `Safety: Confirm`).
+- **Header & Chat Features**:
+  - **Connection dot**, **New Chat** pill, **`Dock`/`Float`** toggle, and quick **Settings** gear.
+  - **Provider & Role dropdowns**: pick your AI backend (`Antigravity (ACP)`, `OpenCode (ACP)`, `Claude Code (ACP)`, `Codex CLI (ACP)`, `Gemini CLI (ACP)`, `OpenAI`, `Anthropic`, `Google Gemini`, `OpenRouter`, `Ollama (local)`) and musical role preset.
+  - **Model & Effort selectors**: pick a base model (and reasoning **Effort** such as `Low`, `Medium`, `High`, or `Max` when supported), enter a custom model ID, or refresh available models.
+  - **Pure-Rust Streaming-Safe Markdown**: Assistant messages render headings, bold, italic, strikethrough, inline code, links, ordered/unordered lists, blockquotes, horizontal rules, and fenced code blocks with a one-click **Copy** button—designed never to drop text or panic on unclosed streaming markers.
+  - **Quick Actions Pill Bar**: One-click musical prompts above the composer (**`Aplicar EQ`**, **`Aplicar Compresión`**, **`Analizar Mezcla`**, plus **`Más ▾`** for chord progressions, complementary melodies, master chain setup, and high-pass cleanup).
+  - **Applied Changes Card & Inline Mix Preview**: Turns that modify the project render a collapsible **Cambios aplicados** card summarizing operations with a mini **EQ curve preview** (`20`–`10k` Hz) and an **Undo** button (`Deshacer turno` / `Ctrl+Z`), alongside an inline **Preview mix** transport playback bar to audition the mix directly in context.
+  - **Clipboard & Compact Activity**: Full clipboard copy/paste (`Ctrl+C`, `Ctrl+V`, `Ctrl+X`), a **Copy** button on assistant replies, and collapsible multi-step tool-call summaries.
+- **Strictly Per-Project Chat Persistence**:
+  - Saved projects store their conversation threads in `$XDG_DATA_HOME/klyntone/agent_chats/` (or `~/.local/share/klyntone/agent_chats/`), keeping `.klyntone` files lean and automatically restoring the project's threads on reopen.
+  - **Unsaved projects stay strictly ephemeral in memory**—opening a saved project never inherits an unsaved draft, creating a new project starts a clean chat, and saving (`Save` / `Save As`) binds the active in-memory chat to that saved project.
 
 ### Automatic Context Chips
 
@@ -95,6 +102,35 @@ Klyntone supports the **Agent Client Protocol (ACP)** over JSON-RPC 2.0 `stdio`,
 | **Gemini CLI (ACP)** | `gemini` | `--experimental-acp` | `gemini` |
 
 When an ACP provider starts a session while Klyntone is running, Klyntone automatically injects **`klyntone-mcp --live`** (pointed at the active Live Bridge socket/endpoint and session token) into the child agent's MCP server configuration. Klyntone resolves ACP binaries on `PATH` as well as common user directories (`~/.local/bin`, `~/.opencode/bin`, `~/.cargo/bin`).
+
+### Voice Dictation (Dual Speech-to-Text / STT)
+
+Click the **microphone button** next to Send in the chat composer to dictate prompts hands-free. Audio is captured in mono `f32` via `cpal` with a live perceptual dB VU meter (`-55..0 dBFS`) in the composer footer and resampled to `16 kHz` 16-bit PCM WAV before transcription.
+
+Configure STT in **Settings → Voz / Speech-to-Text (STT)**:
+
+- **Microphone (`Micrófono`)**: Choose any available host input device or keep **`Predeterminado del sistema`** (system default). The same microphone selection is shared with Hum-to-MIDI.
+- **Language (`Idioma`)**: `auto`, `es`, `en`, `fr`, or `zh`.
+- **Mode 1 — Local Whisper (`Whisper local`, offline)**:
+  - Runs a local `whisper.cpp` CLI binary (`whisper-cli`, `whisper-cpp`, or `whisper` auto-detected on `PATH`, or an explicit path in **Ruta de whisper-cli**).
+  - Supports in-app GGML model downloads (**`tiny`**, **`base`**, **`small`**) with progress tracking, saved to `~/.local/share/klyntone/stt/models/` (`$XDG_DATA_HOME/klyntone/stt/models/`).
+- **Mode 2 — OpenAI-Compatible STT API (`API personalizada`)**:
+  - Posts multipart WAV audio to `<base_url>/audio/transcriptions` with configurable **Base URL** (default `https://api.openai.com/v1`), **Model** (default `whisper-1`), and optional **API Key**—compatible with **OpenAI**, **Groq**, local **faster-whisper** / **Speaches** servers, and custom gateways.
+  - STT API keys are stored securely in the OS keyring under service `klyntone-stt` (with `OPENAI_API_KEY` environment fallback when targeting `api.openai.com`).
+
+### Hum-to-MIDI (`Tararear`)
+
+![Voice Input & Hum-to-MIDI Pipeline](screenshots/ai-agent-voice-hum-to-midi.png)
+
+Click **`Tararear`** in the left navigation rail to turn a hummed vocal idea directly into an edited, musically coherent MIDI clip:
+
+1. **Record**: Captures monophonic audio via your configured `cpal` microphone with the live `-55..0 dBFS` VU meter; click **`Parar`** when done.
+2. **Pure-Rust DSP Analysis (`klyntone-dsp`)**:
+   - Removes DC offset and auto-normalizes quiet analog microphone recordings (up to `+30 dB`) so soft humming clears the RMS gate without boosting pure silence.
+   - Runs **YIN** fundamental pitch tracking across a `65–1100 Hz` vocal range, followed by 5-frame median filtering, global pitch-drift compensation, hysteresis note segmentation, beat quantization, and **Krumhansl-Schmuckler** key estimation.
+3. **Silent Background AI Refinement**:
+   - Sends the structured note/key/contour analysis silently in the background (`begin_background_turn`) without cluttering your chat history with raw analysis prompt instructions.
+   - The AI agent corrects out-of-tune or rhythmically awkward notes while respecting melodic contour, estimated key, rhythm, and existing project harmony, then creates the MIDI clip on your project.
 
 ### Safety, Approval Modes & Per-Turn Undo
 

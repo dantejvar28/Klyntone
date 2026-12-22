@@ -520,6 +520,19 @@ impl AgentController {
         }
     }
 
+    fn send_background_prompt(&mut self, prompt: String) {
+        let Some(rt) = &self.runtime else {
+            self.state
+                .on_error(tr(TextKey::AppAgentErrRuntimeInitializing).to_string());
+            return;
+        };
+        self.state.begin_background_turn();
+        let context = (!self.context_summary.is_empty()).then(|| self.context_summary.clone());
+        if let Err(err) = rt.send_prompt(prompt, context) {
+            self.state.on_error(err.to_string());
+        }
+    }
+
     /// Polls background initialization, model refresh, and streaming `AgentEvent`s.
     pub fn poll(&mut self, ctx: &egui::Context) {
         if let Some(rx) = &self.runtime_rx {
@@ -730,7 +743,7 @@ impl AgentController {
                         ),
                         false,
                     );
-                    self.send_user_prompt(prompt);
+                    self.send_background_prompt(prompt);
                     ctx.request_repaint();
                 }
                 Ok(Err(err)) => {
@@ -1620,10 +1633,14 @@ fn rebuild_entries_from_messages(messages: &[ChatMessage]) -> Vec<AgentChatEntry
     for (idx, msg) in messages.iter().enumerate() {
         match msg {
             ChatMessage::User { content } => {
-                entries.push(AgentChatEntry::User {
-                    text: content.clone(),
-                    context_chips: Vec::new(),
-                });
+                // Keep internal Hum-to-MIDI analysis prompts hidden in the background
+                // when restoring saved chat history so only the agent's reply & artifacts show.
+                if !content.trim_start().starts_with("## Hum-to-MIDI") {
+                    entries.push(AgentChatEntry::User {
+                        text: content.clone(),
+                        context_chips: Vec::new(),
+                    });
+                }
             }
             ChatMessage::Assistant { content } => {
                 if !content.trim().is_empty() {
