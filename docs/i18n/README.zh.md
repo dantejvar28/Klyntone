@@ -20,7 +20,7 @@
 ---
 
 > [!NOTE]
-> **版本发布（`v0.1.3`）** — 带来**全新设计的 Klyntone AI 工作区**（默认浮动窗口并支持 `Dock`/`Float` 右侧停靠切换、左侧导航栏、流式安全 Markdown 渲染、快捷操作胶囊、可折叠变更与 EQ 曲线预览卡、内嵌混音试听条以及严格按工程隔离的对话持久化）、**双模式语音转文字（STT）**（本地离线 `whisper-cli` 或 OpenAI 兼容接口）、基于纯 Rust YIN 音高追踪与后台 AI 音乐润色的 **Hum-to-MIDI（`Tararear` 哼唱转 MIDI）**、**底部停靠栏垂直混音台**（左侧固定 Master 通道与可横向滚动的垂直轨道条），以及**左下角单槽位精准通知弹窗**！**Windows（MSI 安装包与便携 ZIP）**、**Linux（AppImage）** 及 **Arch Linux（`.pkg.tar.zst`）** 预编译包均可在 **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.3)** 下载。如有任何问题或建议，欢迎提交 [Issue](https://github.com/dantejvar28/Klyntone/issues)。
+> **版本发布（`v0.1.4`）** — 带来**全新设计的 Klyntone AI 工作区**（默认浮动窗口并支持 `Dock`/`Float` 右侧停靠切换、左侧导航栏、流式安全 Markdown 渲染、快捷操作胶囊、可折叠变更与 EQ 曲线预览卡、内嵌混音试听条以及严格按工程隔离的对话持久化）、**双模式语音转文字（STT）**（本地离线 `whisper-cli` 或 OpenAI 兼容接口）、基于纯 Rust YIN 音高追踪与后台 AI 音乐润色的 **Hum-to-MIDI（`Tararear` 哼唱转 MIDI）**、**底部停靠栏垂直混音台**（左侧固定 Master 通道与可横向滚动的垂直轨道条），以及**左下角单槽位精准通知弹窗**！**Windows（MSI 安装包与便携 ZIP）**、**Linux（AppImage）** 及 **Arch Linux（`.pkg.tar.zst`）** 预编译包均可在 **[GitHub Releases](https://github.com/dantejvar28/Klyntone/releases/tag/v0.1.4)** 下载。如有任何问题或建议，欢迎提交 [Issue](https://github.com/dantejvar28/Klyntone/issues)。
 
 Klyntone 专为在原生桌面工作区中协同编辑视频与音频而设计：导入视频后，在多轨时间轴中同步预览画面，使用内置或第三方插件精细混音，并直接导出纯音频或带有全新混音的原视频。
 
