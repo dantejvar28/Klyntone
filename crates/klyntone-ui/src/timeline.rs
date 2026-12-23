@@ -644,6 +644,16 @@ pub enum TimelineAction {
         clip: ClipId,
         new_start: i64,
     },
+    MoveMidiClip {
+        track: TrackId,
+        clip: ClipId,
+        new_start: i64,
+    },
+    AddMidiClip {
+        track: TrackId,
+        start: i64,
+        duration: i64,
+    },
     TrimClipStart {
         track: TrackId,
         clip: ClipId,
@@ -769,6 +779,7 @@ struct PendingClipGrab {
     track: TrackId,
     clip: ClipId,
     press_x: f32,
+    press_y: f32,
     original_start: i64,
     original_offset: i64,
     original_duration: i64,
@@ -946,6 +957,8 @@ pub struct TimelineState {
     pub open_add_menu: bool,
     /// Target of the context menu opened by the latest right-click.
     context_menu_target: Option<ContextMenuTarget>,
+    /// Sample position of the latest right-click (used for "Add MIDI clip here").
+    context_menu_sample: i64,
 }
 
 impl Default for TimelineState {
@@ -974,6 +987,7 @@ impl Default for TimelineState {
             add_after_selected: false,
             open_add_menu: false,
             context_menu_target: None,
+            context_menu_sample: 0,
         }
     }
 }
@@ -1241,6 +1255,23 @@ impl<'a> TimelineWidget<'a> {
                     actions.push(action);
                 } else if let Some(track_id) = self.hit_test_track(pointer, body_rect) {
                     self.state.context_menu_target = Some(ContextMenuTarget::Track(track_id));
+                    let click_sample = if pointer.x >= lanes_rect.left() {
+                        let raw = (x_to_time(pointer.x) * sample_rate as f64).round() as i64;
+                        let clamped = raw.max(0);
+                        if self.state.snap_enabled {
+                            let grid = beat_grid_samples(
+                                self.project.tempo.bpm,
+                                sample_rate,
+                                self.state.snap_division.max(1),
+                            );
+                            snap_samples(clamped, grid)
+                        } else {
+                            clamped
+                        }
+                    } else {
+                        self.playhead.max(0)
+                    };
+                    self.state.context_menu_sample = click_sample;
                     self.state.selected_track = Some(track_id);
                     actions.push(TimelineAction::SelectTrack(Some(track_id)));
                     if let Some((clip_track, clip_id)) = self.hit_test_clip(pointer, lanes_rect) {
@@ -1339,6 +1370,25 @@ impl<'a> TimelineWidget<'a> {
             .is_some_and(|drag| matches!(drag.kind, DragKind::TrimStart | DragKind::TrimEnd));
         if clip_edge_hovered || trimming {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        } else {
+            let moving_clip = self
+                .state
+                .drag
+                .is_some_and(|drag| drag.kind == DragKind::Move);
+            let dragging_envelope = self.state.envelope_drag.is_some();
+            if moving_clip || dragging_envelope {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else {
+                let clip_body_hovered = ui.ctx().pointer_hover_pos().is_some_and(|pointer| {
+                    lanes_rect.contains(pointer)
+                        && !vscroll.is_some_and(|scrollbar| scrollbar.channel.contains(pointer))
+                        && (self.hit_test_clip(pointer, lanes_rect).is_some()
+                            || self.hit_test_midi_clip(pointer, lanes_rect).is_some())
+                });
+                if clip_body_hovered {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                }
+            }
         }
 
         // Grab cursor over the vertical scrollbar.
@@ -1439,6 +1489,29 @@ impl<'a> TimelineWidget<'a> {
             y += height;
         }
 
+        // Update active clip drag BEFORE painting so there is zero 1-frame lag
+        // and no ghost image at the previous position on release.
+        let drag_releasing = response.drag_stopped();
+        if (response.dragged() || drag_releasing)
+            && let Some(drag) = self.state.drag.as_mut()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let delta_samples = ((pointer.x - drag.pointer_start_x)
+                / self.state.pixels_per_second.max(1.0)
+                * sample_rate as f32) as i64;
+            let mut delta = delta_samples;
+            if self.state.snap_enabled {
+                let grid = beat_grid_samples(
+                    self.project.tempo.bpm,
+                    sample_rate,
+                    self.state.snap_division.max(1),
+                );
+                let snapped_start = snap_samples(drag.original_start + delta, grid);
+                delta = snapped_start - drag.original_start;
+            }
+            drag.apply_delta(delta);
+        }
+
         // ---------------------------------------------------------------- clips
         for (_, track_id, _, _, lane_rect, _) in &visible_tracks {
             let Some(track) = self.project.track(*track_id) else {
@@ -1454,6 +1527,7 @@ impl<'a> TimelineWidget<'a> {
                     &sample_to_x,
                     sample_rate,
                     track.kind == TrackKind::Video,
+                    !drag_releasing,
                 );
             }
         }
@@ -1470,6 +1544,7 @@ impl<'a> TimelineWidget<'a> {
                     *lane_rect,
                     &sample_to_x,
                     sample_rate,
+                    !drag_releasing,
                 );
             }
         }
@@ -1813,12 +1888,18 @@ impl<'a> TimelineWidget<'a> {
                         .filter(|(selected_track, _)| *selected_track == track_id)
                         .map(|(_, clip)| clip)
                         .or_else(|| track.clips.first().map(|clip| clip.id));
+                    let bar_samples =
+                        beat_grid_samples(project.tempo.bpm, project.sample_rate.max(1), 1)
+                            .saturating_mul(project.tempo.time_sig_num.max(1) as i64);
+                    let default_midi_duration = bar_samples.saturating_mul(4).max(1);
                     track_context_menu_ui(
                         ui,
                         track,
                         index > 0,
                         index + 1 < project.tracks.len(),
                         clip,
+                        self.state.context_menu_sample,
+                        default_midi_duration,
                         &mut actions,
                     );
                 }
@@ -2120,22 +2201,42 @@ impl<'a> TimelineWidget<'a> {
             && !vscroll.is_some_and(|scrollbar| scrollbar.channel.contains(pointer))
         {
             let alt = ui.input(|input| input.modifiers.alt);
+            let clip_grab = self.pending_clip_grab(pointer, lanes_rect);
             if let Some(hit) = self.hit_test_envelope(pointer, lanes_rect) {
-                // Envelope gestures always win over moving or trimming the
-                // clip: a plain press captures the vertex/line, Alt+click only
-                // deletes on release and must not start any drag.
-                self.state.pending_grab = None;
+                // Existing envelope vertices always win. A plain press on an
+                // envelope line (no vertex) keeps `pending_grab` as a fallback
+                // so a horizontal drag through the middle of the clip still
+                // moves the clip, while a vertical drag edits the envelope.
+                self.state.pending_grab = if hit.vertex.is_none() && !alt {
+                    clip_grab
+                } else {
+                    None
+                };
                 self.state.pending_envelope = (!alt).then(|| hit.to_grab());
             } else {
-                self.state.pending_grab = self.pending_clip_grab(pointer, lanes_rect);
+                self.state.pending_grab = clip_grab;
                 self.state.pending_envelope = None;
             }
         }
 
         if response.drag_started() {
-            if let Some(grab) = self.state.pending_envelope.take() {
-                self.begin_envelope_drag(grab, actions);
-            } else if let Some(grab) = self.state.pending_grab.take() {
+            let pending_env = self.state.pending_envelope.take();
+            let pending_clip = self.state.pending_grab.take();
+            if let Some(env_grab) = pending_env {
+                let horizontal_clip_move = env_grab.vertex.is_none()
+                    && pending_clip.is_some()
+                    && response.interact_pointer_pos().is_some_and(|pointer| {
+                        let clip = pending_clip.unwrap();
+                        let dx = (pointer.x - clip.press_x).abs();
+                        let dy = (pointer.y - clip.press_y).abs();
+                        dx > dy
+                    });
+                if horizontal_clip_move {
+                    self.begin_clip_drag(pending_clip.unwrap(), actions);
+                } else {
+                    self.begin_envelope_drag(env_grab, actions);
+                }
+            } else if let Some(grab) = pending_clip {
                 self.begin_clip_drag(grab, actions);
             } else if let Some(pointer) = response.interact_pointer_pos() {
                 if pointer.x < lanes_rect.left() {
@@ -2191,6 +2292,7 @@ impl<'a> TimelineWidget<'a> {
                 actions.push(action);
             }
             if let Some(drag) = self.state.drag.take() {
+                ui.ctx().request_repaint();
                 match (drag.target, drag.kind) {
                     (DragTarget::Audio, DragKind::Move) => {
                         if drag.preview_start != drag.original_start {
@@ -2237,7 +2339,15 @@ impl<'a> TimelineWidget<'a> {
                             });
                         }
                     }
-                    (DragTarget::Midi, DragKind::Move) => {}
+                    (DragTarget::Midi, DragKind::Move) => {
+                        if drag.preview_start != drag.original_start {
+                            actions.push(TimelineAction::MoveMidiClip {
+                                track: drag.track,
+                                clip: drag.clip,
+                                new_start: drag.preview_start,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -2345,6 +2455,33 @@ impl<'a> TimelineWidget<'a> {
                         actions.push(TimelineAction::OpenMidiClip {
                             track: track_id,
                             clip: clip_id,
+                        });
+                    } else if let Some(track_id) = self.hit_test_track(pointer, body_rect)
+                        && self
+                            .project
+                            .track(track_id)
+                            .is_some_and(|t| t.kind == TrackKind::Instrument)
+                    {
+                        let raw =
+                            (x_to_time(pointer.x) * sample_rate as f64).round().max(0.0) as i64;
+                        let start = if self.state.snap_enabled {
+                            let grid = beat_grid_samples(
+                                self.project.tempo.bpm,
+                                sample_rate,
+                                self.state.snap_division.max(1),
+                            );
+                            snap_samples(raw, grid)
+                        } else {
+                            raw
+                        };
+                        let bar_samples =
+                            beat_grid_samples(self.project.tempo.bpm, sample_rate.max(1), 1)
+                                .saturating_mul(self.project.tempo.time_sig_num.max(1) as i64);
+                        let duration = bar_samples.saturating_mul(4).max(1);
+                        actions.push(TimelineAction::AddMidiClip {
+                            track: track_id,
+                            start,
+                            duration,
                         });
                     }
                 }
@@ -2498,6 +2635,7 @@ impl<'a> TimelineWidget<'a> {
                 track: track_id,
                 clip: clip_id,
                 press_x: pointer.x,
+                press_y: pointer.y,
                 original_start: clip.start,
                 original_offset: clip.offset,
                 original_duration: clip.duration,
@@ -2506,13 +2644,16 @@ impl<'a> TimelineWidget<'a> {
         if let Some((track_id, clip_id)) = self.hit_test_midi_clip(pointer, lanes_rect) {
             let track = self.project.track(track_id)?;
             let clip = track.midi_clip(clip_id)?;
-            let kind = self.hit_test_midi_clip_edge(pointer, track_id, clip_id)?;
+            let kind = self
+                .hit_test_midi_clip_edge(pointer, track_id, clip_id)
+                .unwrap_or(DragKind::Move);
             return Some(PendingClipGrab {
                 kind,
                 target: DragTarget::Midi,
                 track: track_id,
                 clip: clip_id,
                 press_x: pointer.x,
+                press_y: pointer.y,
                 original_start: clip.start,
                 original_offset: 0,
                 original_duration: clip.duration,
@@ -3286,6 +3427,7 @@ impl<'a> TimelineWidget<'a> {
         lane_rect: Rect,
         sample_to_x: &impl Fn(i64) -> f32,
         sample_rate: u32,
+        show_drag_style: bool,
     ) {
         let (start, duration) = self.preview_midi_values(track_id, clip);
         let x0 = sample_to_x(start);
@@ -3307,9 +3449,10 @@ impl<'a> TimelineWidget<'a> {
             .project
             .track(track_id)
             .is_some_and(|track| track.muted);
-        let dragging = self.state.drag.is_some_and(|drag| {
-            drag.target == DragTarget::Midi && drag.track == track_id && drag.clip == clip.id
-        });
+        let dragging = show_drag_style
+            && self.state.drag.is_some_and(|drag| {
+                drag.target == DragTarget::Midi && drag.track == track_id && drag.clip == clip.id
+            });
         let opacity = clip_opacity(muted, dragging);
 
         if selected {
@@ -3379,6 +3522,7 @@ impl<'a> TimelineWidget<'a> {
         sample_to_x: &impl Fn(i64) -> f32,
         sample_rate: u32,
         is_video: bool,
+        show_drag_style: bool,
     ) {
         let (start, offset, duration) = self.preview_values(track_id, clip);
         let x0 = sample_to_x(start);
@@ -3398,9 +3542,10 @@ impl<'a> TimelineWidget<'a> {
             .project
             .track(track_id)
             .is_some_and(|track| track.muted);
-        let dragging = self.state.drag.is_some_and(|drag| {
-            drag.target == DragTarget::Audio && drag.track == track_id && drag.clip == clip.id
-        });
+        let dragging = show_drag_style
+            && self.state.drag.is_some_and(|drag| {
+                drag.target == DragTarget::Audio && drag.track == track_id && drag.clip == clip.id
+            });
         let opacity = clip_opacity(muted, dragging);
 
         if selected {
@@ -4016,6 +4161,8 @@ fn track_context_menu_ui(
     can_move_up: bool,
     can_move_down: bool,
     open_clip: Option<ClipId>,
+    click_sample: i64,
+    default_midi_duration: i64,
     actions: &mut Vec<TimelineAction>,
 ) {
     ui.set_min_width(230.0);
@@ -4181,6 +4328,18 @@ fn track_context_menu_ui(
                     });
                 });
             }
+        }
+    }
+
+    if track.kind == TrackKind::Instrument {
+        ui.separator();
+        if ui.button("Añadir clip MIDI").clicked() {
+            actions.push(TimelineAction::AddMidiClip {
+                track: track.id,
+                start: click_sample,
+                duration: default_midi_duration,
+            });
+            ui.close();
         }
     }
 }
@@ -5176,6 +5335,9 @@ mod tests {
             Pos2::new(clip_x(144_000), CLIP_ROW_Y),
             egui::Modifiers::NONE,
         );
+        assert_eq!(harness.cursor, egui::CursorIcon::Grab);
+
+        harness.move_pointer(Pos2::new(clip_x(10_000), CLIP_ROW_Y), egui::Modifiers::NONE);
         assert_eq!(harness.cursor, egui::CursorIcon::Default);
     }
 
@@ -5690,5 +5852,82 @@ mod tests {
             clip,
             new_start: 60_000,
         }));
+    }
+
+    #[test]
+    fn pressing_the_midi_clip_body_moves_it() {
+        let (project, track, clip) = midi_interaction_project();
+        let state = TimelineState {
+            snap_enabled: false,
+            ..Default::default()
+        };
+        let mut harness = TimelineHarness::new(project, state);
+        let center = Pos2::new(clip_x(144_000), CLIP_ROW_Y);
+
+        let actions = harness.drag(
+            center,
+            Pos2::new(center.x + 20.0, center.y),
+            egui::Modifiers::NONE,
+        );
+
+        assert!(
+            actions.contains(&TimelineAction::MoveMidiClip {
+                track,
+                clip,
+                new_start: 60_000,
+            }),
+            "dragging the middle of a MIDI clip must emit MoveMidiClip: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn dragging_horizontally_on_the_center_pan_line_moves_the_audio_clip() {
+        let (project, track, clip) = interaction_project(TrackKind::Audio);
+        let state = TimelineState {
+            snap_enabled: false,
+            ..Default::default()
+        };
+        let mut harness = TimelineHarness::new(project, state);
+        // Right in the vertical middle of the clip, directly on the neutral Pan 0.0 line.
+        let clip_rect = Rect::from_min_max(
+            Pos2::new(clip_x(48_000), RULER_HEIGHT + 4.0),
+            Pos2::new(clip_x(240_000), RULER_HEIGHT + 64.0),
+        );
+        let pan_y = EnvelopeBands::for_clip(clip_rect).y(EnvelopeKind::Pan, 0.0);
+        let start = Pos2::new(clip_x(144_000), pan_y);
+
+        let actions = harness.drag(
+            start,
+            Pos2::new(start.x + 20.0, start.y),
+            egui::Modifiers::NONE,
+        );
+
+        assert!(
+            actions.contains(&TimelineAction::MoveClip {
+                track,
+                clip,
+                new_start: 60_000,
+            }),
+            "horizontal drag across the center of an audio clip must move it: {actions:?}"
+        );
+    }
+
+    #[test]
+    fn hovering_a_clip_body_shows_the_grab_cursor() {
+        for kind in [TrackKind::Audio, TrackKind::Instrument] {
+            let (project, _, _) = if kind == TrackKind::Instrument {
+                midi_interaction_project()
+            } else {
+                interaction_project(kind)
+            };
+            let mut harness = TimelineHarness::new(project, TimelineState::default());
+            let center = Pos2::new(clip_x(144_000), CLIP_ROW_Y);
+            harness.move_pointer(center, egui::Modifiers::NONE);
+            assert_eq!(
+                harness.cursor,
+                egui::CursorIcon::Grab,
+                "hovering the body of a {kind:?} clip should show Grab cursor"
+            );
+        }
     }
 }

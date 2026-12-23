@@ -1053,6 +1053,22 @@ impl Project {
         Ok(())
     }
 
+    pub fn move_midi_clip(
+        &mut self,
+        track_id: TrackId,
+        clip_id: ClipId,
+        new_start: i64,
+    ) -> ProjectResult<()> {
+        let clip = self
+            .midi_clip_mut(track_id, clip_id)
+            .ok_or(ProjectError::ClipNotFound(clip_id))?;
+        clip.start = new_start.max(0);
+        if let Some(track) = self.track_mut(track_id) {
+            track.midi_clips.sort_by_key(|c| c.start);
+        }
+        Ok(())
+    }
+
     pub fn trim_clip_start(
         &mut self,
         track_id: TrackId,

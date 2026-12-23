@@ -2060,6 +2060,54 @@ impl KlyntoneApp {
         self.open_piano_roll();
     }
 
+    fn add_midi_clip_on_track(
+        &mut self,
+        track_id: klyntone_core::TrackId,
+        start: i64,
+        duration: i64,
+        open_piano_roll: bool,
+    ) {
+        let clip_name = {
+            let project = self.history.project();
+            let Some(track) = project.track(track_id) else {
+                self.set_status(tr(TextKey::PanelStatusTrackNotFound));
+                return;
+            };
+            if !matches!(track.kind, TrackKind::Instrument) {
+                self.set_status(tr(TextKey::PanelStatusPianoRollInstrumentOnly));
+                return;
+            }
+            if track.midi_clips.is_empty() {
+                format!("MIDI {}", track.name)
+            } else {
+                format!("MIDI {} {}", track.name, track.midi_clips.len() + 1)
+            }
+        };
+        let clip = MidiClip::new(clip_name, start.max(0), duration.max(1));
+        let clip_id = clip.id;
+        let result = self
+            .history
+            .edit(tr(TextKey::PanelHistoryCreateMidiClip), move |project| {
+                project.add_midi_clip(track_id, clip)?;
+                Ok(())
+            });
+        if let Err(error) = result {
+            let err_text = error.to_string();
+            self.set_status(tr_fmt(
+                TextKey::PanelStatusCreateMidiClipError,
+                &[("error", err_text.as_str())],
+            ));
+            return;
+        }
+        self.timeline.selected_track = Some(track_id);
+        self.timeline.selected_midi = Some((track_id, clip_id));
+        self.timeline.selected_clip = None;
+        self.rebuild_snapshot();
+        if open_piano_roll {
+            self.open_piano_roll();
+        }
+    }
+
     pub fn open_piano_roll(&mut self) {
         let Some((track_id, clip_id)) = self.timeline.selected_midi else {
             self.set_status(tr(TextKey::PanelStatusSelectMidiClip));
@@ -6188,6 +6236,29 @@ impl KlyntoneApp {
                         .clicked()
                         {
                             self.open_piano_roll_for_track(track.id);
+                        }
+                        if panel_icon_text_button(ui, &self.icons.plus, "Nuevo clip MIDI", true)
+                            .on_hover_text("Añade un nuevo clip MIDI de 4 compases en este track")
+                            .clicked()
+                        {
+                            let (start, duration) = {
+                                let project_ref = self.history.project();
+                                let bar_samples = klyntone_core::beat_grid_samples(
+                                    project_ref.tempo.bpm,
+                                    project_ref.sample_rate.max(1),
+                                    1,
+                                )
+                                .saturating_mul(project_ref.tempo.time_sig_num.max(1) as i64);
+                                let dur = bar_samples.saturating_mul(4).max(1);
+                                let next_start = track
+                                    .midi_clips
+                                    .iter()
+                                    .map(|c| c.start.saturating_add(c.duration))
+                                    .max()
+                                    .unwrap_or_else(|| self.playhead_samples().max(0));
+                                (next_start, dur)
+                            };
+                            self.add_midi_clip_on_track(track.id, start, duration, false);
                         }
                     }
 
@@ -11295,6 +11366,32 @@ impl KlyntoneApp {
                     ));
                 }
                 self.rebuild_snapshot();
+            }
+            TimelineAction::MoveMidiClip {
+                track,
+                clip,
+                new_start,
+            } => {
+                let result = self
+                    .history
+                    .edit(tr(TextKey::PanelHistoryMoveClip), |project| {
+                        project.move_midi_clip(track, clip, new_start)
+                    });
+                if let Err(error) = result {
+                    let err_text = error.to_string();
+                    self.set_status(tr_fmt(
+                        TextKey::PanelStatusMoveError,
+                        &[("error", err_text.as_str())],
+                    ));
+                }
+                self.rebuild_snapshot();
+            }
+            TimelineAction::AddMidiClip {
+                track,
+                start,
+                duration,
+            } => {
+                self.add_midi_clip_on_track(track, start, duration, true);
             }
             TimelineAction::TrimClipStart {
                 track,
